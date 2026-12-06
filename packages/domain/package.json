@@ -1,0 +1,21 @@
+{
+  "name": "@cedar/domain",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "biome check ."
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cedar/config": "workspace:*",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
