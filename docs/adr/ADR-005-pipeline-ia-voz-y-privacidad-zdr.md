@@ -1,77 +1,90 @@
-# ADR-005: Pipeline asíncrono de voz e IA vía Cloudflare AI Gateway con Zero Data Retention
+# ADR-005: Pipeline asíncrono multimodal (voz, imágenes, PDFs) vía Cloudflare AI Gateway + OpenRouter ZDR
 
-- **Estado:** Aceptado
+- **Estado:** Aceptado (Actualizado v1.1)
 - **Fecha:** 2026-12-06
 
 ## Contexto
 
-El flujo central de Cedar convierte notas rápidas de **texto o voz (hasta 5 min)** en **transcripciones editables, etiquetas, tareas, eventos de calendario y recordatorios "En mente"**, manteniendo:
-1. **Costo unitario ultra-bajo** (objetivo < USD \$0.06 por usuario activo mensual en beta gratuita).
-2. **Alta precisión en español natural** (fechas relativas, acentos de Latinoamérica y España, Spanglish).
-3. **Privacidad comercial sólida (*Zero Data Retention* — ZDR):** ningún proveedor de IA debe entrenar modelos con las notas personales del usuario ni retener indefinidamente el contenido.
-4. **Resiliencia:** no bloquear peticiones HTTP ni perder audios si un proveedor externo sufre latencia o caída temporal.
+El flujo central de Cedar convierte notas rápidas de **texto, voz (hasta 5 min), imágenes (fotos, capturas, recibos, notas escritas a mano) y documentos PDF** en **transcripciones editables, etiquetas, tareas, eventos de calendario y recordatorios "En mente"**, manteniendo:
+1. **Costo unitario ultra-bajo** (objetivo < USD \$0.04 por usuario activo mensual en beta gratuita).
+2. **Alta precisión en español natural y extracción visual (OCR / tablas / fechas en flyers o capturas)**.
+3. **Privacidad comercial sólida (*Zero Data Retention* — ZDR):** ningún proveedor de IA debe entrenar modelos con las notas personales del usuario ni retener contenido; tampoco se permiten proveedores provisionales sin revisión de seguridad.
+4. **Resiliencia:** no bloquear peticiones HTTP ni perder adjuntos si un proveedor externo sufre latencia o caída temporal.
 5. **Desacoplamiento del repositorio público:** mantener los prompts productivos afinados fuera del código público.
 
 ## Decisión
 
-Implementar un **pipeline asíncrono en 2 pasos desacoplados** sobre **Cloudflare Workflows / Queues**, con todo el tráfico hacia modelos enrutado mediante **Cloudflare AI Gateway** y abstracciones `STTProvider` / `ExtractionProvider` / `EmbeddingProvider`:
+Implementar un **pipeline asíncrono desacoplado** sobre **Cloudflare Workflows / Queues**, con todo el tráfico de extracción multimodal enrutado desde **Cloudflare AI Gateway → OpenRouter** forzando `"provider": { "zdr": true }` en cada petición y utilizando **`deepseek/deepseek-v4.1-flash`** como modelo principal y **`anthropic/claude-haiku-5.5`** (Bedrock/Vertex ZDR) como fallback:
 
-### 1. Flujo del Pipeline (Voz y Texto)
+### 1. Flujo del Pipeline Multimodal (Voz, Imágenes, PDFs y Texto)
 
 ```mermaid
 flowchart LR
-    A["Cliente (Web/PWA)"] -- "1. PUT audio comprimido (<=5 min)" --> B["Cloudflare R2 (URL prefirmada)"]
+    A["Cliente (Web/PWA)"] -- "1. PUT audio/imagen/PDF comprimido" --> B["Cloudflare R2 (URL prefirmada)"]
     A -- "2. POST /v1/notes (ai_enabled=true)" --> C["Worker Hono + D1 (reserva atómica cuota)"]
     C -- "3. Encolar job" --> D["Cloudflare Workflow / Queue"]
-    D -- "Paso A (solo voz)" --> E["STT: Workers AI Whisper (fallback Groq ZDR)"]
-    E -- "Guardar transcripción editable" --> F["D1"]
-    F -- "Paso B (texto o transcripción)" --> G["AI Gateway -> LLM ZDR (JSON Schema + Zod)"]
-    G -- "Tarjetas estado 'proposed'" --> F
-    F -- "Paso C (paralelo)" --> H["Workers AI bge-m3 -> Vectorize"]
-    F -- "Notificar cliente" --> I["UserHubDO (WebSocket SYNC_HINT)"]
+    D -- "Paso A1 (voz)" --> E["STT: Workers AI Whisper"]
+    D -- "Paso A2 (PDF digital)" --> F["Workers AI toMarkdown (100% gratis y local en CF)"]
+    D -- "Paso A3 (PDF escaneado / Imágenes)" --> G["Imágenes comprimidas desde R2"]
+    E & F & G -- "Paso B (Texto + Imágenes)" --> H["AI Gateway -> OpenRouter (zdr:true) -> DeepSeek V4.1 Flash"]
+    H -- "Tarjetas estado 'proposed' (validadas Zod)" --> I["D1"]
+    I -- "Paso C (paralelo)" --> J["Workers AI bge-m3 -> Vectorize"]
+    I -- "Notificar cliente" --> K["UserHubDO (WebSocket SYNC_HINT)"]
 ```
 
-- **¿Por qué 2 pasos (STT separado de LLM) en vez de audio directo a un LLM multimodal?**
-  1. El PRD requiere **transcripción editable** junto al reproductor de audio: al persistir primero el texto transcrito, si el usuario corrige una palabra o pulsa *"Re-analizar con IA"*, solo se vuelve a ejecutar el Paso B (texto → JSON), sin pagar STT dos veces ni re-enviar audio.
-  2. Permite combinar el STT más barato/rápido con el LLM más preciso para extracción estructurada de fechas en español.
+- **¿Por qué desacoplar STT y conversión de PDF del paso LLM?**
+  1. El PRD requiere **transcripción editable** junto al reproductor de audio: al persistir el texto transcrito, si el usuario corrige una palabra o pulsa *"Re-analizar con IA"*, solo se vuelve a ejecutar el Paso B (LLM), sin pagar STT dos veces.
+  2. **PDFs 100% ZDR y sin costo adicional de plugins externos:** `deepseek/deepseek-v4.1-flash` recibe nativamente **texto e imágenes**, no archivos `.pdf` crudos; y los plugins externos `file-parser` de OpenRouter quedan fuera de la garantía ZDR de proveedores. Por ello:
+     - **PDFs con texto digital:** se convierten a Markdown directamente dentro de Cloudflare usando **Cloudflare Workers AI (`env.AI.toMarkdown`)** sin costo extra ni salida a terceros.
+     - **PDFs escaneados (solo imagen):** el cliente Web/PWA (o preprocesador) renderiza las páginas relevantes a imágenes WebP/JPEG comprimidas (límite MVP: hasta 15 páginas, máximo 6 imágenes clave enviadas al LLM o por lotes) y las envía directo a la **visión nativa** de DeepSeek V4.1 Flash bajo `zdr: true`.
 
 ### 2. Selección de Modelos y Proveedores (v1.0)
 
 | Etapa | Proveedor Principal | Fallback / Alternativa | Privacidad y Costo |
 | :--- | :--- | :--- | :--- |
-| **STT (Voz → Texto)** | **Cloudflare Workers AI** (`@cf/openai/whisper-large-v3-turbo`) | **Groq** (`whisper-large-v3-turbo` con Zero Data Retention habilitado) | 10,000 neurons/día gratis en Workers AI; ~USD \$0.00045/min en escala. Audio servido en stream desde R2. |
-| **LLM (Extracción estructurada)** | Endpoint económico con **ZDR y JSON Schema estricto** vía AI Gateway (ej. **GPT-4.1 Nano / GPT-4o-mini** o **Gemini Flash-Lite** en tier de pago sin entrenamiento, o **DeepSeek Flash** hospedado en proveedor US/EU con política ZDR y `enable_thinking: false`) | Cambio dinámico de modelo vía configuración de AI Gateway sin redesplegar clientes | ~USD \$0.10–\$0.30 / MTok input; costo por nota típica < USD \$0.0005. |
-| **Embeddings (Búsqueda semántica)** | **Cloudflare Workers AI** (`@cf/baai/bge-m3`) | Reindexación desacoplada vía Queue | Multilingüe optimizado para español/inglés; corre nativo dentro de Cloudflare a fracciones de centavo. |
+| **STT (Voz → Texto)** | **Cloudflare Workers AI** (`@cf/openai/whisper-large-v3-turbo`) | **Groq** (`whisper-large-v3-turbo` ZDR, opcional) | 10,000 neurons/día gratis en Workers AI; ~USD \$0.00045/min en escala. |
+| **Extracción Multimodal (Texto + Imágenes + PDF-MD → JSON)** | **OpenRouter (`zdr: true`) → `deepseek/deepseek-v4.1-flash`** (arquitectura CED con visión nativa, 19+ proveedores ZDR verificados: Together, Fireworks, DeepInfra, Baseten, CoreWeave, Modal, etc.) | **OpenRouter (`zdr: true`) → `anthropic/claude-haiku-5.5`** (Bedrock/Vertex ZDR) o `qwen/qwen4-35b-a3b` ZDR | ~USD \$0.02 / MTok input y ~USD \$0.20 / MTok output; costo por nota típica < USD \$0.00025. |
+| **Conversión PDF → Markdown** | **Cloudflare Workers AI (`env.AI.toMarkdown`)** | Render de páginas a imagen comprimida → Visión nativa DeepSeek V4.1 Flash | Gratis dentro de Cloudflare y 100% ZDR. |
+| **Embeddings (Búsqueda semántica)** | **Cloudflare Workers AI** (`@cf/baai/bge-m3`) | Reindexación desacoplada vía Queue | Multilingüe optimizado para español/inglés; corre nativo en Cloudflare. |
 
-### 3. Contrato de Extracción Estructurada y Contexto Temporal
+### 3. Reglas de Enrutamiento OpenRouter + Cloudflare AI Gateway
+- **Endpoint único:** `https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/openRouter/chat/completions`.
+- **Restricción ZDR en cada request:** Enviar siempre `"provider": { "zdr": true, "allow_fallbacks": true }` + configuración a nivel de cuenta OpenRouter con ZDR activo, *Data Training* apagado y *Provisional Providers* apagado.
+- **Control de *Thinking* / Razonamiento:**
+  - **Desactivado por defecto** para notas cortas/estándar (minimiza latencia < 2 s y evita multiplicar 4x–6x los tokens de salida).
+  - **Nivel `low` condicional** únicamente para entradas largas/densas (transcripciones > 3 min o múltiples imágenes/páginas de PDF con varios compromisos cruzados).
+- **Temperatura:** `0.0`–`0.1` para extracción determinista de OCR y fechas sin alucinaciones creativas.
+
+### 4. Contrato de Extracción Estructurada y Contexto Temporal
 - Toda llamada al LLM incluye en contexto:
   - `current_datetime_iso` + `day_of_week` + `user_timezone` (IANA, ej. `America/Mexico_City`).
-  - `user_locale` (`es`, `en`) y preferencias de jornada (ej. mañana/tarde/noche).
+  - `user_locale` (`es`, `en`), lista de hasta 30 etiquetas frecuentes del usuario y preferencias de jornada.
   - Resumen compacto de bloques ocupados (*free/busy*) de los próximos 7 días (solo rangos horarios, **nunca** títulos de eventos privados externos innecesarios).
 - La respuesta se valida estrictamente contra un **esquema Zod** en `packages/domain`:
-  - `suggested_title`, `summary`, `tags[]`, `tasks[]` (con `confidence`), `calendar_events[]` (con `start_iso`, `end_iso`, `conflict_detected`, `suggested_slot`), `in_mind_items[]` (con `suggested_nudge_days`).
-- Si el LLM devuelve JSON inválido o fuera de esquema, el Worker realiza **1 reintento automático de reparación** antes de marcar fallo y devolver la cuota reservada.
+  - `suggested_title`, `summary`, `extracted_text_from_media` (si hubo imágenes/OCR), `tags[]`, `tasks[]` (con `confidence`), `calendar_events[]` (con `start_iso`, `end_iso`, `conflict_detected`, `suggested_slot`), `in_mind_items[]` (con `suggested_nudge_days`).
+- Si el LLM devuelve JSON inválido o fuera de esquema, el Worker realiza **1 reintento automático de reparación** (o fallback a `anthropic/claude-haiku-5.5`) antes de marcar fallo y devolver la cuota reservada.
 
-### 4. Privacidad, Retención y Prompts Desacoplados
-- **Zero Data Retention (ZDR):** Prohibido usar tiers gratuitos de proveedores externos que utilicen prompts/audios para entrenamiento de modelos. Solo se permiten proveedores/planes con compromiso contractual/técnico de no entrenamiento ni retención.
-- **Prompts productivos fuera del repo público:** El repositorio público contiene únicamente el contrato Zod (`ExtractionOutputSchema`) y un prompt base genérico para desarrollo local. Los prompts optimizados de producción se cargan en tiempo de ejecución desde **Cloudflare KV/Secrets privados** (con caché en memoria por isolate).
-- **Borrado en cascada:** Al eliminar una nota o una cuenta, un Workflow de purga elimina: (1) registro y extracciones en D1, (2) archivo de audio en R2, (3) vector en Vectorize y (4) revoca credenciales OAuth si aplica.
-- **Logs sanitizados:** Prohibido registrar transcripciones, cuerpo de notas o títulos privados en Workers Logs o métricas de AI Gateway (activar modo sin almacenamiento de payload en AI Gateway para producción o retención nula de contenido sensible).
+### 5. Privacidad, Retención y Prompts Desacoplados
+- **Zero Data Retention (ZDR) de punta a punta:** Tanto los proveedores de OpenRouter (`zdr: true`) como Cloudflare AI Gateway (sin almacenar payloads sensibles en logs de producción) cumplen política de no retención ni entrenamiento.
+- **Prompts productivos fuera del repo público:** El repositorio público contiene únicamente el contrato Zod (`ExtractionOutputSchema`) y un prompt base genérico para desarrollo local. Los prompts optimizados de producción se cargan desde **Cloudflare KV/Secrets privados**.
+- **Borrado en cascada:** Al eliminar una nota o una cuenta, un Workflow de purga elimina: (1) registro y extracciones en D1, (2) audios, imágenes y PDFs en R2, (3) vectores en Vectorize y (4) revoca credenciales OAuth si aplica.
+- **Compresión de imágenes antes de subir:** `apps/web` redimensiona/comprime imágenes (máx. 1600 px lado largo, WebP/JPEG calidad ~80%) antes de enviarlas a R2 para reducir costo de almacenamiento y tokens de visión sin perder legibilidad OCR.
 
 ## Alternativas Consideradas
 
 | Alternativa | Motivo de descarte |
 | :--- | :--- |
-| **Audio directo a LLM multimodal (1 solo paso)** | Más costoso al re-procesar ediciones de transcripción y menor flexibilidad para intercambiar STT y LLM de forma independiente. |
-| **API directa de proveedores sin política ZDR o fuera de jurisdicción US/EU** | Riesgo de confianza y cumplimiento para notas personales sensibles (salud, finanzas, citas). |
-| **Ejecución síncrona dentro del request HTTP del usuario** | Ralentiza la UI, expone al usuario a timeouts de red y dificulta reintentos limpios. |
+| **Plugin `file-parser` (`mistral-ocr`) de OpenRouter para PDFs** | Los plugins externos quedan excluidos de las garantías ZDR de proveedor y añaden costo fijo por página (\$2/1,000 págs) cuando `env.AI.toMarkdown` + visión nativa resuelven el caso gratis y dentro de nuestro perímetro ZDR. |
+| **Usar solo `anthropic/claude-haiku-5.5` con *thinking* activado siempre** | ~4x–5x más caro en texto/imagen simple y mayor latencia; reservarlo como fallback (y activar *thinking* solo en notas densas) optimiza costos sin perder calidad. |
+| **Integrar APIs directas separadas (OpenAI + Anthropic + DeepSeek)** | Múltiples cuentas, facturaciones y clientes HTTP; OpenRouter detrás de AI Gateway unifica todo con 1 clave y enrutamiento ZDR automático sobre 19+ hosts. |
 
 ## Consecuencias
 
 ### Positivas
-- **Costos bajo control y observables:** AI Gateway centraliza métricas de costo, latencia, fallback y topes de gasto.
-- **Independencia de proveedor:** Cambiar de modelo económico al salir mejores opciones en el mercado toma minutos y cero cambios en clientes.
-- **Confianza del usuario:** Privacidad clara, cero entrenamiento con datos personales y transcripción editable sin doble cobro.
+- **Economía extraordinaria incluso con visión y PDFs:** Costo marginal ínfimo (~USD \$0.00025/nota) con redundancia real sobre 19+ hosts ZDR de DeepSeek V4.1 Flash.
+- **Una sola API key de LLM:** Flexibilidad instantánea para A/B testing o cambios de modelo vía variable de entorno sin reescribir integraciones.
+- **Privacidad verificable:** Sin proveedores provisionales, sin entrenamiento y sin fugas de PDFs hacia plugins fuera de ZDR.
 
 ### Trade-offs y Mitigaciones
-- **Dependencia de calidad en fechas coloquiales complejas en modelos nano/flash:** *Mitigación:* el modo predeterminado *human-in-the-loop* (tarjetas de confirmación en 1 clic) absorbe cualquier ambigüedad antes de tocar el calendario, y se mantendrá una suite de evaluación (*golden dataset* en español con ~50 notas reales en `docs/private/` o CI privado) antes de cambiar de modelo.
+- **Dependencia de OpenRouter como router:** *Mitigación:* Cloudflare AI Gateway + interfaz `ExtractionProvider` permiten apuntar directo a otro proveedor (Workers AI / Anthropic / Fireworks) sin tocar el resto del backend.
+- **PDFs escaneados de muchas páginas generan más tokens de visión:** *Mitigación:* tope explícito en MVP (≤ 10 MB, máx. 15 páginas, selección/compresión inteligente) y validación atómica de cuota en servidor antes de procesar.

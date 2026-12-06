@@ -15,7 +15,7 @@
 
 ## 1. Resumen Ejecutivo y Visión
 
-**Cedar** es una aplicación de productividad personal centrada en la **captura sin fricción** (texto y voz) que utiliza inteligencia artificial opcional para transformar pensamientos desordenados en **tareas accionables, eventos de calendario y recordatorios suaves** sobre cosas que el usuario dejó *"en mente"*.
+**Cedar** es una aplicación de productividad personal centrada en la **captura sin fricción** (texto, voz, imágenes y PDFs) que utiliza inteligencia artificial opcional para transformar pensamientos, capturas y documentos en **tareas accionables, eventos de calendario y recordatorios suaves** sobre cosas que el usuario dejó *"en mente"*.
 
 ### El problema que resuelve
 1. **Las apps de notas rápidas** (Apple Notes, Google Keep, blocs de notas) permiten anotar en 2 segundos, pero los compromisos y pendientes mueren enterrados en texto plano.
@@ -60,7 +60,7 @@ Para maximizar la velocidad de validación siendo un desarrollo en solitario asi
 
 | Fase | Versión | Plataformas | Enfoque principal |
 | :--- | :--- | :--- | :--- |
-| **Fase 1 (Este PRD)** | **v1.0 MVP** | **Web App (PWA instalable)** responsive para escritorio y móvil | Backend completo en Cloudflare, captura texto/voz, IA, tareas, calendario interno + Google Calendar, Web Push + email matutino, búsqueda híbrida, cuotas de beta gratuita. |
+| **Fase 1 (Este PRD)** | **v1.0 MVP** | **Web App (PWA instalable)** responsive para escritorio y móvil | Backend completo en Cloudflare, captura texto/voz/imágenes/PDFs, IA multimodal (OpenRouter ZDR), tareas, calendario interno + Google Calendar, Web Push + email matutino, búsqueda híbrida, cuotas de beta gratuita. |
 | **Fase 2** | **v1.1** | **Escritorio Windows (Tauri v2 / Rust)** + Monetización | Empaquetado nativo en Rust sobre la misma UI web (atajo global de teclado, tray icon, SQLite local), activación de pagos Freemium Pro (Stripe) y adaptadores de Apple Calendar / Outlook. |
 | **Fase 3** | **v1.2** | **Móvil iOS y Android (Expo / React Native)** + **macOS (Tauri v2)** | Clientes móviles nativos con widgets, grabación nativa y push APNs/FCM + versión macOS Tauri, reutilizando el 100% del backend, contratos API y paquetes compartidos del monorepo. |
 
@@ -72,17 +72,17 @@ Para maximizar la velocidad de validación siendo un desarrollo en solitario asi
 
 ```mermaid
 flowchart LR
-    A["Abrir Cedar (Web/PWA)"] --> B["Captura instantánea (Texto o Voz <= 5 min)"]
+    A["Abrir Cedar (Web/PWA)"] --> B["Captura instantánea (Texto, Voz <= 5 min, Imágenes o PDF)"]
     B --> C{"¿Toggle IA activo?"}
-    C -- "No" --> D["Guardar Nota + Auto-etiquetas + Indexar búsqueda"]
-    C -- "Sí" --> E["Pipeline IA en Cloudflare (STT si es voz -> LLM JSON)"]
+    C -- "No" --> D["Guardar Nota + Adjuntos R2 + Auto-etiquetas + Indexar búsqueda"]
+    C -- "Sí" --> E["Pipeline IA en Cloudflare (STT / PDF->MD / Visión -> OpenRouter ZDR JSON)"]
     E --> F["Tarjetas propuestas bajo la nota (Tareas, Eventos, En mente)"]
     F --> G{"Confirmación usuario (o Modo Auto)"}
     G -- "Aceptar / Editar" --> H["Crear Tareas + Sincronizar Google Calendar + Programar alertas/nudges"]
     G -- "Descartar" --> D
 ```
 
-### 5.1 Módulo de Captura Rápida (Texto y Voz)
+### 5.1 Módulo de Captura Rápida (Texto, Voz, Imágenes y PDFs)
 * **RF-01 — Captura inmediata:** Pantalla principal *Notes-first* con compositor rápido siempre accesible (botón principal y atajo de teclado dentro de la app, ej. `N` o `Ctrl/Cmd + K`).
 * **RF-02 — Notas de texto enriquecido ligero:** Soporte para texto plano/Markdown básico, listas con checkboxes y guardado automático con debounce.
 * **RF-03 — Notas de voz (hasta 5 minutos):**
@@ -90,53 +90,56 @@ flowchart LR
   * Límite duro en MVP de **5 minutos por nota de voz** (con aviso al llegar a 4:30).
   * El audio se sube a almacenamiento en la nube (R2) para reproducción posterior dentro de la nota.
 * **RF-04 — Transcripción editable:** Al finalizar la grabación, el backend transcribe el audio y muestra el texto en la nota junto al reproductor de audio. El usuario puede editar la transcripción y pulsar **"Re-analizar con IA"** sin volver a transcribir el audio.
-* **RF-05 — Captura offline (*Outbox*):** Si no hay conexión, las notas de texto y hasta **5 grabaciones de voz en cola** se guardan localmente en IndexedDB y se sincronizan/procesan automáticamente al recuperar internet.
+* **RF-05 — Adjuntos visuales y documentos (Imágenes y PDFs):**
+  * El usuario puede adjuntar o pegar (`Ctrl+V` / arrastrar / cámara móvil en PWA) hasta **3 imágenes** (PNG/JPEG/WebP, comprimidas antes de subir) o **1 archivo PDF** (≤ 10 MB, hasta 15 páginas en MVP) dentro de una nota (ej. fotos de pizarrones, apuntes a mano, recibos, flyers de eventos, horarios o reservas).
+  * Los adjuntos se almacenan en **Cloudflare R2** con acceso privado vía URLs firmadas y se analizan mediante **visión nativa / extracción Markdown** para extraer fechas, montos, tareas y citas.
+* **RF-06 — Captura offline (*Outbox*):** Si no hay conexión, las notas de texto y hasta **5 adjuntos/grabaciones pendientes en cola** se guardan localmente en IndexedDB y se sincronizan/procesan automáticamente al recuperar internet.
 
 ### 5.2 Módulo de Extracción y Planificación con IA
-* **RF-06 — Toggle de IA por nota:** Control visible en el compositor (`Planear con IA: ON/OFF`), inicializado según la preferencia global del usuario.
-* **RF-07 — Extracción estructurada:** Cuando se procesa una nota con IA, el sistema recibe el texto (o transcripción), la fecha/hora actual en la zona horaria del usuario y un resumen de disponibilidad (*free/busy*) de los próximos 7 días, y produce un payload validado que incluye:
+* **RF-07 — Toggle de IA por nota:** Control visible en el compositor (`Planear con IA: ON/OFF`), inicializado según la preferencia global del usuario.
+* **RF-08 — Extracción estructurada multimodal:** Cuando se procesa una nota con IA, el sistema recibe el texto (o transcripción), las imágenes/contenido extraído de PDFs adjuntos, la fecha/hora actual en la zona horaria del usuario y un resumen de disponibilidad (*free/busy*) de los próximos 7 días, y produce un payload validado que incluye:
   * **Título corto sugerido** (si la nota no tenía título) y **resumen breve** (para notas largas).
   * **Etiquetas sugeridas** (1 a 3 etiquetas cortas en español o idioma de la nota).
   * **Tareas propuestas:** título accionable, descripción breve, prioridad (`low | medium | high`), fecha límite sugerida (opcional), duración estimada (opcional) y subtareas (opcional).
   * **Eventos de calendario propuestos:** título, fecha y hora de inicio/fin en la zona horaria del usuario, detección de posible choque con huecos ocupados y sugerencia de bloque libre alternativo.
   * **Elementos "En mente" (*Someday / Parking Lot*):** ideas o intenciones sin fecha explícita con una sugerencia de intervalo de *nudge* (ej. recordar en 2 o 3 días).
-* **RF-08 — Bandeja de confirmación rápida (*Human-in-the-loop*):**
+* **RF-09 — Bandeja de confirmación rápida (*Human-in-the-loop*):**
   * Las propuestas aparecen como tarjetas editables debajo de la nota con estado `proposed`.
   * Botón **"Aceptar todo"** en 1 clic, más acciones individuales (`Aceptar`, `Editar`, `Descartar`).
   * Opción en configuración: **"Auto-aceptar propuestas de IA"** (inserta directamente y muestra un toast de 8 segundos con botón *Deshacer*).
-* **RF-09 — Trazabilidad nota ↔ ítem:** Cada tarea, evento o recordatorio creado conserva referencia a su nota de origen (`source_note_id`) para navegar al contexto completo en 1 clic.
+* **RF-10 — Trazabilidad nota ↔ ítem:** Cada tarea, evento o recordatorio creado conserva referencia a su nota de origen (`source_note_id`) para navegar al contexto completo en 1 clic.
 
 ### 5.3 Módulo de Tareas y Vista "Hoy"
-* **RF-10 — Vistas de tareas:** Pestaña **Tareas** organizada en filtros claros: *Hoy*, *Próximas*, *En mente (sin fecha)* y *Completadas*.
-* **RF-11 — Operaciones básicas:** Crear tareas manualmente, marcar como completada, editar fecha/prioridad, añadir subtareas simples, posponer rápido (*Mañana*, *Esta tarde*, *Próxima semana*) y eliminar.
+* **RF-11 — Vistas de tareas:** Pestaña **Tareas** organizada en filtros claros: *Hoy*, *Próximas*, *En mente (sin fecha)* y *Completadas*.
+* **RF-12 — Operaciones básicas:** Crear tareas manualmente, marcar como completada, editar fecha/prioridad, añadir subtareas simples, posponer rápido (*Mañana*, *Esta tarde*, *Próxima semana*) y eliminar.
 
 ### 5.4 Módulo de Calendario Interno y Google Calendar
-* **RF-12 — Calendario integrado:** Pestaña **Calendario** con vistas de **Día**, **Semana** y **Agenda**, mostrando tanto eventos creados en Cedar como eventos sincronizados desde Google Calendar y tareas con horario asignado.
-* **RF-13 — Conexión OAuth con Google Calendar:**
+* **RF-13 — Calendario integrado:** Pestaña **Calendario** con vistas de **Día**, **Semana** y **Agenda**, mostrando tanto eventos creados en Cedar como eventos sincronizados desde Google Calendar y tareas con horario asignado.
+* **RF-14 — Conexión OAuth con Google Calendar:**
   * Vinculación opcional desde ajustes u onboarding (la app sigue funcionando 100% con su calendario interno si el usuario no conecta Google).
   * Sincronización **bidireccional** de eventos (crear/editar/cancelar en Cedar refleja en Google Calendar y cambios en Google Calendar se reflejan en Cedar mediante *sync tokens* y notificaciones push de canal/webhook).
   * Lectura de disponibilidad (*free/busy*) para informar a la IA cuando sugiere horarios.
   * Opción de elegir en qué calendario secundario o principal de Google escribir los eventos de Cedar.
 
 ### 5.5 Módulo de Notificaciones Inteligentes y "En mente"
-* **RF-14 — Niveles de notificación:**
+* **RF-15 — Niveles de notificación:**
   1. **Alertas puntuales:** Disparo exacto para recordatorios de tareas y eventos (con anticipación configurable, ej. 10 min antes).
   2. ***Nudges* suaves de "En mente":** Para elementos sin fecha marcados como *En mente*, Cedar programa un recordatorio no intrusivo (por defecto a los 2–3 días, configurable; máximo **2 nudges diarios** para evitar fatiga). Cada aviso ofrece acciones rápidas: *Agendar hoy*, *Posponer 3 días* o *Marcar listo / Archivar*.
   3. **Resumen matutino diario:** Resumen configurable a la hora local del usuario (ej. 8:00 AM) con sus eventos del día, tareas prioritarias y hasta 3 elementos *"En mente"*.
-* **RF-15 — Horario de *No molestar* (*Quiet Hours*):** Rango configurable por el usuario (por defecto 22:00 a 08:00 hora local) durante el cual no se envían *nudges* ni resúmenes (solo alertas críticas explícitas si el usuario lo permite).
-* **RF-16 — Canales en Fase 1 (Web/PWA):**
+* **RF-16 — Horario de *No molestar* (*Quiet Hours*):** Rango configurable por el usuario (por defecto 22:00 a 08:00 hora local) durante el cual no se envían *nudges* ni resúmenes (solo alertas críticas explícitas si el usuario lo permite).
+* **RF-17 — Canales en Fase 1 (Web/PWA):**
   * **Web Push nativo (Service Worker + VAPID)** compatible con navegadores de escritorio, Android e iOS (PWA instalada en pantalla de inicio).
   * **Correo electrónico opcional** para el resumen matutino diario (transaccional, activable/desactivable en ajustes).
   * **Bandeja in-app** con historial de avisos no leídos y acciones rápidas.
 
 ### 5.6 Módulo de Auto-organización y Búsqueda Híbrida
-* **RF-17 — Etiquetas automáticas sin carpetas:** La IA asigna etiquetas a cada nota; el usuario puede crear, renombrar, añadir o quitar etiquetas manualmente y filtrar por etiqueta.
-* **RF-18 — Búsqueda híbrida instantánea:** Barra de búsqueda única que combina resultados por texto exacto (FTS5) y coincidencia semántica por significado (Vectorize) sobre notas, transcripciones y tareas.
+* **RF-18 — Etiquetas automáticas sin carpetas:** La IA asigna etiquetas a cada nota; el usuario puede crear, renombrar, añadir o quitar etiquetas manualmente y filtrar por etiqueta.
+* **RF-19 — Búsqueda híbrida instantánea:** Barra de búsqueda única que combina resultados por texto exacto (FTS5) y coincidencia semántica por significado (Vectorize) sobre notas, transcripciones, texto extraído de imágenes/PDFs y tareas.
 
 ### 5.7 Autenticación, Cuotas y Privacidad
-* **RF-19 — Registro e inicio de sesión:** Email + contraseña (con verificación de correo) y acceso con Google (OAuth). Protección anti-bot (Turnstile) en registro/login.
-* **RF-20 — Motor de cuotas en servidor:** Seguimiento mensual por usuario en backend de: notas procesadas con IA, minutos de transcripción de voz y almacenamiento de audio. Visualización transparente del consumo en *Ajustes → Uso*.
-* **RF-21 — Exportación y borrado total:** El usuario puede exportar sus notas/tareas en JSON/Markdown y eliminar definitivamente su cuenta con borrado en cascada de base de datos, archivos de audio en R2, vectores en Vectorize y revocación de tokens de Google Calendar.
+* **RF-20 — Registro e inicio de sesión:** Email + contraseña (con verificación de correo) y acceso con Google (OAuth). Protección anti-bot (Turnstile) en registro/login.
+* **RF-21 — Motor de cuotas en servidor:** Seguimiento mensual por usuario en backend de: notas procesadas con IA, minutos de transcripción de voz y almacenamiento de medios (audio, imágenes y PDFs). Visualización transparente del consumo en *Ajustes → Uso*.
+* **RF-22 — Exportación y borrado total:** El usuario puede exportar sus notas/tareas en JSON/Markdown y eliminar definitivamente su cuenta con borrado en cascada de base de datos, archivos adjuntos en R2, vectores en Vectorize y revocación de tokens de Google Calendar.
 
 ---
 
@@ -166,6 +169,7 @@ erDiagram
     USER ||--o{ PUSH_SUBSCRIPTION : registers
     USER ||--o{ USAGE_LEDGER : tracks
 
+    NOTE ||--o{ NOTE_ATTACHMENT : attaches
     NOTE ||--o{ AI_EXTRACTION : produces
     NOTE ||--o{ TASK : "source_note_id"
     NOTE ||--o{ CALENDAR_EVENT : "source_note_id"
@@ -197,13 +201,13 @@ Durante la Fase 1 (Beta gratuita controlada), el backend aplica límites mensual
 | Recurso | Cuota Beta Gratuita (v1.0) | Futuro Plan Pro (referencia v1.1) |
 | :--- | :--- | :--- |
 | Notas de texto manuales | Ilimitadas | Ilimitadas |
-| Extracciones con IA | 60 / mes | 1,000+ / mes (uso justo) |
+| Extracciones con IA (texto, visión y PDFs) | 60 / mes | 1,000+ / mes (uso justo) |
 | Transcripción de voz | 30 min / mes (máx. 5 min/nota) | 300+ min / mes |
-| Almacenamiento de audio | 100 MB | 5 GB |
+| Almacenamiento de medios (audio, imágenes y PDFs) | 150 MB (máx. 3 imágenes o 1 PDF ≤ 10 MB/nota) | 5 GB |
 | Búsqueda híbrida semántica | Incluida (con rate limit justo) | Incluida |
 | Sincronización Google Calendar | 1 cuenta | Múltiples cuentas + Apple/Outlook |
 
-*Estimación de costo variable en Beta Free por usuario activo mensual (consumiendo 100% de su cuota gratuita):* ~30 min STT en Workers AI (~USD \$0.014) + ~60 extracciones LLM económico (~USD \$0.03) + embeddings/R2 (~USD \$0.01) ≈ **< USD \$0.06 por usuario activo/mes**, lo que permite operar una beta de cientos o miles de usuarios sobre el plan de USD \$5/mes de Cloudflare Workers con márgenes muy sanos al pasar a Pro.
+*Estimación de costo variable en Beta Free por usuario activo mensual (consumiendo 100% de su cuota gratuita):* ~30 min STT en Workers AI (~USD \$0.014) + ~60 extracciones multimodales con DeepSeek V4.1 Flash vía OpenRouter ZDR (~USD \$0.015) + embeddings/R2 (~USD \$0.01) ≈ **< USD \$0.04 por usuario activo/mes**, lo que permite operar una beta de cientos o miles de usuarios sobre el plan de USD \$5/mes de Cloudflare Workers con márgenes muy sanos al pasar a Pro.
 
 ---
 
