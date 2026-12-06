@@ -1,0 +1,831 @@
+import {
+  type AuthActionResponse,
+  type AuthSessionResponse,
+  type AuthUser,
+  type FetchLike,
+  createCedarApiClient,
+} from '@cedar/api-client';
+import type { CreditLedgerEntry, CreditSummary } from '@cedar/domain';
+import { InMemorySyncStorage } from '@cedar/sync-core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShell } from '../src/components/AppShell';
+import { AuthScreen, CLOUDFLARE_TEST_SITE_KEY, TURNSTILE_TEST_TOKEN } from '../src/features/auth';
+import { SettingsView } from '../src/features/settings';
+import { AuthProvider } from '../src/lib/auth-context';
+import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
+import { I18nProvider } from '../src/lib/i18n';
+import { RouterProvider, useRouter } from '../src/lib/router';
+import { ThemeProvider } from '../src/lib/theme';
+
+const SAMPLE_USER: AuthUser = {
+  id: 'user-elena',
+  email: 'elena@example.com',
+  name: 'Elena Ríos',
+  emailVerified: true,
+  image: null,
+};
+
+const SAMPLE_CREDITS_BETA: CreditSummary = {
+  planCode: 'beta_free',
+  periodYm: '2026-12',
+  monthlyAllowance: 100,
+  monthlyUsed: 0,
+  monthlyRemaining: 100,
+  topupBalance: 0,
+  totalRemaining: 100,
+  storageBytesUsed: 12 * 1024 * 1024,
+  storageLimitBytes: 150 * 1024 * 1024,
+  maxCalendars: 1,
+  maxVoiceSecondsPerNote: 300,
+  resetAt: '2027-01-01T00:00:00.000Z',
+};
+
+const SAMPLE_LEDGER_ENTRIES: readonly CreditLedgerEntry[] = [
+  {
+    id: 'led-1',
+    userId: SAMPLE_USER.id,
+    actionType: 'monthly_grant',
+    creditsDelta: 100,
+    inputTokens: null,
+    outputTokens: null,
+    voiceSeconds: null,
+    modelId: null,
+    estimatedCostUsd: null,
+    noteId: null,
+    status: 'settled',
+    createdAt: '2026-12-01T08:00:00.000Z',
+  },
+  {
+    id: 'led-2',
+    userId: SAMPLE_USER.id,
+    actionType: 'image_vision',
+    creditsDelta: -2,
+    inputTokens: 420,
+    outputTokens: 110,
+    voiceSeconds: null,
+    modelId: 'cedar-vision',
+    estimatedCostUsd: 0.002,
+    noteId: 'note-1',
+    status: 'settled',
+    createdAt: '2026-12-06T12:00:00.000Z',
+  },
+  {
+    id: 'led-3',
+    userId: SAMPLE_USER.id,
+    actionType: 'voice_stt',
+    creditsDelta: -1,
+    inputTokens: null,
+    outputTokens: null,
+    voiceSeconds: 54,
+    modelId: 'cedar-stt',
+    estimatedCostUsd: 0.001,
+    noteId: 'note-2',
+    status: 'reserved',
+    createdAt: '2026-12-06T14:30:00.000Z',
+  },
+];
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function installMatchMediaMock(prefersDark = false): void {
+  const mql: MediaQueryList = {
+    matches: prefersDark,
+    media: '(prefers-color-scheme: dark)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => true),
+  };
+
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn(() => mql),
+  });
+}
+
+function setNavigatorOnline(online: boolean): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    value: online,
+  });
+}
+
+function RouteProbe(): ReactNode {
+  const { route } = useRouter();
+  return <span data-testid="current-route">{route}</span>;
+}
+
+interface TestProvidersProps {
+  readonly fetchImpl: FetchLike;
+  readonly initialUrl?: string;
+  readonly initialTheme?: 'light' | 'dark' | 'system';
+  readonly navigateToExternalUrl?: (url: string) => void;
+  readonly storage?: InMemorySyncStorage;
+  readonly children: ReactNode;
+}
+
+function renderWithProviders({
+  fetchImpl,
+  initialUrl = '/notes',
+  initialTheme = 'light',
+  navigateToExternalUrl,
+  storage = new InMemorySyncStorage(),
+  children,
+}: TestProvidersProps) {
+  const apiClient = createCedarApiClient({
+    baseUrl: 'https://api.example.com',
+    fetchImpl,
+  });
+  const syncEngine = createWebSyncEngine(apiClient, storage);
+
+  const result = render(
+    <ThemeProvider initialMode={initialTheme}>
+      <I18nProvider initialLocale="es">
+        <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+          <AuthProvider syncWebSocket={false} navigateToExternalUrl={navigateToExternalUrl}>
+            <RouterProvider initialUrl={initialUrl}>
+              <RouteProbe />
+              {children}
+            </RouterProvider>
+          </AuthProvider>
+        </ClientsProvider>
+      </I18nProvider>
+    </ThemeProvider>,
+  );
+
+  return { ...result, apiClient, syncEngine, storage };
+}
+
+describe('AuthScreen and TurnstileWidget', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute('data-theme');
+    installMatchMediaMock(false);
+    setNavigatorOnline(true);
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetWebClients();
+    vi.restoreAllMocks();
+  });
+
+  it('submits email login with automatic local Turnstile test token fallback and navigates to /notes', async () => {
+    let signedIn = false;
+    let receivedTurnstileHeader: string | null = null;
+    let receivedEmail = '';
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        const payload: AuthSessionResponse = signedIn
+          ? {
+              session: {
+                id: 'sess-1',
+                userId: SAMPLE_USER.id,
+                expiresAt: '2026-12-08T00:00:00.000Z',
+              },
+              user: SAMPLE_USER,
+            }
+          : null;
+        return jsonResponse(payload);
+      }
+      if (url.includes('/api/auth/sign-in/email')) {
+        const headers = new Headers(init?.headers);
+        receivedTurnstileHeader = headers.get('x-turnstile-token');
+        const body = JSON.parse(String(init?.body ?? '{}')) as { email?: string };
+        receivedEmail = body.email ?? '';
+        signedIn = true;
+        const payload: AuthActionResponse = {
+          user: SAMPLE_USER,
+          token: 'session-token-1',
+        };
+        return jsonResponse(payload);
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS_BETA);
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 0,
+          hasMore: false,
+          serverTime: '2026-12-06T23:00:00.000Z',
+          changes: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/login',
+      children: (
+        <AuthScreen
+          mode="login"
+          appName="Cedar Studio"
+          turnstileSiteKey={CLOUDFLARE_TEST_SITE_KEY}
+        />
+      ),
+    });
+
+    expect(screen.getByText('Te damos la bienvenida a Cedar Studio')).toBeInTheDocument();
+    expect(screen.getByTestId('turnstile-fallback')).toBeInTheDocument();
+
+    const emailInput = screen.getByLabelText(/Correo electrónico/);
+    const passwordInput = screen.getByLabelText(/Contraseña/);
+
+    expect(emailInput).toHaveAttribute('autocomplete', 'email');
+    expect(passwordInput).toHaveAttribute('autocomplete', 'current-password');
+
+    fireEvent.change(emailInput, { target: { value: 'elena@example.com' } });
+    fireEvent.change(passwordInput, { target: { value: 'my-secure-pass-123' } });
+
+    const submitButton = screen.getByRole('button', { name: 'Iniciar sesión' });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-route')).toHaveTextContent('/notes');
+    });
+
+    expect(receivedEmail).toBe('elena@example.com');
+    expect(receivedTurnstileHeader).toBe(TURNSTILE_TEST_TOKEN);
+  });
+
+  it('validates fields, triggers shake animation on invalid input, and blocks API submission', async () => {
+    const signInSpy = vi.fn();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/api/auth/sign-in/email')) {
+        signInSpy();
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { container } = renderWithProviders({
+      fetchImpl,
+      initialUrl: '/login',
+      children: <AuthScreen mode="login" turnstileSiteKey="" />,
+    });
+
+    const emailInput = screen.getByLabelText(/Correo electrónico/);
+    const passwordInput = screen.getByLabelText(/Contraseña/);
+
+    fireEvent.change(emailInput, { target: { value: 'correo-invalido' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+
+    await waitFor(() => {
+      expect(emailInput).toHaveAttribute('aria-invalid', 'true');
+      expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
+    });
+
+    const shakingControls = container.querySelectorAll('.cedar-input-control.cedar-shake');
+    expect(shakingControls.length).toBeGreaterThanOrEqual(2);
+    expect(document.activeElement).toBe(emailInput);
+    expect(signInSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles register mode with new-password autocomplete, password visibility toggle, and local verification notice', async () => {
+    let signUpPayload: Record<string, unknown> | null = null;
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/api/auth/sign-up/email')) {
+        signUpPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return jsonResponse({ user: SAMPLE_USER, token: null });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/register',
+      children: <AuthScreen mode="register" turnstileSiteKey={CLOUDFLARE_TEST_SITE_KEY} />,
+    });
+
+    const nameInput = screen.getByLabelText(/Nombre/);
+    const emailInput = screen.getByLabelText(/Correo electrónico/);
+    const passwordInput = screen.getByLabelText(/Contraseña/);
+
+    expect(passwordInput).toHaveAttribute('autocomplete', 'new-password');
+    expect(passwordInput).toHaveAttribute('type', 'password');
+
+    // Toggle password visibility
+    const toggleBtn = screen.getByRole('button', { name: 'Mostrar contraseña' });
+    fireEvent.click(toggleBtn);
+    expect(passwordInput).toHaveAttribute('type', 'text');
+
+    fireEvent.change(nameInput, { target: { value: 'Elena Ríos' } });
+    fireEvent.change(emailInput, { target: { value: 'elena@example.com' } });
+    fireEvent.change(passwordInput, { target: { value: 'long-password-123' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Crear cuenta' }));
+
+    await waitFor(() => {
+      expect(signUpPayload).not.toBeNull();
+    });
+
+    expect(signUpPayload).toMatchObject({
+      name: 'Elena Ríos',
+      email: 'elena@example.com',
+      turnstileToken: TURNSTILE_TEST_TOKEN,
+    });
+
+    // Calm local dev verification notice visible
+    expect(screen.getByText(/Revisa tu correo para verificar tu cuenta/)).toBeInTheDocument();
+
+    // Switch link navigates cleanly to /login
+    fireEvent.click(screen.getByRole('link', { name: /¿Ya tienes cuenta\? Iniciar sesión/ }));
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
+  });
+
+  it('triggers Google OAuth redirect via signInWithGoogle button', async () => {
+    const redirectedUrls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/api/auth/sign-in/social')) {
+        return jsonResponse({
+          url: 'https://accounts.google.com/o/oauth2/v2/auth?state=cedar-state',
+          redirect: true,
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/login',
+      navigateToExternalUrl: (targetUrl) => redirectedUrls.push(targetUrl),
+      children: <AuthScreen mode="login" turnstileSiteKey="" />,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar con Google' }));
+
+    await waitFor(() => {
+      expect(redirectedUrls).toEqual([
+        'https://accounts.google.com/o/oauth2/v2/auth?state=cedar-state',
+      ]);
+    });
+  });
+
+  it('maps CedarApiError codes (UNAUTHORIZED, RATE_LIMITED, TURNSTILE_FAILED) to i18n messages', async () => {
+    let nextCode: 'UNAUTHORIZED' | 'RATE_LIMITED' | 'TURNSTILE_FAILED' = 'UNAUTHORIZED';
+    let nextStatus = 401;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/api/auth/sign-in/email')) {
+        return jsonResponse({ error: { code: nextCode, message: 'Server error' } }, nextStatus);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/login',
+      children: <AuthScreen mode="login" turnstileSiteKey={CLOUDFLARE_TEST_SITE_KEY} />,
+    });
+
+    fireEvent.change(screen.getByLabelText(/Correo electrónico/), {
+      target: { value: 'elena@example.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/Contraseña/), {
+      target: { value: 'wrong-pass-123' },
+    });
+
+    // 1. UNAUTHORIZED
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Tu sesión venció o no es válida. Inicia sesión nuevamente.',
+      );
+    });
+
+    // 2. RATE_LIMITED
+    nextCode = 'RATE_LIMITED';
+    nextStatus = 429;
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Demasiadas solicitudes en poco tiempo. Espera unos segundos y reintenta.',
+      );
+    });
+
+    // 3. TURNSTILE_FAILED
+    nextCode = 'TURNSTILE_FAILED';
+    nextStatus = 403;
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'No se pudo completar la verificación de seguridad. Inténtalo de nuevo.',
+      );
+    });
+  });
+
+  it('mounts window.turnstile widget when global API is available and tears it down on unmount', async () => {
+    const renderSpy = vi.fn((_el: HTMLElement, options: { callback?: (token: string) => void }) => {
+      options.callback?.('live-turnstile-token');
+      return 'widget-id-1';
+    });
+    const resetSpy = vi.fn();
+    const removeSpy = vi.fn();
+
+    Object.defineProperty(window, 'turnstile', {
+      configurable: true,
+      writable: true,
+      value: {
+        render: renderSpy,
+        reset: resetSpy,
+        remove: removeSpy,
+      },
+    });
+
+    let receivedHeader: string | null = null;
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/api/auth/sign-in/email')) {
+        receivedHeader = new Headers(init?.headers).get('x-turnstile-token');
+        return jsonResponse({ user: SAMPLE_USER, token: 'tok-live' });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS_BETA);
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 0,
+          hasMore: false,
+          serverTime: '2026-12-06T23:00:00.000Z',
+          changes: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    try {
+      const { unmount } = renderWithProviders({
+        fetchImpl,
+        initialUrl: '/login',
+        children: <AuthScreen mode="login" turnstileSiteKey="0x4AAAAAAABkMYinukE_live" />,
+      });
+
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByLabelText(/Correo electrónico/), {
+        target: { value: 'elena@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText(/Contraseña/), {
+        target: { value: 'password-live-123' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+
+      await waitFor(() => {
+        expect(receivedHeader).toBe('live-turnstile-token');
+      });
+
+      unmount();
+      expect(removeSpy).toHaveBeenCalledWith('widget-id-1');
+    } finally {
+      Reflect.deleteProperty(window, 'turnstile');
+    }
+  });
+});
+
+describe('AppShell navigation, theme switcher, compact CreditMeter, and sync status', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute('data-theme');
+    installMatchMediaMock(false);
+    setNavigatorOnline(true);
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    setNavigatorOnline(true);
+    resetWebClients();
+    vi.restoreAllMocks();
+  });
+
+  it('renders desktop rail, mobile dock, skip link, theme toggle, compact CreditMeter, sync pill, and account menu', async () => {
+    let syncPullCalls = 0;
+    let signOutCalls = 0;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-shell',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse({
+          ...SAMPLE_CREDITS_BETA,
+          monthlyUsed: 12,
+          monthlyRemaining: 88,
+          totalRemaining: 88,
+        });
+      }
+      if (url.includes('/v1/sync/push')) {
+        return jsonResponse({
+          serverSeq: 1,
+          serverTime: '2026-12-06T23:05:00.000Z',
+          results: [],
+        });
+      }
+      if (url.includes('/v1/sync/pull')) {
+        syncPullCalls += 1;
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 1,
+          hasMore: false,
+          serverTime: '2026-12-06T23:05:00.000Z',
+          changes: [],
+        });
+      }
+      if (url.includes('/api/auth/sign-out')) {
+        signOutCalls += 1;
+        return jsonResponse({ success: true });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { syncEngine } = renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      initialTheme: 'light',
+      children: (
+        <AppShell appName="Cedar Workspace">
+          <div>Contenido principal</div>
+        </AppShell>
+      ),
+    });
+
+    // Skip to content link and <main id="main-content">
+    const skipLink = screen.getByRole('link', { name: 'Saltar al contenido' });
+    expect(skipLink).toHaveAttribute('href', '#main-content');
+    const mainLandmark = screen.getByRole('main');
+    expect(mainLandmark).toHaveAttribute('id', 'main-content');
+
+    // Desktop rail navigation & active aria-current="page"
+    const primaryNav = screen.getByRole('navigation', { name: 'Navegación principal' });
+    expect(within(primaryNav).getByRole('link', { name: 'Notas' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(within(primaryNav).getByRole('link', { name: 'Tareas' })).toBeInTheDocument();
+    expect(within(primaryNav).getByRole('link', { name: 'Calendario' })).toBeInTheDocument();
+    expect(within(primaryNav).getByRole('link', { name: 'Ajustes' })).toBeInTheDocument();
+
+    // Mobile bottom dock navigation also has all 4 destinations
+    const mobileNav = screen.getByRole('navigation', { name: 'Navegación inferior' });
+    expect(within(mobileNav).getByRole('link', { name: 'Notas' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(within(mobileNav).getByRole('link', { name: 'Ajustes' })).toBeInTheDocument();
+
+    // Compact CreditMeter loads live credits and links cleanly to /settings
+    await waitFor(() => {
+      expect(screen.getByText('88 / 100 créditos')).toBeInTheDocument();
+    });
+    const creditsLink = screen.getByRole('link', { name: 'Ver uso y créditos en Ajustes' });
+    expect(creditsLink).toHaveAttribute('href', '/settings');
+    fireEvent.click(creditsLink);
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/settings');
+
+    // Quick theme toggle switches light -> dark OLED -> light
+    const themeToggles = screen.getAllByRole('button', { name: 'Cambiar a tema oscuro OLED' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    fireEvent.click(themeToggles[0] as HTMLElement);
+    expect(document.documentElement.dataset.theme).toBe('dark');
+
+    const backToLightToggles = screen.getAllByRole('button', { name: 'Cambiar a tema claro' });
+    fireEvent.click(backToLightToggles[0] as HTMLElement);
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    // Live sync indicator shows Guardado initially, reflects offline + pending count, and retries sync on click
+    const syncButtons = screen.getAllByRole('button', { name: /Guardado/ });
+    expect(syncButtons.length).toBeGreaterThanOrEqual(1);
+
+    act(() => {
+      setNavigatorOnline(false);
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    await act(async () => {
+      await syncEngine.saveNoteLocal({ id: 'offline-note-1', body: 'Borrador sin conexión' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Sin conexión')).toBeInTheDocument();
+      const pendingCounters = screen.getAllByText('1');
+      expect(pendingCounters.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Reconnect and click sync pill to trigger syncNow()
+    setNavigatorOnline(true);
+    const offlineSyncPills = screen.getAllByRole('button', { name: /Sin conexión \(1\)/ });
+    fireEvent.click(offlineSyncPills[0] as HTMLElement);
+
+    await waitFor(() => {
+      expect(syncPullCalls).toBeGreaterThanOrEqual(1);
+    });
+
+    // Account menu opens, shows email, and signs out cleanly
+    const accountTrigger = screen.getByRole('button', { name: 'Menú de cuenta' });
+    fireEvent.keyDown(accountTrigger, { key: 'Enter' });
+
+    expect(screen.getByText('elena@example.com')).toBeInTheDocument();
+    const signOutItem = screen.getByRole('menuitem', { name: /Cerrar sesión/ });
+    fireEvent.click(signOutItem);
+
+    await waitFor(() => {
+      expect(signOutCalls).toBe(1);
+      expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
+    });
+  });
+});
+
+describe('SettingsView appearance, Usage & Credits, ledger, and account', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute('data-theme');
+    installMatchMediaMock(false);
+    setNavigatorOnline(true);
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetWebClients();
+    vi.restoreAllMocks();
+  });
+
+  it('switches theme and language via SegmentedTabs, renders detailed CreditMeter, weights table, ledger, and triggers sign-out', async () => {
+    let summaryCalls = 0;
+    let ledgerCalls = 0;
+    let signOutCalls = 0;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-settings',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        summaryCalls += 1;
+        return jsonResponse(SAMPLE_CREDITS_BETA);
+      }
+      if (url.includes('/v1/credits/ledger')) {
+        ledgerCalls += 1;
+        return jsonResponse({
+          items: SAMPLE_LEDGER_ENTRIES,
+          nextCursor: null,
+          hasMore: false,
+        });
+      }
+      if (url.includes('/api/auth/sign-out')) {
+        signOutCalls += 1;
+        return jsonResponse({ success: true });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings',
+      initialTheme: 'light',
+      children: <SettingsView />,
+    });
+
+    // Detailed CreditMeter renders 100 credits (beta_free) & 150 MB R2 storage
+    await waitFor(() => {
+      expect(screen.getByText('100 / 100 créditos')).toBeInTheDocument();
+      expect(screen.getByText('Beta gratuita')).toBeInTheDocument();
+      expect(screen.getByText('12 MB / 150 MB')).toBeInTheDocument();
+    });
+
+    // Credit Weights table displays all 5 localized rows
+    const weightsTable = screen.getByRole('table', { name: 'Consumo por acción' });
+    expect(within(weightsTable).getByText('Nota de texto o actualización')).toBeInTheDocument();
+    expect(within(weightsTable).getByText('1 crédito por minuto')).toBeInTheDocument();
+    expect(within(weightsTable).getByText('2 créditos por imagen')).toBeInTheDocument();
+    expect(within(weightsTable).getByText('PDF digital')).toBeInTheDocument();
+    expect(within(weightsTable).getByText('2 créditos cada 5 páginas')).toBeInTheDocument();
+
+    // Ledger table displays entries, signed deltas, and status badges
+    const ledgerTable = await screen.findByRole('table', { name: 'Historial de consumo' });
+    expect(within(ledgerTable).getByText('Asignación mensual')).toBeInTheDocument();
+    expect(within(ledgerTable).getByText('+100')).toBeInTheDocument();
+    expect(within(ledgerTable).getByText('Análisis de imagen')).toBeInTheDocument();
+    expect(within(ledgerTable).getByText('-2')).toBeInTheDocument();
+    expect(within(ledgerTable).getByText('Transcripción de voz')).toBeInTheDocument();
+    expect(within(ledgerTable).getByText('Reservado')).toBeInTheDocument();
+
+    // Theme SegmentedTabs switches Claro -> Oscuro OLED -> Sistema
+    const themeTablist = screen.getByRole('tablist', { name: 'Apariencia' });
+    fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Oscuro OLED' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+
+    fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Sistema' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    // Language SegmentedTabs switches Español -> English and updates page copy
+    const langTablist = screen.getByRole('tablist', { name: 'Idioma' });
+    fireEvent.click(within(langTablist).getByRole('tab', { name: 'English' }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Usage and credits' }),
+    ).toBeInTheDocument();
+
+    // Refresh button re-fetches credit summary and ledger
+    const beforeSummary = summaryCalls;
+    const beforeLedger = ledgerCalls;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    await waitFor(() => {
+      expect(summaryCalls).toBeGreaterThan(beforeSummary);
+      expect(ledgerCalls).toBeGreaterThan(beforeLedger);
+    });
+
+    // Account section displays user identity and signs out cleanly
+    expect(screen.getByText('Elena Ríos')).toBeInTheDocument();
+    expect(screen.getByText('elena@example.com')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => {
+      expect(signOutCalls).toBe(1);
+      expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
+    });
+  });
+
+  it('renders calm empty state when credit ledger has no entries', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-empty',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS_BETA);
+      }
+      if (url.includes('/v1/credits/ledger')) {
+        return jsonResponse({ items: [], nextCursor: null, hasMore: false });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings',
+      children: <SettingsView />,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Los movimientos de créditos aparecerán aquí')).toBeInTheDocument();
+    });
+  });
+});

@@ -1,0 +1,699 @@
+.cedar-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+/* ── Skip to content link (keyboard a11y) ─────────────────────── */
+.cedar-shell__skip-link {
+  position: fixed;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-3);
+  z-index: var(--z-tooltip);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  box-shadow: var(--shadow-floating);
+  transform: translateY(-200%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+.cedar-shell__skip-link:focus-visible {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* ── Desktop left rail (>= 768px) ─────────────────────────────── */
+.cedar-shell__rail {
+  display: none;
+}
+
+.cedar-shell__rail-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.cedar-shell__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+    var(--ease-out);
+}
+
+.cedar-shell__brand:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__brand-mark {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-full);
+  background-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.cedar-shell__brand-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cedar-shell__nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cedar-shell__nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--font-weight-regular);
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+    var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
+    var(--ease-out);
+}
+
+.cedar-shell__nav-link:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__nav-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__nav-link[aria-current="page"] {
+  background-color: var(--bg-surface-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.cedar-shell__nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: var(--space-2);
+  width: 2px;
+  border-radius: var(--radius-full);
+  background-color: var(--accent);
+}
+
+.cedar-shell__nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.125rem;
+  height: 1.125rem;
+  color: var(--text-muted);
+  transition: color var(--dur-micro) var(--ease-out);
+}
+
+.cedar-shell__nav-link[aria-current="page"] .cedar-shell__nav-icon {
+  color: var(--accent);
+}
+
+.cedar-shell__nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Rail footer: sync pill, compact credit meter, theme & account ─ */
+.cedar-shell__rail-footer {
+  margin-top: auto;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cedar-shell__sync-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+    var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
+    var(--ease-out);
+}
+
+.cedar-shell__sync-pill:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__sync-pill:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__sync-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cedar-shell__sync-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: var(--radius-full);
+  background-color: var(--status-success);
+  flex-shrink: 0;
+}
+
+.cedar-shell__sync-dot[data-sync-tone="syncing"] {
+  background-color: var(--accent);
+}
+
+.cedar-shell__sync-dot[data-sync-tone="offline"] {
+  background-color: var(--text-muted);
+}
+
+.cedar-shell__sync-dot[data-sync-tone="warning"] {
+  background-color: var(--status-warning);
+}
+
+.cedar-shell__sync-dot[data-sync-tone="danger"] {
+  background-color: var(--status-danger);
+}
+
+.cedar-shell__sync-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cedar-shell__sync-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.cedar-shell__sync-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-surface-subtle);
+}
+
+.cedar-shell__credits-link {
+  display: block;
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  color: inherit;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+
+.cedar-shell__credits-link:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__credits-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__controls-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.cedar-shell__account-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-md);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+    var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+.cedar-shell__account-trigger:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__account-trigger:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-full);
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  flex-shrink: 0;
+}
+
+.cedar-shell__account-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-weight: var(--font-weight-medium);
+}
+
+.cedar-shell__account-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.cedar-shell__account-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.cedar-shell__account-name {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cedar-shell__account-email {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--font-weight-regular);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cedar-shell__signin-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+    var(--ease-out);
+}
+
+.cedar-shell__signin-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* ── Mobile slim top header (< 768px) ─────────────────────────── */
+.cedar-shell__mobile-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 3.5rem;
+  padding-block-start: max(var(--space-2), env(safe-area-inset-top, 0px));
+  padding-block-end: var(--space-2);
+  padding-inline-start: max(var(--space-4), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(var(--space-4), env(safe-area-inset-right, 0px));
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cedar-shell__mobile-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.cedar-shell__mobile-sync {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--tap-target-min);
+  min-height: var(--tap-target-min);
+  padding-inline: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
+    var(--ease-out);
+}
+
+.cedar-shell__mobile-sync:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__mobile-sync:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* ── Main content landmark ────────────────────────────────────── */
+.cedar-shell__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  padding-block-start: var(--space-4);
+  padding-block-end: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+  padding-inline-start: max(var(--space-4), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(var(--space-4), env(safe-area-inset-right, 0px));
+  outline: none;
+}
+
+/* ── Floating minimalist bottom dock (< 768px) ────────────────── */
+.cedar-shell__mobile-dock-wrap {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--z-dock);
+  pointer-events: none;
+  padding-inline-start: max(var(--space-3), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(var(--space-3), env(safe-area-inset-right, 0px));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.cedar-shell__mobile-dock {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 24rem;
+  margin-inline: auto;
+  padding: var(--space-1);
+  border-radius: var(--radius-full);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-floating);
+}
+
+.cedar-shell__dock-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-0-5);
+  min-width: var(--tap-target-min);
+  min-height: var(--tap-target-min);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  font-weight: var(--font-weight-regular);
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+    var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+.cedar-shell__dock-link:active {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-shell__dock-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.cedar-shell__dock-link[aria-current="page"] {
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.cedar-shell__dock-link[aria-current="page"] .cedar-shell__dock-icon {
+  color: var(--accent);
+}
+
+.cedar-shell__dock-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.cedar-shell__dock-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── OLED dark mode crisp hairline depth ──────────────────────── */
+:root[data-theme="dark"] .cedar-shell__mobile-dock,
+[data-theme="dark"] .cedar-shell__mobile-dock {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cedar-shell__mobile-dock {
+    border-color: var(--border-strong);
+    box-shadow: none;
+  }
+}
+
+/* ── Desktop layout switch (>= 768px) ─────────────────────────── */
+@media (min-width: 768px) {
+  .cedar-shell {
+    flex-direction: row;
+  }
+
+  .cedar-shell__rail {
+    position: sticky;
+    inset-block-start: 0;
+    display: flex;
+    flex-direction: column;
+    width: 14rem;
+    max-width: 224px;
+    height: 100dvh;
+    flex-shrink: 0;
+    padding: var(--space-4) var(--space-3);
+    background-color: var(--bg-surface);
+    border-inline-end: 1px solid var(--border-subtle);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cedar-shell__mobile-header,
+  .cedar-shell__mobile-dock-wrap {
+    display: none;
+  }
+
+  .cedar-shell__main {
+    padding-block-start: var(--space-6);
+    padding-block-end: var(--space-8);
+    padding-inline: var(--space-6);
+  }
+}
+
+/* ── Pointer-scoped hover states (no sticky touch hover) ──────── */
+@media (hover: hover) and (pointer: fine) {
+  .cedar-shell__brand:hover {
+    background-color: var(--bg-surface-hover);
+  }
+
+  .cedar-shell__nav-link:hover:not([aria-current="page"]) {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__nav-link:hover:not([aria-current="page"]) .cedar-shell__nav-icon {
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__sync-pill:hover {
+    background-color: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__credits-link:hover .cedar-credit-meter--compact {
+    border-color: var(--border-strong);
+    background-color: var(--bg-surface-hover);
+  }
+
+  .cedar-shell__account-trigger:hover,
+  .cedar-shell__signin-link:hover {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__mobile-sync:hover {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__dock-link:hover:not([aria-current="page"]) {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+}
+
+/* ── Reduced motion ───────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .cedar-shell__skip-link,
+  .cedar-shell__brand,
+  .cedar-shell__nav-link,
+  .cedar-shell__nav-icon,
+  .cedar-shell__sync-pill,
+  .cedar-shell__credits-link,
+  .cedar-shell__account-trigger,
+  .cedar-shell__signin-link,
+  .cedar-shell__mobile-sync,
+  .cedar-shell__dock-link {
+    transition: none;
+  }
+
+  .cedar-shell__nav-link:active,
+  .cedar-shell__sync-pill:active,
+  .cedar-shell__credits-link:active,
+  .cedar-shell__account-trigger:active,
+  .cedar-shell__mobile-sync:active,
+  .cedar-shell__dock-link:active {
+    transform: none;
+  }
+}
+
+/* ── Forced colors / high contrast ────────────────────────────── */
+@media (forced-colors: active) {
+  .cedar-shell__rail,
+  .cedar-shell__mobile-header,
+  .cedar-shell__mobile-dock {
+    border-color: CanvasText;
+  }
+
+  .cedar-shell__nav-link[aria-current="page"],
+  .cedar-shell__dock-link[aria-current="page"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .cedar-shell__nav-link[aria-current="page"]::before {
+    background-color: Highlight;
+  }
+}
