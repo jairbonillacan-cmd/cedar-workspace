@@ -1,0 +1,174 @@
+.cedar-segmented-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  max-width: 100%;
+}
+
+.cedar-segmented-tabs--full {
+  display: flex;
+  width: 100%;
+}
+
+.cedar-segmented-tabs__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background-color: transparent;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.cedar-segmented-tabs--sm .cedar-segmented-tabs__tab {
+  min-height: calc(var(--control-height-sm) - var(--space-1));
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+
+.cedar-segmented-tabs--md .cedar-segmented-tabs__tab {
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.cedar-segmented-tabs--full .cedar-segmented-tabs__tab {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.cedar-segmented-tabs__tab[aria-selected="true"] {
+  color: var(--text-primary);
+}
+
+.cedar-segmented-tabs__tab:disabled {
+  color: var(--text-muted);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cedar-segmented-tabs__tab:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  z-index: 2;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cedar-segmented-tabs__tab:hover:not(:disabled, [aria-selected="true"]) {
+    color: var(--text-primary);
+  }
+}
+
+.cedar-segmented-tabs__pill {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-floating);
+  pointer-events: none;
+}
+
+:root[data-theme="dark"] .cedar-segmented-tabs__pill,
+[data-theme="dark"] .cedar-segmented-tabs__pill {
+  background-color: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cedar-segmented-tabs__pill {
+    background-color: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    box-shadow: none;
+  }
+}
+
+.cedar-segmented-tabs__content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+
+.cedar-segmented-tabs__tab:active:not(:disabled) .cedar-segmented-tabs__content {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-segmented-tabs__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.cedar-segmented-tabs__tab[aria-selected="true"] .cedar-segmented-tabs__icon {
+  color: var(--text-primary);
+}
+
+.cedar-segmented-tabs__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cedar-segmented-tabs__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  background-color: transparent;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+    var(--ease-out);
+}
+
+.cedar-segmented-tabs__tab[aria-selected="true"] .cedar-segmented-tabs__count {
+  color: var(--text-secondary);
+  background-color: var(--bg-surface-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-segmented-tabs__tab,
+  .cedar-segmented-tabs__content,
+  .cedar-segmented-tabs__icon,
+  .cedar-segmented-tabs__count {
+    transition: none;
+  }
+
+  .cedar-segmented-tabs__tab:active:not(:disabled) .cedar-segmented-tabs__content {
+    transform: none;
+  }
+}
