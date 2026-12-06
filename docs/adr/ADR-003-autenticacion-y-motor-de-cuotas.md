@@ -20,21 +20,22 @@ Al haber elegido una arquitectura **100% Cloudflare (Workers + D1)** y una **bet
 - **Preparación Fase 3:** Esquema de cuentas externas listo para añadir **Sign in with Apple** y tokens de sesión Bearer/Refresh para clientes móviles Expo y escritorio Tauri (donde las cookies cross-site no aplican igual que en web).
 - **Anti-abuso:** Validación de token de **Cloudflare Turnstile** en endpoints de registro, login y recuperación de contraseña + Rate Limiting por IP.
 
-### 2. Motor de Planes, Entitlements y Cuotas Server-Side
-Toda regla de acceso y consumo vive en D1 y se verifica en middleware/servicios del Worker:
+### 2. Motor de Planes, Entitlements y Créditos Unificados Server-Side
+Toda regla de acceso y consumo de **Créditos IA** vive en D1 y se verifica estrictamente en middleware/servicios del Worker (cero conteo de créditos en cliente):
 
 ```text
-plan_definitions (code: 'beta_free' | 'pro', monthly_ai_extractions, monthly_voice_seconds, max_audio_mb, max_calendars)
+plan_definitions (code: 'beta_free' | 'pro', monthly_credits, max_storage_mb, max_calendars, max_voice_seconds_per_note)
 user_subscriptions (user_id, plan_code, status, current_period_start, current_period_end, external_provider, external_customer_id)
-usage_monthly_counters (user_id, period_ym, ai_extractions_used, voice_seconds_used, audio_bytes_stored, updated_at)
-usage_events (id, user_id, event_type, units, estimated_cost_usd, note_id, created_at)
+credit_balances (user_id, period_ym, monthly_allowance, monthly_used, topup_balance, storage_bytes_used, updated_at)
+credit_ledger (id, user_id, action_type, credits_delta, input_tokens, output_tokens, voice_seconds, model_id, estimated_cost_usd, note_id, status, created_at)
 ```
 
-- **Reserva atómica antes de ejecutar IA:** Antes de encolar transcripción o extracción LLM, el Worker ejecuta una actualización condicional atómica en D1 (`WHERE ai_extractions_used + 1 <= limit`) para evitar condiciones de carrera (múltiples peticiones simultáneas intentando saltarse el tope).
-- **Reembolso en fallo técnico:** Si el proveedor externo falla de manera definitiva tras reintentos (sin entregar resultado al usuario), el job revierte el consumo descontado en `usage_monthly_counters`.
-- **Degradación elegante (sin pérdida de datos):** Al alcanzar la cuota mensual:
-  - El usuario **sigue pudiendo crear, editar, leer y buscar** sus notas de texto y gestionar manualmente sus tareas/calendario.
-  - Los endpoints de STT y extracción IA responden `402 Payment Required` / `429 Quota Exceeded` con código estructurado (`QUOTA_EXCEEDED_AI` / `QUOTA_EXCEEDED_VOICE`) para mostrar en UI el estado de consumo y la futura opción de upgrade.
+- **Pesos configurables por acción:** Nota de texto / reconciliación = `1` crédito; Voz = `1` crédito/min (redondeado arriba); Imagen visión = `2` créditos; PDF digital = `1` crédito; PDF escaneado = `2` créditos cada 5 páginas. El consumo primero descuenta de `monthly_allowance - monthly_used` y luego de `topup_balance` (preparado para paquetes recargables sin vencimiento en v1.2).
+- **Reserva atómica antes de ejecutar IA:** Antes de encolar transcripción, conversión PDF o extracción LLM, el Worker ejecuta una actualización condicional atómica en D1 comprobando `(monthly_allowance - monthly_used) + topup_balance >= required_credits` y registra un asiento `reserved` en `credit_ledger` para impedir condiciones de carrera.
+- **Reembolso automático en fallo técnico:** Si el proveedor externo falla de manera definitiva tras reintentos sin entregar resultado al usuario, el Worker inserta un asiento compensatorio (`refund`) en `credit_ledger` y devuelve los créditos a `credit_balances`.
+- **Degradación elegante (sin pérdida de datos):** Al agotar créditos:
+  - El usuario **sigue pudiendo crear, editar, leer y buscar** sus notas de texto y gestionar manualmente sus tareas/calendario (0 créditos).
+  - Los endpoints de procesamiento IA/voz/visión responden `402 Payment Required` / `429 Quota Exceeded` con código estructurado (`INSUFFICIENT_CREDITS` / `STORAGE_QUOTA_EXCEEDED`) para mostrar el estado claro en `CreditMeter` y la futura opción de upgrade o recarga.
 
 ### 3. Seguridad criptográfica
 - Generación de IDs y tokens con Web Crypto API (`crypto.randomUUID()`, `crypto.getRandomValues()`), nunca `Math.random()`.

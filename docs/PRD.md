@@ -107,11 +107,14 @@ flowchart LR
   * Las propuestas aparecen como tarjetas editables debajo de la nota con estado `proposed`.
   * Botón **"Aceptar todo"** en 1 clic, más acciones individuales (`Aceptar`, `Editar`, `Descartar`).
   * Opción en configuración: **"Auto-aceptar propuestas de IA"** (inserta directamente y muestra un toast de 8 segundos con botón *Deshacer*).
-* **RF-10 — Trazabilidad nota ↔ ítem:** Cada tarea, evento o recordatorio creado conserva referencia a su nota de origen (`source_note_id`) para navegar al contexto completo en 1 clic.
+* **RF-10 — Trazabilidad nota ↔ ítem y reconciliación incremental:**
+  * Cada tarea, evento o recordatorio creado conserva referencia a su nota de origen (`source_note_id`) y la frase exacta (`source_quote`); al pasar el cursor por una tarea en escritorio, se ilumina la cita correspondiente dentro de la nota.
+  * Al editar una nota ya procesada y re-ejecutar la IA, el motor realiza **reconciliación incremental** comparando contra las tareas existentes vinculadas a esa nota para actualizar o mantener elementos **sin duplicarlos**.
+* **RF-10b — Transparencia de actividad de IA:** Modal compacto *"Actividad y Créditos"* donde el usuario puede consultar el historial reciente de ejecuciones sobre una nota (qué cambios se aplicaron y cuántos créditos se consumieron).
 
 ### 5.3 Módulo de Tareas y Vista "Hoy"
-* **RF-11 — Vistas de tareas:** Pestaña **Tareas** organizada en filtros claros: *Hoy*, *Próximas*, *En mente (sin fecha)* y *Completadas*.
-* **RF-12 — Operaciones básicas:** Crear tareas manualmente, marcar como completada, editar fecha/prioridad, añadir subtareas simples, posponer rápido (*Mañana*, *Esta tarde*, *Próxima semana*) y eliminar.
+* **RF-11 — Vistas de tareas:** Pestaña **Tareas** con conmutador **Lista ↔ Tablero Kanban** (arrastre físico entre estados *Pendiente / En proceso / Hecha*) y filtros claros: *Hoy*, *Próximas*, *En mente (sin fecha)* y *Completadas*.
+* **RF-12 — Operaciones básicas y detalle de tarea:** Crear tareas manualmente, marcar como completada, editar fecha/prioridad, añadir subtareas anidadas, posponer rápido (*Mañana*, *Esta tarde*, *Próxima semana*), abrir modal de detalle con nota embebida y eliminar.
 
 ### 5.4 Módulo de Calendario Interno y Google Calendar
 * **RF-13 — Calendario integrado:** Pestaña **Calendario** con vistas de **Día**, **Semana** y **Agenda**, mostrando tanto eventos creados en Cedar como eventos sincronizados desde Google Calendar y tareas con horario asignado.
@@ -138,7 +141,7 @@ flowchart LR
 
 ### 5.7 Autenticación, Cuotas y Privacidad
 * **RF-20 — Registro e inicio de sesión:** Email + contraseña (con verificación de correo) y acceso con Google (OAuth). Protección anti-bot (Turnstile) en registro/login.
-* **RF-21 — Motor de cuotas en servidor:** Seguimiento mensual por usuario en backend de: notas procesadas con IA, minutos de transcripción de voz y almacenamiento de medios (audio, imágenes y PDFs). Visualización transparente del consumo en *Ajustes → Uso*.
+* **RF-21 — Motor de créditos unificados en servidor:** Seguimiento mensual por usuario en backend de un saldo único de **Créditos IA** (consumidos por extracciones, transcripciones, visión de imágenes y PDFs) + cuota de almacenamiento R2. Visualización transparente del consumo en la barra `CreditMeter` y en *Ajustes → Uso y Créditos*.
 * **RF-22 — Exportación y borrado total:** El usuario puede exportar sus notas/tareas en JSON/Markdown y eliminar definitivamente su cuenta con borrado en cascada de base de datos, archivos adjuntos en R2, vectores en Vectorize y revocación de tokens de Google Calendar.
 
 ---
@@ -194,20 +197,29 @@ erDiagram
 
 ---
 
-## 9. Modelo de Cuotas en Beta y Base de Monetización
+## 9. Modelo de Créditos Unificados y Base de Monetización
 
-Durante la Fase 1 (Beta gratuita controlada), el backend aplica límites mensuales por usuario para mantener el costo de infraestructura e IA acotado y preparar la activación del plan Pro en Fase 2:
+En lugar de fraccionar la experiencia con múltiples contadores rígidos separados, Cedar utiliza un **saldo único mensual de Créditos IA** respaldado internamente por un ledger exacto de tokens y costos en D1. Las funciones base sin IA son siempre ilimitadas y gratuitas.
 
-| Recurso | Cuota Beta Gratuita (v1.0) | Futuro Plan Pro (referencia v1.1) |
+### Tabla de consumo por acción
+| Acción del usuario | Costo en Créditos | Costo real aprox. (DeepSeek V4.1 Flash ZDR + Workers AI) |
 | :--- | :--- | :--- |
-| Notas de texto manuales | Ilimitadas | Ilimitadas |
-| Extracciones con IA (texto, visión y PDFs) | 60 / mes | 1,000+ / mes (uso justo) |
-| Transcripción de voz | 30 min / mes (máx. 5 min/nota) | 300+ min / mes |
-| Almacenamiento de medios (audio, imágenes y PDFs) | 150 MB (máx. 3 imágenes o 1 PDF ≤ 10 MB/nota) | 5 GB |
-| Búsqueda híbrida semántica | Incluida (con rate limit justo) | Incluida |
-| Sincronización Google Calendar | 1 cuenta | Múltiples cuentas + Apple/Outlook |
+| Notas manuales, tareas, calendario manual y búsqueda | **0 créditos** (ilimitado) | ~USD \$0 |
+| Extracción IA de nota de texto o reconciliación incremental | **1 crédito** | ~USD \$0.00025 |
+| Nota de voz (transcripción STT + extracción IA) | **1 crédito / min** (redondeado arriba, máx. 5 min) | ~USD \$0.0007 / min |
+| Imagen adjunta procesada con visión / OCR | **2 créditos / imagen** | ~USD \$0.0005 |
+| Documento PDF procesado | **1 crédito** (digital) · **2 créditos c/5 págs** (escaneado) | ~USD \$0.0003 – \$0.001 |
 
-*Estimación de costo variable en Beta Free por usuario activo mensual (consumiendo 100% de su cuota gratuita):* ~30 min STT en Workers AI (~USD \$0.014) + ~60 extracciones multimodales con DeepSeek V4.1 Flash vía OpenRouter ZDR (~USD \$0.015) + embeddings/R2 (~USD \$0.01) ≈ **< USD \$0.04 por usuario activo/mes**, lo que permite operar una beta de cientos o miles de usuarios sobre el plan de USD \$5/mes de Cloudflare Workers con márgenes muy sanos al pasar a Pro.
+### Planes de referencia (v1.0 Beta → v1.1 Monetización)
+| Recurso | Beta Gratuita / Tier Free (v1.0) | Futuro Plan Pro (v1.1, ref. USD \$6–\$9/mes) |
+| :--- | :--- | :--- |
+| Notas manuales, tareas y calendario interno | Ilimitados | Ilimitados |
+| **Créditos IA mensuales** | **100 créditos / mes** | **2,000 créditos / mes** (+ paquetes recargables opcionales en v1.2) |
+| Almacenamiento de medios en R2 (audio, imágenes, PDFs) | 150 MB (máx. 3 imágenes o 1 PDF ≤ 10 MB/nota) | 5 GB |
+| Búsqueda híbrida semántica | Incluida (con rate limit justo) | Incluida |
+| Sincronización de calendarios externos | 1 cuenta Google Calendar | Múltiples cuentas + Apple Calendar y Outlook |
+
+*Estimación de economía unitaria:* Un usuario Beta Free que agote el 100% de sus 100 créditos mensuales representa un costo variable máximo **< USD \$0.05/mes**. Un usuario Pro que agote los 2,000 créditos representa ~USD \$0.50–\$0.80 de costo variable, sosteniendo un **margen bruto superior al 85–90%** sobre el plan base de USD \$5/mes de Cloudflare Workers.
 
 ---
 
