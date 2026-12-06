@@ -15,6 +15,7 @@ export type {
 export {
   VOICE_MIME_PREFERENCE,
   VOICE_WAVEFORM_BARS,
+  getVoiceRecorderErrorMessage,
   pickSupportedVoiceMimeType,
   useVoiceRecorder,
 } from './useVoiceRecorder';

@@ -19,7 +19,7 @@ import { InMemorySyncStorage } from '@cedar/sync-core';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthProvider, useAuth } from '../src/lib/auth-context';
+import { AuthProvider, SYNC_OWNER_STORAGE_KEY, useAuth } from '../src/lib/auth-context';
 import {
   ClientsProvider,
   type SyncWebSocketLike,
@@ -510,12 +510,14 @@ describe('connectSyncWebSocket and buildSyncWebSocketUrl', () => {
 
 describe('AuthProvider and useAuth lifecycle', () => {
   beforeEach(() => {
+    window.localStorage.clear();
     setNavigatorOnline(true);
     resetWebClients();
   });
 
   afterEach(() => {
     cleanup();
+    window.localStorage.clear();
     resetWebClients();
     vi.restoreAllMocks();
   });
@@ -1042,5 +1044,322 @@ describe('AuthProvider and useAuth lifecycle', () => {
       'useAuth must be used within an AuthProvider',
     );
     consoleErrorSpy.mockRestore();
+  });
+
+  it('wipes User A cached notes, outbox, and cursor before User B syncs on cross-account email sign-in', async () => {
+    const userB: AuthUser = {
+      id: 'user-grace',
+      email: 'grace@example.com',
+      name: 'Grace Hopper',
+      emailVerified: true,
+      image: null,
+    };
+    const storage = new InMemorySyncStorage();
+    const pushRequests: SyncPushRequest[] = [];
+    const pullCursors: number[] = [];
+    let signedInAsUserB = false;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        if (!signedInAsUserB) {
+          return jsonResponse(null);
+        }
+        return jsonResponse({
+          session: {
+            id: 'sess-grace',
+            userId: userB.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: userB,
+        });
+      }
+      if (url.includes('/api/auth/sign-in/email')) {
+        signedInAsUserB = true;
+        return jsonResponse({
+          user: userB,
+          token: 'tok-grace',
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/sync/push')) {
+        pushRequests.push(JSON.parse(String(init?.body ?? '{}')) as SyncPushRequest);
+        return jsonResponse({
+          serverSeq: 99,
+          serverTime: '2026-12-06T23:10:00.000Z',
+          results: [],
+        });
+      }
+      if (url.includes('/v1/sync/pull')) {
+        const parsed = new URL(url);
+        pullCursors.push(Number(parsed.searchParams.get('cursor') ?? '0'));
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 7,
+          hasMore: false,
+          serverTime: '2026-12-06T23:10:01.000Z',
+          changes: [
+            {
+              syncSeq: 7,
+              entityType: 'note',
+              entityId: 'note-user-b',
+              op: 'upsert',
+              version: 1,
+              data: {
+                userId: userB.id,
+                title: 'Grace Note',
+                body: 'Private to User B',
+                captureType: 'text',
+                aiEnabled: false,
+                aiStatus: 'none',
+                pinned: false,
+                archived: false,
+              },
+              updatedAt: '2026-12-06T23:10:01.000Z',
+              deletedAt: null,
+            },
+          ],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl,
+    });
+    const syncEngine = createWebSyncEngine(apiClient, storage);
+
+    // Pre-populate local cache as User A without clicking Sign Out
+    window.localStorage.setItem(SYNC_OWNER_STORAGE_KEY, SAMPLE_USER.id);
+    await storage.setCursor(42);
+    await syncEngine.saveNoteLocal({
+      id: 'note-user-a-secret',
+      userId: SAMPLE_USER.id,
+      title: 'Ada Secret',
+      body: 'Must never leak or sync to User B',
+    });
+    await syncEngine.enqueueAttachment({
+      id: 'att-user-a-secret',
+      noteId: 'note-user-a-secret',
+      kind: 'image',
+      fileName: 'secret.png',
+      mimeType: 'image/png',
+      sizeBytes: 4,
+      blob: new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+
+    expect(await storage.listNotes()).toHaveLength(1);
+    expect(await storage.listOutboxMutations()).toHaveLength(1);
+    expect(await storage.listOutboxAttachments()).toHaveLength(1);
+
+    // Mount AuthProvider while offline (get-session rejects with network error so User A cache stays untouched until User B authenticates)
+    let simulateOfflineBootstrap = true;
+    const wrappedFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (simulateOfflineBootstrap && url.includes('/api/auth/get-session')) {
+        throw new TypeError('Offline');
+      }
+      return fetchImpl(input, init);
+    };
+
+    const offlineAwareApiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: wrappedFetch,
+    });
+    const offlineAwareEngine = createWebSyncEngine(offlineAwareApiClient, storage);
+
+    render(
+      createElement(
+        ClientsProvider,
+        { apiClient: offlineAwareApiClient, syncEngine: offlineAwareEngine },
+        createElement(AuthProvider, { syncWebSocket: false }, createElement(AuthHarness)),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-status')).toHaveTextContent('unauthenticated');
+    });
+
+    // User A's cached data is still present while offline before User B signs in
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(SAMPLE_USER.id);
+    expect(await storage.listNotes()).toHaveLength(1);
+
+    // User B comes online and signs in via email without User A signing out
+    simulateOfflineBootstrap = false;
+    fireEvent.click(screen.getByText('sign-in'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-status')).toHaveTextContent('authenticated');
+      expect(screen.getByTestId('auth-email')).toHaveTextContent('grace@example.com');
+    });
+
+    await waitFor(() => {
+      expect(pullCursors).toEqual([0]);
+    });
+
+    // User A's queued mutations and attachments were wiped BEFORE syncNow ran
+    expect(pushRequests).toHaveLength(0);
+    expect(await storage.listOutboxMutations()).toHaveLength(0);
+    expect(await storage.listOutboxAttachments()).toHaveLength(0);
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(userB.id);
+
+    const remainingNotes = await storage.listNotes({ includeDeleted: true });
+    expect(remainingNotes.map((note) => note.id)).toEqual(['note-user-b']);
+  });
+
+  it('wipes User A local cache on cross-account OAuth session hydration and on 401 expiry', async () => {
+    const userB: AuthUser = {
+      id: 'user-grace',
+      email: 'grace@example.com',
+      name: 'Grace Hopper',
+      emailVerified: true,
+      image: null,
+    };
+    const storage = new InMemorySyncStorage();
+    let observedNotesOnAuth: string[] | null = null;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-oauth-grace',
+            userId: userB.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: userB,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/notes')) {
+        return jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }, 401);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    // Seed User A data directly in storage + localStorage owner
+    window.localStorage.setItem(SYNC_OWNER_STORAGE_KEY, SAMPLE_USER.id);
+    await storage.setCursor(15);
+    await storage.putNote({
+      id: 'note-user-a-oauth',
+      userId: SAMPLE_USER.id,
+      title: 'Ada OAuth Note',
+      body: 'Should be wiped before User B renders',
+      transcript: null,
+      summary: null,
+      captureType: 'text',
+      aiEnabled: false,
+      aiStatus: 'none',
+      aiErrorCode: null,
+      conflictCopyBody: null,
+      pinned: false,
+      archived: false,
+      version: 1,
+      syncSeq: 15,
+      createdAt: '2026-12-06T20:00:00.000Z',
+      updatedAt: '2026-12-06T20:00:00.000Z',
+      deletedAt: null,
+    });
+    await storage.putOutboxMutation({
+      mutationId: 'mut-user-a-oauth',
+      entityType: 'note',
+      entityId: 'note-user-a-oauth',
+      op: 'upsert',
+      baseVersion: 1,
+      payload: { title: 'Ada OAuth Note', body: 'Should be wiped before User B renders' },
+      clientUpdatedAt: '2026-12-06T20:00:00.000Z',
+      enqueuedAt: '2026-12-06T20:00:00.000Z',
+      retryCount: 0,
+      status: 'pending',
+    });
+
+    function OAuthProbe() {
+      const auth = useAuth();
+      const engine = useSyncEngine();
+      const api = useApiClient();
+      if (auth.status === 'authenticated' && observedNotesOnAuth === null) {
+        observedNotesOnAuth = [];
+        void engine.storage.listNotes({ includeDeleted: true }).then((notes) => {
+          observedNotesOnAuth = notes.map((note) => note.id);
+        });
+      }
+      return createElement(
+        'div',
+        null,
+        createElement('span', { 'data-testid': 'oauth-status' }, auth.status),
+        createElement('span', { 'data-testid': 'oauth-user' }, auth.user?.id ?? 'none'),
+        createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => {
+              void engine.saveNoteLocal({
+                id: 'note-user-b-draft',
+                userId: userB.id,
+                title: 'Grace Draft',
+                body: 'Should be wiped on 401 expiry',
+              });
+            },
+          },
+          'seed-user-b-draft',
+        ),
+        createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => {
+              void api.notes.list().catch(() => undefined);
+            },
+          },
+          'expire-session',
+        ),
+      );
+    }
+
+    render(
+      createElement(
+        ClientsProvider,
+        {
+          storage,
+          apiClientOptions: { baseUrl: 'https://api.example.com', fetchImpl },
+        },
+        createElement(AuthProvider, { syncWebSocket: false }, createElement(OAuthProbe)),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('oauth-status')).toHaveTextContent('authenticated');
+      expect(screen.getByTestId('oauth-user')).toHaveTextContent(userB.id);
+    });
+
+    // User A's notes, outbox, and cursor were wiped BEFORE User B became authenticated
+    expect(observedNotesOnAuth).toEqual([]);
+    expect(await storage.listNotes({ includeDeleted: true })).toEqual([]);
+    expect(await storage.listOutboxMutations()).toEqual([]);
+    expect(await storage.getCursor()).toBe(0);
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(userB.id);
+
+    // Now seed a User B local draft, then expire the session with 401
+    fireEvent.click(screen.getByText('seed-user-b-draft'));
+    await waitFor(async () => {
+      expect(await storage.listNotes()).toHaveLength(1);
+      expect(await storage.listOutboxMutations()).toHaveLength(1);
+    });
+
+    fireEvent.click(screen.getByText('expire-session'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('oauth-status')).toHaveTextContent('unauthenticated');
+    });
+
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBeNull();
+    expect(await storage.listNotes({ includeDeleted: true })).toEqual([]);
+    expect(await storage.listOutboxMutations()).toEqual([]);
+    expect(await storage.getCursor()).toBe(0);
   });
 });

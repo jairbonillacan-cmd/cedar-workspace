@@ -107,6 +107,10 @@ describe('translator and interpolation', () => {
 
     expect(tEs('nav.notes')).toBe('Notas');
     expect(tEn('nav.notes')).toBe('Notes');
+    expect(tEs('tasks.emptyTitle')).toBe('Aún no tienes tareas');
+    expect(tEn('tasks.emptyTitle')).toBe('No tasks yet');
+    expect(tEs('calendar.emptyTitle')).toBe('Tu agenda está despejada');
+    expect(tEn('calendar.emptyTitle')).toBe('Your schedule is clear');
     expect(tEs.t('notes.planWithAi')).toBe('Planear con IA');
     expect(tEn.t('notes.planWithAi')).toBe('Plan with AI');
 

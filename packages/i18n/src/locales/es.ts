@@ -47,6 +47,14 @@ export const es = {
     deleteNote: 'Eliminar nota',
     undo: 'Deshacer',
   },
+  tasks: {
+    emptyTitle: 'Aún no tienes tareas',
+    emptyBody: 'Las tareas que crees o extraigas desde tus notas aparecerán aquí',
+  },
+  calendar: {
+    emptyTitle: 'Tu agenda está despejada',
+    emptyBody: 'Los eventos y bloques de tiempo vinculados a tus notas aparecerán aquí',
+  },
   ai: {
     analyzing: 'Analizando nota',
     reconciling: 'Actualizando elementos vinculados',

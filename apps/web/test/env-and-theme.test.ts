@@ -309,4 +309,24 @@ describe('I18nProvider, RouterProvider, and client stubs', () => {
     const heading = await screen.findByRole('heading', { name: 'Ajustes' });
     expect(heading).toBeInTheDocument();
   });
+
+  it('renders a single top-level <main> landmark on auth routes and dedicated empty states on /tasks and /calendar', async () => {
+    installMatchMediaMock(false);
+
+    const loginView = render(createElement(App, { initialUrl: '/login' }));
+    await screen.findByRole('heading', { level: 1, name: 'Iniciar sesión' });
+    expect(loginView.container.querySelectorAll('main')).toHaveLength(1);
+    expect(loginView.container.querySelector('main')?.id).toBe('main-content');
+    loginView.unmount();
+
+    const tasksView = render(createElement(App, { initialUrl: '/tasks' }));
+    expect(await screen.findByText('Aún no tienes tareas')).toBeInTheDocument();
+    expect(screen.queryByText('Aún no tienes notas')).not.toBeInTheDocument();
+    tasksView.unmount();
+
+    const calendarView = render(createElement(App, { initialUrl: '/calendar' }));
+    expect(await screen.findByText('Tu agenda está despejada')).toBeInTheDocument();
+    expect(screen.queryByText('Aún no tienes notas')).not.toBeInTheDocument();
+    calendarView.unmount();
+  });
 });

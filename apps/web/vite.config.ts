@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { type Plugin, defineConfig, loadEnv } from 'vite';
@@ -57,6 +58,18 @@ function resolveManualChunk(id: string): string | undefined {
     return 'vendor-icons';
   }
 
+  if (normalized.includes('/node_modules/zod/')) {
+    return 'vendor-zod';
+  }
+
+  if (
+    normalized.includes('/node_modules/@radix-ui/') ||
+    normalized.includes('/node_modules/@floating-ui/') ||
+    normalized.includes('/node_modules/react-remove-scroll')
+  ) {
+    return 'vendor-radix';
+  }
+
   return undefined;
 }
 
@@ -66,13 +79,18 @@ export default defineConfig(({ mode }) => {
   const appShortName = env.VITE_APP_SHORT_NAME?.trim() || appName;
 
   return {
+    resolve: {
+      alias: {
+        '@cedar/i18n': fileURLToPath(new URL('../../packages/i18n/src/index.ts', import.meta.url)),
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),
       createHtmlBrandPlugin(appName, appShortName),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg'],
+        includeManifestIcons: false,
         manifest: {
           name: appName,
           short_name: appShortName,

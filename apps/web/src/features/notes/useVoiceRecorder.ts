@@ -1,4 +1,5 @@
 import { ATTACHMENT_LIMITS } from '@cedar/domain';
+import type { SupportedLocale } from '@cedar/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type VoiceRecorderStatus = 'idle' | 'recording' | 'paused' | 'recorded' | 'error';
@@ -39,6 +40,7 @@ export interface MediaRecorderConstructorLike {
 }
 
 export interface UseVoiceRecorderOptions {
+  readonly locale?: SupportedLocale;
   readonly maxDurationSeconds?: number;
   readonly warningThresholdSeconds?: number;
   readonly onComplete?: (recording: VoiceRecordingResult) => void;
@@ -123,7 +125,31 @@ function buildVoiceFileName(mimeType: string): string {
   return `nota-voz-${stamp}${extensionForAudioMime(mimeType)}`;
 }
 
-function mapMediaError(err: unknown): VoiceRecorderError {
+const VOICE_RECORDER_ERROR_MESSAGES: Readonly<
+  Record<SupportedLocale, Readonly<Record<VoiceRecorderErrorCode, string>>>
+> = {
+  es: {
+    UNSUPPORTED: 'Este navegador no admite grabación de audio',
+    PERMISSION_DENIED: 'Permiso de micrófono denegado',
+    NO_MICROPHONE: 'No se encontró un micrófono disponible',
+    RECORDING_FAILED: 'No se pudo completar la grabación de audio',
+  },
+  en: {
+    UNSUPPORTED: 'This browser does not support audio recording',
+    PERMISSION_DENIED: 'Microphone permission denied',
+    NO_MICROPHONE: 'No available microphone was found',
+    RECORDING_FAILED: 'Could not complete audio recording',
+  },
+};
+
+export function getVoiceRecorderErrorMessage(
+  code: VoiceRecorderErrorCode,
+  locale: SupportedLocale = 'es',
+): string {
+  return VOICE_RECORDER_ERROR_MESSAGES[locale][code];
+}
+
+function mapMediaError(err: unknown, locale: SupportedLocale): VoiceRecorderError {
   if (err && typeof err === 'object' && 'name' in err) {
     const name = String((err as { name: unknown }).name);
     if (
@@ -133,20 +159,20 @@ function mapMediaError(err: unknown): VoiceRecorderError {
     ) {
       return {
         code: 'PERMISSION_DENIED',
-        message: 'Permiso de micrófono denegado',
+        message: getVoiceRecorderErrorMessage('PERMISSION_DENIED', locale),
       };
     }
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
       return {
         code: 'NO_MICROPHONE',
-        message: 'No se encontró un micrófono disponible',
+        message: getVoiceRecorderErrorMessage('NO_MICROPHONE', locale),
       };
     }
   }
 
   return {
     code: 'RECORDING_FAILED',
-    message: 'No se pudo iniciar la grabación de audio',
+    message: getVoiceRecorderErrorMessage('RECORDING_FAILED', locale),
   };
 }
 
@@ -188,6 +214,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
   onLimitReachedRef.current = options.onLimitReached;
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
+  const localeRef = useRef<SupportedLocale>(options.locale ?? 'es');
+  localeRef.current = options.locale ?? 'es';
   const mediaDevicesRef = useRef(options.mediaDevices);
   mediaDevicesRef.current = options.mediaDevices;
   const mediaRecorderCtorRef = useRef(options.mediaRecorderCtor);
@@ -373,7 +401,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
     if (!devices || typeof devices.getUserMedia !== 'function' || !RecorderCtor) {
       const unsupportedError: VoiceRecorderError = {
         code: 'UNSUPPORTED',
-        message: 'Este navegador no admite grabación de audio',
+        message: getVoiceRecorderErrorMessage('UNSUPPORTED', localeRef.current),
       };
       setError(unsupportedError);
       setStatus('error');
@@ -396,7 +424,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
     try {
       stream = await devices.getUserMedia({ audio: true });
     } catch (err) {
-      const mapped = mapMediaError(err);
+      const mapped = mapMediaError(err, localeRef.current);
       if (mountedRef.current) {
         setError(mapped);
         setStatus('error');
@@ -427,7 +455,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
         recorder = new RecorderCtor(stream);
       } catch (err) {
         stopStreamTracks();
-        const mapped = mapMediaError(err);
+        const mapped = mapMediaError(err, localeRef.current);
         setError(mapped);
         setStatus('error');
         onErrorRef.current?.(mapped);
@@ -447,7 +475,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
     recorder.onerror = () => {
       const recError: VoiceRecorderError = {
         code: 'RECORDING_FAILED',
-        message: 'Ocurrió un problema durante la grabación',
+        message: getVoiceRecorderErrorMessage('RECORDING_FAILED', localeRef.current),
       };
       cleanupResources();
       if (pendingStopResolverRef.current) {
@@ -510,7 +538,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
       recorder.start(250);
     } catch (err) {
       cleanupResources();
-      const mapped = mapMediaError(err);
+      const mapped = mapMediaError(err, localeRef.current);
       setError(mapped);
       setStatus('error');
       onErrorRef.current?.(mapped);

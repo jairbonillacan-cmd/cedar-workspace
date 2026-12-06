@@ -1,466 +1,477 @@
-.cedar-settings {
-  width: 100%;
-  max-width: 42rem;
-  margin-inline: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-}
+@layer components {
+  .cedar-settings {
+    width: 100%;
+    max-width: 42rem;
+    margin-inline: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+  }
 
-.cedar-settings__header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
+  .cedar-settings__header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
 
-.cedar-settings__title {
-  margin: 0;
-  font-size: var(--text-xl);
-  line-height: var(--leading-xl);
-  font-weight: var(--font-weight-medium);
-  letter-spacing: var(--tracking-tight);
-  color: var(--text-primary);
-  text-wrap: balance;
-}
+  .cedar-settings__title {
+    margin: 0;
+    font-size: var(--text-xl);
+    line-height: var(--leading-xl);
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-normal);
+    color: var(--text-primary);
+    text-wrap: balance;
+  }
 
-.cedar-settings__section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--border-subtle);
-}
+  .cedar-settings__section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--border-subtle);
+  }
 
-.cedar-settings__section:first-of-type {
-  padding-top: 0;
-  border-top: 0;
-}
+  .cedar-settings__section:first-of-type {
+    padding-top: 0;
+    border-top: 0;
+  }
 
-.cedar-settings__section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.cedar-settings__section-title {
-  margin: 0;
-  font-size: var(--text-lg);
-  line-height: var(--leading-lg);
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
-  scroll-margin-top: var(--space-8);
-}
-
-.cedar-settings__subheading {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
-}
-
-.cedar-settings__card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border-radius: var(--radius-outer);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-}
-
-.cedar-settings__control-row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.cedar-settings__control-row + .cedar-settings__control-row {
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.cedar-settings__control-copy {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.cedar-settings__control-label {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
-}
-
-.cedar-settings__control-desc {
-  margin: 0;
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  color: var(--text-secondary);
-}
-
-@media (min-width: 640px) {
-  .cedar-settings__control-row {
-    flex-direction: row;
+  .cedar-settings__section-header {
+    display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
   }
-}
 
-/* ── Usage & Credits sub-blocks ───────────────────────────────── */
-.cedar-settings__credits-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border-radius: var(--radius-outer);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-}
+  .cedar-settings__section-title {
+    margin: 0;
+    font-size: var(--text-lg);
+    line-height: var(--leading-lg);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+    scroll-margin-top: var(--space-8);
+  }
 
-.cedar-settings__skeleton-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
+  .cedar-settings__subheading {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
 
-.cedar-settings__subsection {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
+  .cedar-settings__card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border-radius: var(--radius-outer);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+  }
 
-/* ── Responsive semantic tables (weights & ledger) ────────────── */
-.cedar-settings__table-region {
-  container-type: inline-size;
-  overflow-x: auto;
-  max-inline-size: 100%;
-  border-radius: var(--radius-outer);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-}
+  .cedar-settings__control-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
 
-.cedar-settings__table-region:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-ring-offset);
-}
+  .cedar-settings__control-row + .cedar-settings__control-row {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border-subtle);
+  }
 
-.cedar-settings__table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  text-align: start;
-}
+  .cedar-settings__control-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-0-5);
+    min-width: 0;
+  }
 
-.cedar-settings__table caption {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
+  .cedar-settings__control-label {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
 
-.cedar-settings__table thead th {
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface-subtle);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  font-weight: var(--font-weight-medium);
-  white-space: nowrap;
-}
+  .cedar-settings__control-desc {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+  }
 
-.cedar-settings__table tbody th,
-.cedar-settings__table tbody td {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
+  @media (min-width: 640px) {
+    .cedar-settings__control-row {
+      flex-direction: row;
+      align-items: center;
+    }
+  }
 
-.cedar-settings__table tbody tr:last-child th,
-.cedar-settings__table tbody tr:last-child td {
-  border-bottom: 0;
-}
+  /* ── Usage & Credits sub-blocks ───────────────────────────────── */
+  .cedar-settings__credits-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border-radius: var(--radius-outer);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+  }
 
-.cedar-settings__table tbody th {
-  font-weight: var(--font-weight-regular);
-  color: var(--text-primary);
-}
+  .cedar-settings__skeleton-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
 
-.cedar-settings__cell-end {
-  text-align: end;
-}
+  .cedar-settings__subsection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
 
-.cedar-settings__mono-value {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  font-weight: var(--font-weight-medium);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+  /* ── Responsive semantic tables (weights & ledger) ────────────── */
+  .cedar-settings__table-region {
+    position: relative;
+    container-type: inline-size;
+    overflow-x: auto;
+    max-inline-size: 100%;
+    border-radius: var(--radius-outer);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+  }
 
-.cedar-settings__delta {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: var(--font-weight-medium);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
+  .cedar-settings__table-region:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
 
-.cedar-settings__delta[data-sign="positive"] {
-  color: var(--status-success);
-}
+  .cedar-settings__table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    text-align: start;
+  }
 
-.cedar-settings__delta[data-sign="zero"] {
-  color: var(--text-muted);
-}
+  .cedar-settings__table caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
 
-.cedar-settings__date {
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  white-space: nowrap;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .cedar-settings__table tbody tr:hover {
+  .cedar-settings__table thead th {
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--border-subtle);
     background-color: var(--bg-surface-subtle);
-  }
-}
-
-/* Narrow container stacked ledger layout (zero horizontal overflow at 390px) */
-@container (width < 460px) {
-  .cedar-settings__table--ledger,
-  .cedar-settings__table--ledger tbody,
-  .cedar-settings__table--ledger tr,
-  .cedar-settings__table--ledger th,
-  .cedar-settings__table--ledger td {
-    display: block;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
   }
 
-  .cedar-settings__table--ledger thead {
-    display: none;
-  }
-
-  .cedar-settings__table--ledger tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--space-1) var(--space-3);
+  .cedar-settings__table tbody th,
+  .cedar-settings__table tbody td {
     padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--border-subtle);
+    vertical-align: middle;
   }
 
-  .cedar-settings__table--ledger tbody tr:last-child {
+  .cedar-settings__table tbody tr:last-child th,
+  .cedar-settings__table tbody tr:last-child td {
     border-bottom: 0;
   }
 
-  .cedar-settings__table--ledger tbody th,
-  .cedar-settings__table--ledger tbody td {
-    padding: 0;
-    border-bottom: 0;
+  .cedar-settings__table tbody th {
+    font-weight: var(--font-weight-regular);
+    color: var(--text-primary);
   }
 
-  .cedar-settings__table--ledger tbody th {
-    grid-column: 1;
-    grid-row: 1;
+  .cedar-settings__cell-end {
+    text-align: end;
+  }
+
+  .cedar-settings__mono-value {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
     font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-  .cedar-settings__table--ledger .cedar-settings__ledger-delta-cell {
-    grid-column: 2;
-    grid-row: 1;
-    text-align: end;
+  .cedar-settings__delta {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    white-space: nowrap;
   }
 
-  .cedar-settings__table--ledger .cedar-settings__ledger-date-cell {
-    grid-column: 1;
-    grid-row: 2;
+  .cedar-settings__delta[data-sign="positive"] {
+    color: var(--status-success);
   }
 
-  .cedar-settings__table--ledger .cedar-settings__ledger-status-cell {
-    grid-column: 2;
-    grid-row: 2;
-    text-align: end;
+  .cedar-settings__delta[data-sign="zero"] {
+    color: var(--text-secondary);
   }
-}
 
-/* ── Inline states (empty / error / loading) ──────────────────── */
-.cedar-settings__empty {
-  padding: var(--space-5) var(--space-4);
-  border-radius: var(--radius-outer);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  text-align: center;
-}
+  .cedar-settings__date {
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    white-space: nowrap;
+  }
 
-.cedar-settings__empty p {
-  margin: 0;
-}
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-settings__table tbody tr:hover {
+      background-color: var(--bg-surface-subtle);
+    }
+  }
 
-.cedar-settings__error-box {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-outer);
-  border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
-  background-color: var(--status-danger-soft);
-  color: var(--status-danger);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-}
+  /* Narrow container stacked ledger layout (zero horizontal overflow at 390px) */
+  @container (width < 460px) {
+    .cedar-settings__table--ledger,
+    .cedar-settings__table--ledger tbody,
+    .cedar-settings__table--ledger tr,
+    .cedar-settings__table--ledger th,
+    .cedar-settings__table--ledger td {
+      display: block;
+    }
 
-.cedar-settings__error-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
+    .cedar-settings__table--ledger thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
 
-.cedar-settings__ledger-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border-radius: var(--radius-outer);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-}
+    .cedar-settings__table--ledger tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: var(--space-1) var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      border-bottom: 1px solid var(--border-subtle);
+    }
 
-/* ── Account section ──────────────────────────────────────────── */
-.cedar-settings__account-row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-width: 0;
-}
+    .cedar-settings__table--ledger tbody tr:last-child {
+      border-bottom: 0;
+    }
 
-@media (min-width: 640px) {
-  .cedar-settings__account-row {
-    flex-direction: row;
+    .cedar-settings__table--ledger tbody th,
+    .cedar-settings__table--ledger tbody td {
+      padding: 0;
+      border-bottom: 0;
+    }
+
+    .cedar-settings__table--ledger tbody th {
+      grid-column: 1;
+      grid-row: 1;
+      font-weight: var(--font-weight-medium);
+    }
+
+    .cedar-settings__table--ledger .cedar-settings__ledger-delta-cell {
+      grid-column: 2;
+      grid-row: 1;
+      text-align: end;
+    }
+
+    .cedar-settings__table--ledger .cedar-settings__ledger-date-cell {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .cedar-settings__table--ledger .cedar-settings__ledger-status-cell {
+      grid-column: 2;
+      grid-row: 2;
+      text-align: end;
+    }
+  }
+
+  /* ── Inline states (empty / error / loading) ──────────────────── */
+  .cedar-settings__empty {
+    padding: var(--space-5) var(--space-4);
+    border-radius: var(--radius-outer);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    text-align: center;
+  }
+
+  .cedar-settings__empty p {
+    margin: 0;
+  }
+
+  .cedar-settings__error-box {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-outer);
+    border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
   }
-}
 
-.cedar-settings__account-identity {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.cedar-settings__account-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface-subtle);
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-medium);
-  flex-shrink: 0;
-}
-
-.cedar-settings__account-details {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.cedar-settings__account-name {
-  margin: 0;
-  font-size: var(--text-base);
-  line-height: var(--leading-base);
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
-  overflow-wrap: anywhere;
-}
-
-.cedar-settings__account-email {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-
-.cedar-settings__signin-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--control-height-md);
-  padding-inline: var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: var(--font-weight-medium);
-  text-decoration: none;
-  transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
-    var(--ease-out);
-}
-
-.cedar-settings__signin-link:active {
-  transform: scale(var(--scale-press));
-}
-
-.cedar-settings__signin-link:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-ring-offset);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .cedar-settings__signin-link:hover {
-    background-color: var(--bg-surface-hover);
+  .cedar-settings__error-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
+  .cedar-settings__ledger-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-outer);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+  }
+
+  /* ── Account section ──────────────────────────────────────────── */
+  .cedar-settings__account-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__account-row {
+      flex-direction: row;
+      align-items: center;
+    }
+  }
+
+  .cedar-settings__account-identity {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .cedar-settings__account-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-medium);
+    flex-shrink: 0;
+  }
+
+  .cedar-settings__account-details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-0-5);
+    min-width: 0;
+  }
+
+  .cedar-settings__account-name {
+    margin: 0;
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .cedar-settings__account-email {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
   .cedar-settings__signin-link {
-    transition: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--control-height-md);
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    text-decoration: none;
+    transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
+      var(--ease-out);
   }
 
   .cedar-settings__signin-link:active {
-    transform: none;
+    transform: scale(var(--scale-press));
   }
-}
 
-@media (forced-colors: active) {
-  .cedar-settings__card,
-  .cedar-settings__table-region,
-  .cedar-settings__empty {
-    border-color: CanvasText;
+  .cedar-settings__signin-link:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-settings__signin-link:hover {
+      background-color: var(--bg-surface-hover);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cedar-settings__signin-link {
+      transition: none;
+    }
+
+    .cedar-settings__signin-link:active {
+      transform: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .cedar-settings__card,
+    .cedar-settings__table-region,
+    .cedar-settings__empty {
+      border-color: CanvasText;
+    }
   }
 }

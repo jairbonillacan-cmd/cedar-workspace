@@ -134,6 +134,7 @@ function createFakeStream(): { stream: MediaStream; stopTrack: ReturnType<typeof
 }
 
 interface WorkspaceHarnessOptions {
+  readonly initialLocale?: 'es' | 'en';
   readonly initialNotes?: readonly Note[];
   readonly initialAttachments?: readonly NoteAttachment[];
   readonly online?: boolean;
@@ -306,7 +307,7 @@ async function renderNotesWorkspace(options: WorkspaceHarnessOptions = {}) {
 
   const utils = render(
     <ThemeProvider initialMode="light">
-      <I18nProvider initialLocale="es">
+      <I18nProvider initialLocale={options.initialLocale ?? 'es'}>
         <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
           <AuthProvider syncWebSocket={false}>
             <NotesWorkspace
@@ -323,6 +324,7 @@ async function renderNotesWorkspace(options: WorkspaceHarnessOptions = {}) {
   // Wait for initial storage hydration
   await waitFor(() => {
     expect(screen.queryByLabelText('Cargando')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Loading')).not.toBeInTheDocument();
   });
 
   return {
@@ -656,7 +658,7 @@ describe('NotesWorkspace integration', () => {
     fireEvent.click(aiToggle);
 
     expect(aiToggle).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText('Extracción IA lista para Sprint 3')).toBeInTheDocument();
+    expect(screen.getByText('Planear con IA activo')).toBeInTheDocument();
 
     await waitFor(async () => {
       const saved = await storage.getNote('note-offline');
@@ -900,8 +902,9 @@ describe('NotesWorkspace integration', () => {
       const uploaded = await storage.listAttachments('note-voice');
       expect(uploaded).toHaveLength(1);
       const expectedUrl = apiClient.attachments.getContentUrl(uploaded[0]?.id ?? '');
-      const audioEl = document.querySelector('audio[src]');
-      expect(audioEl?.getAttribute('src')).toBe(expectedUrl);
+      const audioEls = document.querySelectorAll('audio[src]');
+      expect(audioEls).toHaveLength(1);
+      expect(audioEls[0]?.getAttribute('src')).toBe(expectedUrl);
     });
 
     // Remove the uploaded attachment via AttachmentCard remove button
@@ -958,5 +961,63 @@ describe('NotesWorkspace integration', () => {
     fireEvent.change(searchInput, { target: { value: 'sincronizada' } });
     expect(screen.getByText('Nota sincronizada')).toBeInTheDocument();
     expect(screen.queryByText('Apunte local')).not.toBeInTheDocument();
+  });
+
+  it('localizes VoiceCapsule, AttachmentCard, voice errors, and attachments section landmark in English mode', async () => {
+    const deniedError = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+
+    await renderNotesWorkspace({
+      initialLocale: 'en',
+      initialNotes: [makeNote({ id: 'note-en', title: 'Design notes', body: 'Calm capture' })],
+      initialAttachments: [
+        {
+          id: 'att-en-1',
+          noteId: 'note-en',
+          userId: SAMPLE_USER.id,
+          kind: 'pdf',
+          mimeType: 'application/pdf',
+          fileName: 'brief.pdf',
+          sizeBytes: 2048,
+          r2Key: 'users/user-ada/att-en-1.pdf',
+          uploadStatus: 'uploaded',
+          durationSeconds: null,
+          widthPx: null,
+          heightPx: null,
+          pageCount: 3,
+          extractedText: null,
+          createdAt: '2026-12-06T22:00:00.000Z',
+          updatedAt: '2026-12-06T22:00:00.000Z',
+        },
+      ],
+      online: false,
+      workspaceProps: {
+        voiceRecorderOptions: {
+          mediaDevices: {
+            getUserMedia: vi.fn(async () => {
+              throw deniedError;
+            }),
+          },
+          mediaRecorderCtor: FakeMediaRecorder as unknown as MediaRecorderConstructorLike,
+        },
+      },
+    });
+
+    // Attachments container is a semantic <section> labelled by its heading
+    const attachmentsRegion = screen.getByRole('region', { name: 'Attachments' });
+    expect(attachmentsRegion.tagName).toBe('SECTION');
+    expect(screen.getByText('3 pages')).toBeInTheDocument();
+    expect(screen.getByText('Uploaded')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove brief.pdf' })).toBeInTheDocument();
+
+    // Triggering voice capture with denied permission renders localized English VoiceCapsule & error copy
+    fireEvent.click(screen.getByRole('button', { name: 'Record voice' }));
+
+    await waitFor(() => {
+      const capsule = screen.getByRole('region', { name: 'Voice capsule' });
+      expect(capsule).toHaveAttribute('data-state', 'error');
+      expect(
+        within(capsule).getAllByText('Microphone permission denied').length,
+      ).toBeGreaterThanOrEqual(1);
+    });
   });
 });

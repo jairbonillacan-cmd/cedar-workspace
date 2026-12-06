@@ -1,8 +1,9 @@
 import { ATTACHMENT_LIMITS, type Note } from '@cedar/domain';
-import { formatStorageBytes } from '@cedar/i18n';
+import { type SupportedLocale, formatStorageBytes } from '@cedar/i18n';
 import type { SyncSnapshot } from '@cedar/sync-core';
 import {
   AttachmentCard,
+  type AttachmentCardLabels,
   Badge,
   type BadgeTone,
   Button,
@@ -12,6 +13,7 @@ import {
   ThinkingStatus,
   Toggle,
   VoiceCapsule,
+  type VoiceCapsuleLabels,
   type VoiceCapsuleState,
 } from '@cedar/ui';
 import {
@@ -30,6 +32,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,6 +43,7 @@ import type { NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
 import {
   type UseVoiceRecorderOptions,
   type VoiceRecordingResult,
+  getVoiceRecorderErrorMessage,
   useVoiceRecorder,
 } from './useVoiceRecorder';
 
@@ -72,6 +76,90 @@ interface SyncBadgeDisplay {
   readonly tone: BadgeTone;
   readonly dot?: boolean;
 }
+
+const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>> = {
+  es: {
+    regionLabel: 'Cápsula de voz',
+    startRecording: 'Grabar nota de voz',
+    pauseRecording: 'Pausar grabación',
+    resumeRecording: 'Reanudar grabación',
+    stopRecording: 'Detener grabación',
+    playRecording: 'Reproducir grabación',
+    pausePlayback: 'Pausar reproducción',
+    discardRecording: 'Descartar grabación',
+    retryRecording: 'Reintentar grabación',
+    idleLabel: 'Nota de voz',
+    recordingStatus: 'Grabando',
+    pausedStatus: 'En pausa',
+    recordedStatus: 'Grabación lista',
+    playingStatus: 'Reproduciendo',
+    uploadingStatus: 'Subiendo…',
+    errorStatus: 'No se pudo procesar el audio',
+    warningRemaining: (remainingSeconds) => `Quedan ${remainingSeconds} s`,
+    limitReached: 'Límite de 5 minutos alcanzado',
+  },
+  en: {
+    regionLabel: 'Voice capsule',
+    startRecording: 'Record voice note',
+    pauseRecording: 'Pause recording',
+    resumeRecording: 'Resume recording',
+    stopRecording: 'Stop recording',
+    playRecording: 'Play recording',
+    pausePlayback: 'Pause playback',
+    discardRecording: 'Discard recording',
+    retryRecording: 'Retry recording',
+    idleLabel: 'Voice note',
+    recordingStatus: 'Recording',
+    pausedStatus: 'Paused',
+    recordedStatus: 'Recording ready',
+    playingStatus: 'Playing',
+    uploadingStatus: 'Uploading…',
+    errorStatus: 'Could not process audio',
+    warningRemaining: (remainingSeconds) => `${remainingSeconds} s remaining`,
+    limitReached: '5-minute limit reached',
+  },
+};
+
+const ATTACHMENT_CARD_LABELS: Readonly<Record<SupportedLocale, AttachmentCardLabels>> = {
+  es: {
+    openLabel: (fileName) => `Abrir ${fileName}`,
+    removeLabel: (fileName) => `Eliminar ${fileName}`,
+    imagePreviewAlt: (fileName) => `Vista previa de ${fileName}`,
+    pagesLabel: (pageCount) => (pageCount === 1 ? '1 página' : `${pageCount} páginas`),
+    kindLabels: {
+      audio: 'Audio',
+      image: 'Imagen',
+      pdf: 'PDF',
+    },
+    statusLabels: {
+      pending: 'Pendiente',
+      uploading: 'Subiendo…',
+      uploaded: 'Subido',
+      processed: 'Procesado',
+      failed: 'Error al subir',
+      quota_blocked: 'Sin créditos IA',
+    },
+  },
+  en: {
+    openLabel: (fileName) => `Open ${fileName}`,
+    removeLabel: (fileName) => `Remove ${fileName}`,
+    imagePreviewAlt: (fileName) => `Preview of ${fileName}`,
+    pagesLabel: (pageCount) => (pageCount === 1 ? '1 page' : `${pageCount} pages`),
+    kindLabels: {
+      audio: 'Audio',
+      image: 'Image',
+      pdf: 'PDF',
+    },
+    statusLabels: {
+      pending: 'Pending',
+      uploading: 'Uploading…',
+      uploaded: 'Uploaded',
+      processed: 'Processed',
+      failed: 'Upload failed',
+      quota_blocked: 'No AI credits',
+    },
+  },
+};
 
 function getSyncBadge(
   syncSnapshot: SyncSnapshot,
@@ -161,6 +249,7 @@ export function NoteEditor({
   onVoiceLimitWarning,
 }: NoteEditorProps): ReactNode {
   const { t, locale } = useI18n();
+  const attachmentsHeadingId = useId();
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -225,6 +314,7 @@ export function NoteEditor({
 
   const voiceRecorder = useVoiceRecorder({
     ...voiceRecorderOptions,
+    locale,
     onComplete: (result) => {
       voiceRecorderOptions?.onComplete?.(result);
       handleRecordingComplete(result);
@@ -490,8 +580,7 @@ export function NoteEditor({
       ? 'No credits available — your note was saved'
       : 'Sin créditos disponibles — tu nota se guardó';
 
-  const aiStripLabel =
-    locale === 'en' ? 'AI extraction ready for Sprint 3' : 'Extracción IA lista para Sprint 3';
+  const aiStripLabel = locale === 'en' ? 'Plan with AI enabled' : 'Planear con IA activo';
 
   const attachmentsHeading = locale === 'en' ? 'Attachments' : 'Adjuntos';
   const transcriptHeading = locale === 'en' ? 'Transcript' : 'Transcripción';
@@ -691,8 +780,14 @@ export function NoteEditor({
                 }
                 maxDurationSeconds={ATTACHMENT_LIMITS.MAX_VOICE_SECONDS}
                 levels={voiceRecorder.levels}
-                audioUrl={capsuleAudioUrl}
-                errorMessage={voiceRecorder.error?.message}
+                audioUrl={undefined}
+                data-has-audio={capsuleAudioUrl ? 'true' : undefined}
+                labels={VOICE_CAPSULE_LABELS[locale]}
+                errorMessage={
+                  voiceRecorder.error
+                    ? getVoiceRecorderErrorMessage(voiceRecorder.error.code, locale)
+                    : undefined
+                }
                 onStart={() => {
                   setVoicePanelOpen(true);
                   void voiceRecorder.start();
@@ -729,8 +824,13 @@ export function NoteEditor({
           ) : null}
 
           {attachments.length > 0 ? (
-            <div className="cedar-notes-editor__attachments" aria-label={attachmentsHeading}>
-              <p className="cedar-notes-editor__section-label">{attachmentsHeading}</p>
+            <section
+              className="cedar-notes-editor__attachments"
+              aria-labelledby={attachmentsHeadingId}
+            >
+              <p id={attachmentsHeadingId} className="cedar-notes-editor__section-label">
+                {attachmentsHeading}
+              </p>
               <div className="cedar-notes-editor__attachments-grid">
                 {attachments.map((attachment) => (
                   <AttachmentCard
@@ -743,6 +843,7 @@ export function NoteEditor({
                     pageCount={attachment.pageCount}
                     durationSeconds={attachment.durationSeconds}
                     locale={locale}
+                    labels={ATTACHMENT_CARD_LABELS[locale]}
                     onOpen={() => handleOpenAttachment(attachment)}
                     onRemove={() => {
                       if (activeAudioAttachment?.id === attachment.id) {
@@ -754,7 +855,7 @@ export function NoteEditor({
                   />
                 ))}
               </div>
-            </div>
+            </section>
           ) : null}
 
           {note.aiEnabled ? (

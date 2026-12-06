@@ -272,6 +272,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const objectUrlMapRef = useRef<Map<string, string>>(new Map());
   const hasTriggeredInitialAuthSyncRef = useRef(false);
   const lastSyncRefreshKeyRef = useRef<string | null>(null);
+  const prevAuthUserIdRef = useRef<string | null>(null);
 
   const isOnline = browserOnline && syncSnapshot.state !== 'offline';
   const isOnlineRef = useRef(isOnline);
@@ -1120,16 +1121,36 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
     return next;
   }, [refreshFromStorage, syncEngine]);
 
-  // Immediate cache hydration on mount + sync snapshot/auth refresh
-  const syncRefreshKey = `${syncSnapshot.cursor}|${syncSnapshot.lastSyncedAt ?? ''}|${syncSnapshot.pendingMutationsCount}|${syncSnapshot.pendingAttachmentsCount}|${syncSnapshot.state}|${auth.user?.id ?? ''}`;
+  // Clear in-memory drafts when switching accounts or transitioning out of an authenticated user
+  useEffect(() => {
+    const nextUserId = auth.user?.id ?? null;
+    if (prevAuthUserIdRef.current !== null && prevAuthUserIdRef.current !== nextUserId) {
+      for (const timer of debounceTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      debounceTimersRef.current.clear();
+      dirtyDraftsRef.current.clear();
+      dirtyRevisionsRef.current.clear();
+      setSavingNoteIds(new Set());
+    }
+    if (auth.status !== 'loading') {
+      prevAuthUserIdRef.current = nextUserId;
+    }
+  }, [auth.status, auth.user?.id]);
+
+  // Immediate cache hydration once auth session resolves + sync snapshot/auth refresh
+  const syncRefreshKey = `${syncSnapshot.cursor}|${syncSnapshot.lastSyncedAt ?? ''}|${syncSnapshot.pendingMutationsCount}|${syncSnapshot.pendingAttachmentsCount}|${syncSnapshot.state}|${auth.status}|${auth.user?.id ?? ''}`;
   useEffect(() => {
     mountedRef.current = true;
+    if (auth.status === 'loading') {
+      return;
+    }
     if (lastSyncRefreshKeyRef.current === syncRefreshKey) {
       return;
     }
     lastSyncRefreshKeyRef.current = syncRefreshKey;
     void refreshFromStorage();
-  }, [refreshFromStorage, syncRefreshKey]);
+  }, [auth.status, refreshFromStorage, syncRefreshKey]);
 
   // Trigger background sync once authenticated and online
   useEffect(() => {

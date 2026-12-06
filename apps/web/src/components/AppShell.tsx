@@ -211,6 +211,12 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         {copy.skipToContent}
       </a>
 
+      <output className="sr-only" aria-live="polite" aria-atomic="true">
+        {syncPresentation.pendingCount > 0
+          ? `${syncPresentation.label} (${syncPresentation.pendingCount})`
+          : syncPresentation.label}
+      </output>
+
       {/* ── Mobile top slim header (< 768px) ─────────────────── */}
       <header className="cedar-shell__mobile-header">
         <Link to="/notes" className="cedar-shell__brand">
@@ -289,9 +295,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 data-sync-tone={syncPresentation.tone}
                 aria-hidden="true"
               />
-              <span className="cedar-shell__sync-text" aria-live="polite">
-                {syncPresentation.label}
-              </span>
+              <span className="cedar-shell__sync-text">{syncPresentation.label}</span>
             </span>
 
             <span className="cedar-shell__sync-meta">

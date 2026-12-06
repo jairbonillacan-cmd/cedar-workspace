@@ -651,6 +651,11 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
       expect(screen.getByText('Sin conexión')).toBeInTheDocument();
       const pendingCounters = screen.getAllByText('1');
       expect(pendingCounters.length).toBeGreaterThanOrEqual(1);
+      const liveOutputs = document.querySelectorAll(
+        '.cedar-shell > output.sr-only[aria-live="polite"]',
+      );
+      expect(liveOutputs).toHaveLength(1);
+      expect(liveOutputs[0]).toHaveTextContent('Sin conexión (1)');
     });
 
     // Reconnect and click sync pill to trigger syncNow()

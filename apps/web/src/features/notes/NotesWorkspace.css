@@ -100,9 +100,9 @@
 
   .cedar-notes-new-kbd {
     margin-inline-start: var(--space-1);
-    background-color: color-mix(in srgb, var(--on-accent) 18%, transparent);
-    border-color: color-mix(in srgb, var(--on-accent) 34%, transparent);
-    color: var(--on-accent);
+    background-color: color-mix(in srgb, var(--on-action-primary) 14%, transparent);
+    border-color: color-mix(in srgb, var(--on-action-primary) 32%, transparent);
+    color: var(--on-action-primary);
   }
 
   .cedar-notes-list__scroll {
@@ -142,8 +142,6 @@
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
-      var(--ease-out);
   }
 
   .cedar-notes-list__item-btn::before {
@@ -231,7 +229,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     white-space: nowrap;
   }
 
@@ -505,7 +503,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .cedar-notes-editor__voice-slot {
@@ -525,7 +523,7 @@
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     font-weight: var(--font-weight-medium);
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .cedar-notes-editor__attachments-grid {
@@ -635,7 +633,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cedar-notes-list__item-btn,
   .cedar-notes-editor__preview-link {
     transition: none;
   }

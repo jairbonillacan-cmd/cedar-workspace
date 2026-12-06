@@ -22,7 +22,7 @@ function RouteFallback(): ReactNode {
   return (
     <output
       aria-live="polite"
-      className="mx-auto flex w-full max-w-3xl items-center justify-center py-12 text-[0.8125rem] text-ink-muted"
+      className="mx-auto flex w-full max-w-3xl items-center justify-center py-12 text-[0.8125rem] text-ink-secondary"
     >
       {t('common.loading')}
     </output>
@@ -42,21 +42,21 @@ function ActiveRouteView(): ReactNode {
 
   if (route === '/login') {
     return (
-      <main className="cedar-app-viewport cedar-safe-top cedar-safe-bottom flex items-center justify-center bg-canvas px-4 py-8">
+      <div className="cedar-app-viewport bg-canvas">
         <Suspense fallback={<RouteFallback />}>
           <AuthScreen mode="login" />
         </Suspense>
-      </main>
+      </div>
     );
   }
 
   if (route === '/register') {
     return (
-      <main className="cedar-app-viewport cedar-safe-top cedar-safe-bottom flex items-center justify-center bg-canvas px-4 py-8">
+      <div className="cedar-app-viewport bg-canvas">
         <Suspense fallback={<RouteFallback />}>
           <AuthScreen mode="register" />
         </Suspense>
-      </main>
+      </div>
     );
   }
 

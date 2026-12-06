@@ -208,6 +208,32 @@ function getAccountInitial(name: string | undefined, email: string | undefined):
   return initial ? initial.toUpperCase() : '?';
 }
 
+/**
+ * Preserves table ARIA semantics in Safari/VoiceOver when CSS switches table
+ * elements to `display: block`/`grid` under narrow container queries.
+ */
+function applyStackedTableAriaRoles(table: HTMLTableElement | null): void {
+  if (!table) {
+    return;
+  }
+  table.setAttribute('role', 'table');
+  for (const section of table.querySelectorAll('thead, tbody')) {
+    section.setAttribute('role', 'rowgroup');
+  }
+  for (const row of table.querySelectorAll('tr')) {
+    row.setAttribute('role', 'row');
+  }
+  for (const colHeader of table.querySelectorAll('thead th')) {
+    colHeader.setAttribute('role', 'columnheader');
+  }
+  for (const rowHeader of table.querySelectorAll('tbody th')) {
+    rowHeader.setAttribute('role', 'rowheader');
+  }
+  for (const cell of table.querySelectorAll('tbody td')) {
+    cell.setAttribute('role', 'cell');
+  }
+}
+
 export interface SettingsViewProps {
   readonly onSignOut?: () => void;
 }
@@ -230,10 +256,17 @@ export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
 
   const mountedRef = useRef(true);
   const ensuredSummaryRef = useRef(false);
+  const ledgerTableRef = useRef<HTMLTableElement | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
   const weightsHeadingId = useId();
   const ledgerHeadingId = useId();
+
+  useEffect(() => {
+    if (ledgerItems.length > 0) {
+      applyStackedTableAriaRoles(ledgerTableRef.current);
+    }
+  }, [ledgerItems]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -562,7 +595,10 @@ export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
             </div>
           ) : (
             <section aria-labelledby={ledgerHeadingId} className="cedar-settings__table-region">
-              <table className="cedar-settings__table cedar-settings__table--ledger">
+              <table
+                ref={ledgerTableRef}
+                className="cedar-settings__table cedar-settings__table--ledger"
+              >
                 <caption>{t('credits.ledgerTitle')}</caption>
                 <thead>
                   <tr>

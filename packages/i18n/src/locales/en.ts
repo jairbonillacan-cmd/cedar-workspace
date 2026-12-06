@@ -49,6 +49,14 @@ export const en = {
     deleteNote: 'Delete note',
     undo: 'Undo',
   },
+  tasks: {
+    emptyTitle: 'No tasks yet',
+    emptyBody: 'Tasks you create or extract from your notes will appear here',
+  },
+  calendar: {
+    emptyTitle: 'Your schedule is clear',
+    emptyBody: 'Events and time blocks linked to your notes will appear here',
+  },
   ai: {
     analyzing: 'Analyzing note',
     reconciling: 'Reconciling linked items',

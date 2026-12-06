@@ -10,17 +10,32 @@ export default function WorkspacePlaceholderRoute({
 }: WorkspacePlaceholderRouteProps): ReactNode {
   const { t } = useI18n();
 
-  const headingKey =
-    section === 'notes' ? 'nav.notes' : section === 'tasks' ? 'nav.tasks' : 'nav.calendar';
+  const copyKeys =
+    section === 'notes'
+      ? ({
+          heading: 'nav.notes',
+          emptyTitle: 'notes.emptyTitle',
+          emptyBody: 'notes.emptyBody',
+        } as const)
+      : section === 'tasks'
+        ? ({
+            heading: 'nav.tasks',
+            emptyTitle: 'tasks.emptyTitle',
+            emptyBody: 'tasks.emptyBody',
+          } as const)
+        : ({
+            heading: 'nav.calendar',
+            emptyTitle: 'calendar.emptyTitle',
+            emptyBody: 'calendar.emptyBody',
+          } as const);
 
   return (
-    <section className="mx-auto flex w-full max-w-3xl flex-col gap-4 rounded-[20px] border border-border-subtle bg-surface p-6">
-      <h1 className="text-[1.375rem] font-medium leading-[1.75rem] tracking-[-0.015em] text-ink">
-        {t(headingKey)}
+    <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 rounded-[20px] border border-border-subtle bg-surface p-6">
+      <h1 className="text-[1.375rem] font-medium leading-[1.75rem] tracking-[var(--tracking-normal)] text-ink">
+        {t(copyKeys.heading)}
       </h1>
-      <p className="text-[0.9375rem] text-ink-secondary">
-        {section === 'notes' ? t('notes.emptyBody') : t('notes.emptyTitle')}
-      </p>
+      <p className="text-[0.9375rem] font-medium text-ink">{t(copyKeys.emptyTitle)}</p>
+      <p className="text-[0.8125rem] text-ink-secondary">{t(copyKeys.emptyBody)}</p>
     </section>
   );
 }
