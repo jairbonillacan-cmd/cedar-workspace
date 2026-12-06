@@ -1,0 +1,427 @@
+@layer theme {
+  :root {
+    /* ── Easing curves (Cedar Design System / tactile curves) ──── */
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-linear: linear;
+
+    /* ── Duration scale (frequency-calibrated) ─────────────────── */
+    --dur-none: 0ms;
+    --dur-micro: 120ms;
+    --dur-instant: 120ms;
+    --dur-fast: 160ms;
+    --dur-base: 220ms;
+    --dur-slow: 300ms;
+    --dur-shimmer: 2000ms;
+
+    /* ── Motion scales & distances (subtle enter scale) ───────── */
+    --scale-press: 0.97;
+    --scale-popover: 0.95;
+    --scale-modal: 0.96;
+    --scale-tooltip: 0.98;
+    --blur-subtle: 2px;
+
+    /* Error shake legs (80 + 60 + 80 + 60 = 280ms) */
+    --shake-distance: 6px;
+    --shake-overshoot: 4px;
+    --shake-dur-a: 80ms;
+    --shake-dur-b: 60ms;
+
+    /* Checkbox stroke draw */
+    --cedar-check-box-dur: 150ms;
+    --cedar-check-draw-dur: 260ms;
+    --cedar-check-uncheck-dur: 150ms;
+  }
+}
+
+/* ── GPU-composited keyframes (transform / opacity / clip-path) ── */
+@keyframes cedar-shake {
+  0% {
+    transform: translateX(0);
+    animation-timing-function: var(--ease-smooth-out);
+  }
+  28.57% {
+    transform: translateX(var(--shake-distance));
+    animation-timing-function: var(--ease-smooth-out);
+  }
+  57.14% {
+    transform: translateX(calc(var(--shake-distance) * -1));
+    animation-timing-function: var(--ease-smooth-out);
+  }
+  78.57% {
+    transform: translateX(var(--shake-overshoot));
+    animation-timing-function: var(--ease-smooth-out);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes cedar-shimmer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes cedar-shimmer-text-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes cedar-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cedar-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes cedar-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--scale-popover));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cedar-popover-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(var(--scale-popover));
+  }
+}
+
+@keyframes cedar-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--scale-modal));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cedar-modal-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(var(--scale-modal));
+  }
+}
+
+@keyframes cedar-sheet-in {
+  from {
+    opacity: 0.9;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cedar-sheet-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0.9;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes cedar-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(var(--scale-press));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cedar-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(var(--scale-press));
+  }
+}
+
+@layer components {
+  /* Tactile button/control press feedback */
+  .cedar-pressable {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-pressable:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(var(--scale-press));
+  }
+
+  /* Validation / error state shake (replay by removing -> reflow -> re-adding) */
+  .cedar-shake {
+    animation: cedar-shake calc(var(--shake-dur-a) * 2 + var(--shake-dur-b) * 2) var(--ease-linear);
+    will-change: transform;
+  }
+
+  /* Subtle GPU-composited skeleton shimmer (no harsh glows) */
+  .cedar-shimmer {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-surface-subtle);
+  }
+
+  .cedar-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--text-primary) 6%, transparent) 50%,
+      transparent 100%
+    );
+    transform: translateX(-100%);
+    animation: cedar-shimmer-sweep var(--dur-shimmer) var(--ease-linear) infinite;
+    will-change: transform;
+  }
+
+  /* Pure-CSS thinking status shimmer text (duplicate string into data-text) */
+  .cedar-shimmer-text {
+    position: relative;
+    display: inline-block;
+    color: var(--shimmer-base);
+  }
+
+  .cedar-shimmer-text::before {
+    content: attr(data-text);
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      transparent 40%,
+      var(--shimmer-highlight) 50%,
+      transparent 60%,
+      transparent 100%
+    );
+    background-size: 400% 100%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: cedar-shimmer-text-sweep var(--dur-shimmer) var(--ease-linear) infinite;
+  }
+
+  /* SVG checkmark stroke draw (set --cedar-check-len to path.getTotalLength()) */
+  .cedar-check-draw {
+    stroke-dasharray: var(--cedar-check-len, 16);
+    stroke-dashoffset: var(--cedar-check-len, 16);
+    transition: stroke-dashoffset var(--cedar-check-uncheck-dur) var(--ease-smooth-out);
+  }
+
+  :is([aria-checked="true"], [data-state="checked"], .is-checked) .cedar-check-draw,
+  .cedar-check-draw:is([aria-checked="true"], [data-state="checked"], .is-checked) {
+    stroke-dashoffset: 0;
+    transition: stroke-dashoffset var(--cedar-check-draw-dur) var(--ease-smooth-out);
+  }
+
+  /* Modal / sheet overlay backdrop fade */
+  .cedar-overlay-fade[data-state="open"],
+  .cedar-overlay-fade.is-open {
+    animation: cedar-overlay-in var(--dur-base) var(--ease-out) forwards;
+  }
+
+  .cedar-overlay-fade[data-state="closed"],
+  .cedar-overlay-fade.is-closing {
+    animation: cedar-overlay-out var(--dur-fast) var(--ease-out) forwards;
+  }
+
+  /* Origin-aware popover / dropdown pop (scale 0.95 -> 1) */
+  .cedar-popover-pop {
+    transform-origin: var(
+      --cedar-transform-origin,
+      var(
+        --radix-popover-content-transform-origin,
+        var(
+          --radix-dropdown-menu-content-transform-origin,
+          var(--radix-tooltip-content-transform-origin, top left)
+        )
+      )
+    );
+    will-change: transform, opacity;
+  }
+
+  .cedar-popover-pop[data-origin="top-left"] {
+    --cedar-transform-origin: top left;
+  }
+  .cedar-popover-pop[data-origin="top-center"] {
+    --cedar-transform-origin: top center;
+  }
+  .cedar-popover-pop[data-origin="top-right"] {
+    --cedar-transform-origin: top right;
+  }
+  .cedar-popover-pop[data-origin="bottom-left"] {
+    --cedar-transform-origin: bottom left;
+  }
+  .cedar-popover-pop[data-origin="bottom-center"] {
+    --cedar-transform-origin: bottom center;
+  }
+  .cedar-popover-pop[data-origin="bottom-right"] {
+    --cedar-transform-origin: bottom right;
+  }
+
+  .cedar-popover-pop[data-state="open"],
+  .cedar-popover-pop.is-open {
+    animation: cedar-popover-in var(--dur-base) var(--ease-out) forwards;
+  }
+
+  .cedar-popover-pop[data-state="closed"],
+  .cedar-popover-pop.is-closing {
+    animation: cedar-popover-out var(--dur-fast) var(--ease-out) forwards;
+  }
+
+  /* Centered modal pop (scale 0.96 -> 1) */
+  .cedar-modal-pop {
+    transform-origin: center;
+    will-change: transform, opacity;
+  }
+
+  .cedar-modal-pop[data-state="open"],
+  .cedar-modal-pop.is-open {
+    animation: cedar-modal-in var(--dur-base) var(--ease-out) forwards;
+  }
+
+  .cedar-modal-pop[data-state="closed"],
+  .cedar-modal-pop.is-closing {
+    animation: cedar-modal-out var(--dur-fast) var(--ease-out) forwards;
+  }
+
+  /* Mobile bottom sheet slide (percentage translateY adapts to sheet height) */
+  .cedar-sheet-slide {
+    will-change: transform, opacity;
+  }
+
+  .cedar-sheet-slide[data-state="open"],
+  .cedar-sheet-slide.is-open {
+    animation: cedar-sheet-in var(--dur-slow) var(--ease-drawer) forwards;
+  }
+
+  .cedar-sheet-slide[data-state="closed"],
+  .cedar-sheet-slide.is-closing {
+    animation: cedar-sheet-out var(--dur-base) var(--ease-drawer) forwards;
+  }
+
+  /* Toast rise and fade */
+  .cedar-toast-motion[data-state="open"],
+  .cedar-toast-motion.is-open {
+    animation: cedar-toast-in var(--dur-slow) var(--ease-out) forwards;
+  }
+
+  .cedar-toast-motion[data-state="closed"],
+  .cedar-toast-motion.is-closing {
+    animation: cedar-toast-out var(--dur-base) var(--ease-out) forwards;
+  }
+
+  /* Explicit 0ms opt-out for 100+/day keyboard actions (Cmd/Ctrl+K, quick compose) */
+  .cedar-no-motion {
+    animation: none;
+    transition-duration: var(--dur-none);
+  }
+}
+
+/* ── Mandatory reduced-motion override ─────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .cedar-pressable {
+    transition: none;
+  }
+
+  .cedar-pressable:active:not(:disabled, [aria-disabled="true"]) {
+    transform: none;
+  }
+
+  .cedar-shake {
+    animation: none;
+    transform: none;
+  }
+
+  .cedar-shimmer::after,
+  .cedar-shimmer-text::before {
+    animation: none;
+    opacity: 0;
+  }
+
+  .cedar-check-draw,
+  :is([aria-checked="true"], [data-state="checked"], .is-checked) .cedar-check-draw,
+  .cedar-check-draw:is([aria-checked="true"], [data-state="checked"], .is-checked) {
+    transition: none;
+  }
+
+  .cedar-overlay-fade[data-state="open"],
+  .cedar-overlay-fade.is-open,
+  .cedar-popover-pop[data-state="open"],
+  .cedar-popover-pop.is-open,
+  .cedar-modal-pop[data-state="open"],
+  .cedar-modal-pop.is-open,
+  .cedar-sheet-slide[data-state="open"],
+  .cedar-sheet-slide.is-open,
+  .cedar-toast-motion[data-state="open"],
+  .cedar-toast-motion.is-open {
+    animation: cedar-overlay-in var(--dur-micro) ease forwards;
+    transform: none;
+  }
+
+  .cedar-overlay-fade[data-state="closed"],
+  .cedar-overlay-fade.is-closing,
+  .cedar-popover-pop[data-state="closed"],
+  .cedar-popover-pop.is-closing,
+  .cedar-modal-pop[data-state="closed"],
+  .cedar-modal-pop.is-closing,
+  .cedar-sheet-slide[data-state="closed"],
+  .cedar-sheet-slide.is-closing,
+  .cedar-toast-motion[data-state="closed"],
+  .cedar-toast-motion.is-closing {
+    animation: cedar-overlay-out var(--dur-micro) ease forwards;
+    transform: none;
+  }
+}

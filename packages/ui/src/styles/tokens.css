@@ -1,0 +1,227 @@
+@layer theme {
+  :root {
+    color-scheme: light dark;
+
+    /* ── Typography (strictly rem scale) ───────────────────────── */
+    --font-sans: "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --font-weight-regular: 400;
+    --font-weight-medium: 500;
+    --font-weight-semibold: 600;
+
+    --text-xs: 0.75rem;
+    --leading-xs: 1.125rem;
+    --text-sm: 0.8125rem;
+    --leading-sm: 1.25rem;
+    --text-base: 0.9375rem;
+    --leading-base: 1.5rem;
+    --text-lg: 1.125rem;
+    --leading-lg: 1.5rem;
+    --text-xl: 1.375rem;
+    --leading-xl: 1.75rem;
+    --text-display: 2.25rem;
+    --leading-display: 2.5rem;
+
+    --tracking-normal: 0em;
+    --tracking-tight: -0.02em;
+
+    /* ── Spacing scale (strict 4px / 0.25rem grid) ─────────────── */
+    --space-0: 0rem;
+    --space-0-5: 0.125rem;
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+    --space-16: 4rem;
+
+    /* ── Border radii & nested radius tokens ───────────────────── */
+    --radius-xs: 4px;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 16px;
+    --radius-xl: 20px;
+    --radius-full: 9999px;
+
+    /* Nested radius rule: inner = max(4px, outer - padding) */
+    --radius-outer: var(--radius-lg);
+    --radius-inner: max(4px, calc(var(--radius-outer) - var(--space-2)));
+    --radius-pill: var(--radius-full);
+
+    /* ── Control & touch-target geometry ───────────────────────── */
+    --tap-target-min: 2.75rem;
+    --control-height-sm: 2rem;
+    --control-height-md: 2.25rem;
+    --control-height-lg: 2.75rem;
+
+    /* ── Z-index scale ─────────────────────────────────────────── */
+    --z-base: 0;
+    --z-sticky: 10;
+    --z-dock: 20;
+    --z-dropdown: 30;
+    --z-popover: 40;
+    --z-modal-backdrop: 50;
+    --z-modal: 60;
+    --z-toast: 70;
+    --z-tooltip: 80;
+
+    /* ── Focus ring tokens (:focus-visible) ────────────────────── */
+    --focus-ring-color: var(--accent);
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+    --focus-ring: var(--focus-ring-width) solid var(--focus-ring-color);
+  }
+
+  /* ── Light theme: Warm Paper Matte ───────────────────────────── */
+  :root,
+  [data-theme="light"] {
+    --bg-canvas: #faf9f7;
+    --bg-surface: #ffffff;
+    --bg-surface-subtle: #f3f1ee;
+    --bg-surface-hover: #ebe8e3;
+    --bg-overlay: color-mix(in srgb, #171615 36%, transparent);
+
+    --text-primary: #171615;
+    --text-secondary: #5c5853;
+    --text-muted: #8a857e;
+
+    --border-subtle: color-mix(in srgb, #171615 7%, transparent);
+    --border-strong: color-mix(in srgb, #171615 15%, transparent);
+
+    --action-primary: #171615;
+    --action-primary-hover: #2c2a28;
+    --on-action-primary: #faf9f7;
+
+    --accent: #b85324;
+    --accent-hover: #9e451d;
+    --accent-soft: color-mix(in srgb, #b85324 12%, transparent);
+    --on-accent: #faf9f7;
+
+    --status-success: #237a4b;
+    --status-success-soft: color-mix(in srgb, #237a4b 12%, transparent);
+    --status-warning: #a16207;
+    --status-warning-soft: color-mix(in srgb, #a16207 12%, transparent);
+    --status-danger: #b91c1c;
+    --status-danger-soft: color-mix(in srgb, #b91c1c 12%, transparent);
+
+    --shadow-floating: 0 4px 16px color-mix(in srgb, #171615 6%, transparent), 0 1px 3px
+      color-mix(in srgb, #171615 4%, transparent);
+    --shadow-modal: 0 16px 40px color-mix(in srgb, #171615 10%, transparent), 0 2px 8px
+      color-mix(in srgb, #171615 5%, transparent);
+
+    --scrollbar-thumb: color-mix(in srgb, #171615 20%, transparent);
+    --scrollbar-track: transparent;
+
+    --shimmer-base: var(--text-secondary);
+    --shimmer-highlight: var(--text-primary);
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+  }
+
+  /* ── Dark theme: Pure OLED (system preference fallback) ──────── */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+
+      --bg-canvas: #000000;
+      --bg-surface: #0e0e10;
+      --bg-surface-subtle: #161619;
+      --bg-surface-hover: #1f1f24;
+      --bg-overlay: color-mix(in srgb, #000000 72%, transparent);
+
+      --text-primary: #f2f1ef;
+      --text-secondary: #a19e99;
+      --text-muted: #6e6b66;
+
+      --border-subtle: color-mix(in srgb, #f2f1ef 8%, transparent);
+      --border-strong: color-mix(in srgb, #f2f1ef 16%, transparent);
+
+      --action-primary: #f2f1ef;
+      --action-primary-hover: #dedcd8;
+      --on-action-primary: #09090b;
+
+      --accent: #e07a47;
+      --accent-hover: #ea8e5f;
+      --accent-soft: color-mix(in srgb, #e07a47 16%, transparent);
+      --on-accent: #09090b;
+
+      --status-success: #4ade80;
+      --status-success-soft: color-mix(in srgb, #4ade80 16%, transparent);
+      --status-warning: #facc15;
+      --status-warning-soft: color-mix(in srgb, #facc15 16%, transparent);
+      --status-danger: #f87171;
+      --status-danger-soft: color-mix(in srgb, #f87171 16%, transparent);
+
+      --shadow-floating: none;
+      --shadow-modal: 0 0 0 1px var(--border-strong);
+
+      --scrollbar-thumb: color-mix(in srgb, #f2f1ef 22%, transparent);
+      --scrollbar-track: transparent;
+
+      --shimmer-base: var(--text-secondary);
+      --shimmer-highlight: var(--text-primary);
+    }
+  }
+
+  /* ── Dark theme: Pure OLED (explicit override) ───────────────── */
+  :root[data-theme="dark"],
+  [data-theme="dark"] {
+    color-scheme: dark;
+
+    --bg-canvas: #000000;
+    --bg-surface: #0e0e10;
+    --bg-surface-subtle: #161619;
+    --bg-surface-hover: #1f1f24;
+    --bg-overlay: color-mix(in srgb, #000000 72%, transparent);
+
+    --text-primary: #f2f1ef;
+    --text-secondary: #a19e99;
+    --text-muted: #6e6b66;
+
+    --border-subtle: color-mix(in srgb, #f2f1ef 8%, transparent);
+    --border-strong: color-mix(in srgb, #f2f1ef 16%, transparent);
+
+    --action-primary: #f2f1ef;
+    --action-primary-hover: #dedcd8;
+    --on-action-primary: #09090b;
+
+    --accent: #e07a47;
+    --accent-hover: #ea8e5f;
+    --accent-soft: color-mix(in srgb, #e07a47 16%, transparent);
+    --on-accent: #09090b;
+
+    --status-success: #4ade80;
+    --status-success-soft: color-mix(in srgb, #4ade80 16%, transparent);
+    --status-warning: #facc15;
+    --status-warning-soft: color-mix(in srgb, #facc15 16%, transparent);
+    --status-danger: #f87171;
+    --status-danger-soft: color-mix(in srgb, #f87171 16%, transparent);
+
+    --shadow-floating: none;
+    --shadow-modal: 0 0 0 1px var(--border-strong);
+
+    --scrollbar-thumb: color-mix(in srgb, #f2f1ef 22%, transparent);
+    --scrollbar-track: transparent;
+
+    --shimmer-base: var(--text-secondary);
+    --shimmer-highlight: var(--text-primary);
+  }
+
+  /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
+  @media (forced-colors: active) {
+    :root {
+      --border-subtle: CanvasText;
+      --border-strong: CanvasText;
+      --focus-ring-color: Highlight;
+      --shadow-floating: none;
+      --shadow-modal: none;
+    }
+  }
+}
