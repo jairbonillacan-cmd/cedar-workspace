@@ -1,4 +1,4 @@
 {
   "extends": "@cedar/config/tsconfig.react.json",
-  "include": ["src"]
+  "include": ["src", "vite.config.ts", "vitest.config.ts", "test"]
 }

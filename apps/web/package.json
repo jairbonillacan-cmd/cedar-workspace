@@ -3,12 +3,40 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "vite --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --port 5173",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "lint": "biome check ."
+  },
+  "dependencies": {
+    "@cedar/api-client": "workspace:*",
+    "@cedar/domain": "workspace:*",
+    "@cedar/i18n": "workspace:*",
+    "@cedar/sync-core": "workspace:*",
+    "@cedar/ui": "workspace:*",
+    "@fontsource/dm-sans": "^5.2.5",
+    "@fontsource/geist-mono": "^5.2.5",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.511.0",
+    "motion": "^12.16.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@cedar/config": "workspace:*",
-    "typescript": "^5.8.2"
+    "@tailwindcss/vite": "^4.1.8",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.2",
+    "vite": "^6.3.5",
+    "vite-plugin-pwa": "^1.0.0",
+    "vitest": "^3.2.7"
   }
 }
