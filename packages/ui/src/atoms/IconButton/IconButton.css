@@ -1,0 +1,185 @@
+@layer components {
+  .cedar-icon-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 0;
+    min-inline-size: var(--control-height-md);
+    min-block-size: var(--control-height-md);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+      var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-icon-button:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-icon-button:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(var(--scale-press));
+  }
+
+  .cedar-icon-button:disabled:not([data-loading="true"]),
+  .cedar-icon-button[aria-disabled="true"]:not([data-loading="true"]) {
+    opacity: 0.44;
+    cursor: not-allowed;
+  }
+
+  .cedar-icon-button[data-loading="true"] {
+    cursor: progress;
+  }
+
+  /* ── Sizes (min 36px desktop, 44px coarse pointer) ───────────── */
+  .cedar-icon-button--sm {
+    min-inline-size: var(--control-height-md);
+    min-block-size: var(--control-height-md);
+    border-radius: var(--radius-sm);
+  }
+
+  .cedar-icon-button--md {
+    min-inline-size: var(--control-height-md);
+    min-block-size: var(--control-height-md);
+    border-radius: var(--radius-md);
+  }
+
+  .cedar-icon-button--lg {
+    min-inline-size: var(--control-height-lg);
+    min-block-size: var(--control-height-lg);
+    border-radius: var(--radius-md);
+  }
+
+  @media (pointer: coarse) {
+    .cedar-icon-button {
+      min-inline-size: var(--tap-target-min);
+      min-block-size: var(--tap-target-min);
+    }
+  }
+
+  /* ── Variants ────────────────────────────────────────────────── */
+  .cedar-icon-button--ghost {
+    background-color: transparent;
+    color: var(--text-secondary);
+    border-color: transparent;
+  }
+
+  .cedar-icon-button--ghost[aria-pressed="true"] {
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+  }
+
+  .cedar-icon-button--secondary {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .cedar-icon-button--secondary[aria-pressed="true"] {
+    background-color: var(--bg-surface-subtle);
+    border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  }
+
+  .cedar-icon-button--danger {
+    background-color: transparent;
+    color: var(--status-danger);
+    border-color: transparent;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-icon-button--ghost:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .cedar-icon-button--secondary:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--bg-surface-hover);
+      border-color: color-mix(in srgb, var(--text-primary) 24%, transparent);
+    }
+
+    .cedar-icon-button--danger:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--status-danger-soft);
+      color: color-mix(in srgb, var(--status-danger) 85%, var(--text-primary));
+    }
+  }
+
+  /* ── Icon container (16px / 18px Lucide 1.5px stroke) ────────── */
+  .cedar-icon-button__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1rem;
+    block-size: 1rem;
+    opacity: 1;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-icon-button--md .cedar-icon-button__icon,
+  .cedar-icon-button--lg .cedar-icon-button__icon {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+  }
+
+  .cedar-icon-button[data-loading="true"] .cedar-icon-button__icon {
+    opacity: 0;
+  }
+
+  .cedar-icon-button__icon > svg {
+    inline-size: 100%;
+    block-size: 100%;
+    stroke-width: 1.5;
+  }
+
+  .cedar-icon-button__loader {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .cedar-icon-button__spinner {
+    inline-size: 1rem;
+    block-size: 1rem;
+    animation: cedar-icon-button-spin 680ms var(--ease-linear) infinite;
+    will-change: transform;
+  }
+
+  .cedar-icon-button__spinner-track {
+    opacity: 0.25;
+  }
+}
+
+@keyframes cedar-icon-button-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-icon-button {
+    transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+      var(--dur-micro) ease;
+  }
+
+  .cedar-icon-button:active:not(:disabled, [aria-disabled="true"]) {
+    transform: none;
+  }
+
+  .cedar-icon-button__icon {
+    transition: none;
+  }
+
+  .cedar-icon-button__spinner {
+    animation: none;
+  }
+}

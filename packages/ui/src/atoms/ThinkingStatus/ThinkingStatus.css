@@ -1,0 +1,69 @@
+@layer components {
+  .cedar-thinking {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: var(--leading-sm);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: var(--tracking-normal);
+    color: var(--text-secondary);
+  }
+
+  .cedar-thinking--idle {
+    min-block-size: 0;
+  }
+
+  .cedar-thinking__shimmer {
+    animation: cedar-thinking-enter var(--dur-fast) var(--ease-out) both;
+  }
+
+  /* Prevent assistive tech from reading the ::before shimmer overlay twice */
+  .cedar-thinking__shimmer::before {
+    content: attr(data-text);
+    content: attr(data-text) / "";
+  }
+
+  .cedar-thinking__done {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    color: var(--text-secondary);
+    animation: cedar-thinking-enter var(--dur-fast) var(--ease-out) both;
+  }
+
+  .cedar-thinking__done-icon {
+    flex-shrink: 0;
+    color: var(--status-success);
+  }
+
+  .cedar-thinking__idle-text {
+    color: var(--text-muted);
+  }
+}
+
+@keyframes cedar-thinking-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-thinking__shimmer,
+  .cedar-thinking__done {
+    animation: none;
+    transform: none;
+  }
+
+  .cedar-thinking__shimmer::before {
+    animation: none;
+    opacity: 0;
+  }
+}

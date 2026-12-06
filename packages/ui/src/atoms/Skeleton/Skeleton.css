@@ -1,0 +1,46 @@
+@layer components {
+  .cedar-skeleton {
+    display: block;
+    background-color: var(--bg-surface-subtle);
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .cedar-skeleton--text {
+    inline-size: 100%;
+    block-size: 0.875rem;
+    border-radius: var(--radius-xs);
+  }
+
+  .cedar-skeleton--rect {
+    inline-size: 100%;
+    block-size: 5rem;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .cedar-skeleton--circle {
+    inline-size: var(--space-10);
+    block-size: var(--space-10);
+    border-radius: var(--radius-full);
+    flex-shrink: 0;
+  }
+
+  .cedar-skeleton-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    inline-size: 100%;
+  }
+
+  .cedar-skeleton-stack > .cedar-skeleton--text:last-child {
+    inline-size: 72%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-skeleton.cedar-shimmer::after {
+    animation: none;
+    opacity: 0;
+  }
+}

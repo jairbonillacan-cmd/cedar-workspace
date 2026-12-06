@@ -1,0 +1,213 @@
+@layer components {
+  .cedar-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 0;
+    border: 1px solid transparent;
+    font-family: var(--font-sans);
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-normal);
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+      var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-button:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-button:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(var(--scale-press));
+  }
+
+  .cedar-button:disabled:not([data-loading="true"]),
+  .cedar-button[aria-disabled="true"]:not([data-loading="true"]) {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .cedar-button[data-loading="true"] {
+    cursor: progress;
+  }
+
+  /* ── Sizes (4px grid, rem typography) ────────────────────────── */
+  .cedar-button--sm {
+    min-block-size: var(--control-height-sm);
+    padding-inline: var(--space-3);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+  }
+
+  .cedar-button--md {
+    min-block-size: var(--control-height-md);
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+  }
+
+  .cedar-button--lg {
+    min-block-size: var(--control-height-lg);
+    padding-inline: var(--space-5);
+    border-radius: var(--radius-md);
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+  }
+
+  .cedar-button--full {
+    inline-size: 100%;
+  }
+
+  /* ── Variants ────────────────────────────────────────────────── */
+  .cedar-button--primary {
+    background-color: var(--accent);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+
+  .cedar-button--secondary {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .cedar-button--ghost {
+    background-color: transparent;
+    color: var(--text-secondary);
+    border-color: transparent;
+  }
+
+  .cedar-button--danger {
+    background-color: var(--status-danger);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+
+  /* Pointer-scoped hover prevents sticky hover on touch screens */
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-button--primary:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--accent-hover);
+    }
+
+    .cedar-button--secondary:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--bg-surface-hover);
+      border-color: color-mix(in srgb, var(--text-primary) 24%, transparent);
+    }
+
+    .cedar-button--ghost:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .cedar-button--danger:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: color-mix(in srgb, var(--status-danger) 88%, var(--text-primary));
+    }
+  }
+
+  /* Coarse pointer touch target minimum (44px) */
+  @media (pointer: coarse) {
+    .cedar-button--sm,
+    .cedar-button--md {
+      min-block-size: var(--tap-target-min);
+    }
+  }
+
+  /* ── Inner content wrapper (preserves button width in loading) ─ */
+  .cedar-button__content {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    opacity: 1;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-button--sm .cedar-button__content {
+    gap: var(--space-1);
+  }
+
+  .cedar-button[data-loading="true"] .cedar-button__content {
+    opacity: 0;
+  }
+
+  .cedar-button__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  .cedar-button--lg .cedar-button__icon {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+  }
+
+  .cedar-button__icon > svg {
+    inline-size: 100%;
+    block-size: 100%;
+    stroke-width: 1.5;
+  }
+
+  /* ── Centered loading overlay ────────────────────────────────── */
+  .cedar-button__loader {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .cedar-button__spinner {
+    inline-size: 1rem;
+    block-size: 1rem;
+    animation: cedar-button-spin 680ms var(--ease-linear) infinite;
+    will-change: transform;
+  }
+
+  .cedar-button--sm .cedar-button__spinner {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .cedar-button__spinner-track {
+    opacity: 0.25;
+  }
+}
+
+@keyframes cedar-button-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-button {
+    transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+      var(--dur-micro) ease;
+  }
+
+  .cedar-button:active:not(:disabled, [aria-disabled="true"]) {
+    transform: none;
+  }
+
+  .cedar-button__content {
+    transition: none;
+  }
+
+  .cedar-button__spinner {
+    animation: none;
+  }
+}

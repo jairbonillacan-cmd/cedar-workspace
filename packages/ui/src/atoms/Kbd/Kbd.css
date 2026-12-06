@@ -1,0 +1,51 @@
+@layer components {
+  .cedar-kbd-chord {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-family: var(--font-mono);
+    vertical-align: middle;
+  }
+
+  .cedar-kbd-separator {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1;
+    user-select: none;
+  }
+
+  .cedar-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-normal);
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-strong);
+    border-bottom-width: 2px;
+    vertical-align: middle;
+  }
+
+  .cedar-kbd--sm {
+    min-inline-size: 1.125rem;
+    block-size: 1.125rem;
+    padding-inline: var(--space-1);
+    border-radius: var(--radius-xs);
+    font-size: 0.6875rem;
+  }
+
+  .cedar-kbd--md {
+    min-inline-size: 1.375rem;
+    block-size: 1.375rem;
+    padding-inline: calc(var(--space-1) + var(--space-0-5));
+    border-radius: calc(var(--radius-sm) - var(--space-0-5));
+    font-size: var(--text-xs);
+  }
+}

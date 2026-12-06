@@ -1,0 +1,316 @@
+@layer components {
+  .cedar-badge,
+  .cedar-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    max-inline-size: 100%;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-family: var(--font-sans);
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-normal);
+    text-transform: none;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  /* ── Sizes (4px / 2px micro grid) ────────────────────────────── */
+  .cedar-badge--sm,
+  .cedar-chip--sm {
+    min-block-size: 1.25rem;
+    padding: var(--space-0-5) var(--space-2);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+  }
+
+  .cedar-badge--md,
+  .cedar-chip--md {
+    min-block-size: 1.5rem;
+    padding: var(--space-0-5) var(--space-3);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+  }
+
+  .cedar-badge--mono,
+  .cedar-chip--mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── Tones (WCAG AA >= 4.5:1 in Light Paper Matte & OLED Dark) ─ */
+  .cedar-badge--neutral,
+  .cedar-chip--neutral {
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+  }
+
+  .cedar-badge--subtle,
+  .cedar-chip--subtle {
+    background-color: transparent;
+    color: var(--text-secondary);
+    border-color: var(--border-subtle);
+  }
+
+  .cedar-badge--accent,
+  .cedar-chip--accent {
+    background-color: var(--accent-soft);
+    color: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+    border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  .cedar-badge--success,
+  .cedar-chip--success {
+    background-color: var(--status-success-soft);
+    color: color-mix(in srgb, var(--status-success) 84%, var(--text-primary));
+    border-color: color-mix(in srgb, var(--status-success) 24%, transparent);
+  }
+
+  .cedar-badge--warning,
+  .cedar-chip--warning {
+    background-color: var(--status-warning-soft);
+    color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
+    border-color: color-mix(in srgb, var(--status-warning) 24%, transparent);
+  }
+
+  .cedar-badge--danger,
+  .cedar-chip--danger {
+    background-color: var(--status-danger-soft);
+    color: color-mix(in srgb, var(--status-danger) 85%, var(--text-primary));
+    border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
+  }
+
+  /* ── Optional static dot & icon (zero pulse / zero glow) ─────── */
+  .cedar-badge__dot {
+    inline-size: 0.375rem;
+    block-size: 0.375rem;
+    border-radius: var(--radius-full);
+    background-color: currentColor;
+    flex-shrink: 0;
+  }
+
+  .cedar-badge--neutral .cedar-badge__dot,
+  .cedar-chip--neutral .cedar-badge__dot {
+    background-color: var(--text-secondary);
+  }
+
+  .cedar-badge--accent .cedar-badge__dot,
+  .cedar-chip--accent .cedar-badge__dot {
+    background-color: var(--accent);
+  }
+
+  .cedar-badge--success .cedar-badge__dot,
+  .cedar-chip--success .cedar-badge__dot {
+    background-color: var(--status-success);
+  }
+
+  .cedar-badge--warning .cedar-badge__dot,
+  .cedar-chip--warning .cedar-badge__dot {
+    background-color: var(--status-warning);
+  }
+
+  .cedar-badge--danger .cedar-badge__dot,
+  .cedar-chip--danger .cedar-badge__dot {
+    background-color: var(--status-danger);
+  }
+
+  .cedar-badge__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    flex-shrink: 0;
+  }
+
+  .cedar-badge__icon > svg {
+    inline-size: 100%;
+    block-size: 100%;
+    stroke-width: 1.5;
+  }
+
+  .cedar-badge__label {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ── Interactive Chip states ─────────────────────────────────── */
+  .cedar-chip--interactive {
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+      var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-chip--interactive:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-chip--interactive:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(var(--scale-press));
+  }
+
+  .cedar-chip--disabled,
+  .cedar-chip:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  /* Active selectable state */
+  .cedar-chip--neutral[data-active="true"],
+  .cedar-chip--subtle[data-active="true"] {
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    border-color: transparent;
+  }
+
+  .cedar-chip--neutral[data-active="true"] .cedar-badge__dot,
+  .cedar-chip--subtle[data-active="true"] .cedar-badge__dot {
+    background-color: var(--on-action-primary);
+  }
+
+  .cedar-chip--accent[data-active="true"] {
+    border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  }
+
+  .cedar-chip--success[data-active="true"] {
+    border-color: color-mix(in srgb, var(--status-success) 44%, transparent);
+  }
+
+  .cedar-chip--warning[data-active="true"] {
+    border-color: color-mix(in srgb, var(--status-warning) 44%, transparent);
+  }
+
+  .cedar-chip--danger[data-active="true"] {
+    border-color: color-mix(in srgb, var(--status-danger) 44%, transparent);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-chip--interactive.cedar-chip--neutral:hover:not(:disabled, [data-active="true"]),
+    .cedar-chip--interactive.cedar-chip--subtle:hover:not(:disabled, [data-active="true"]) {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .cedar-chip--interactive.cedar-chip--neutral[data-active="true"]:hover:not(:disabled),
+    .cedar-chip--interactive.cedar-chip--subtle[data-active="true"]:hover:not(:disabled) {
+      background-color: var(--action-primary-hover);
+    }
+
+    .cedar-chip--interactive.cedar-chip--accent:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    }
+
+    .cedar-chip--interactive.cedar-chip--success:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--status-success) 40%, transparent);
+    }
+
+    .cedar-chip--interactive.cedar-chip--warning:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--status-warning) 40%, transparent);
+    }
+
+    .cedar-chip--interactive.cedar-chip--danger:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
+    }
+  }
+
+  /* ── Removable chip split structure (never nests buttons) ────── */
+  .cedar-chip--removable {
+    padding-inline-end: var(--space-1);
+    gap: var(--space-1);
+  }
+
+  .cedar-chip__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    border-radius: var(--radius-pill);
+  }
+
+  .cedar-chip__trigger:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-chip__trigger:disabled {
+    cursor: not-allowed;
+  }
+
+  .cedar-chip__remove {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-full);
+    background-color: transparent;
+    color: inherit;
+    opacity: 0.72;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+      var(--ease-out), opacity var(--dur-micro) var(--ease-out);
+  }
+
+  /* Extend tap target slightly without enlarging the compact pill */
+  .cedar-chip__remove::after {
+    content: "";
+    position: absolute;
+    inset: -4px -6px -4px -2px;
+  }
+
+  .cedar-chip__remove:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+    opacity: 1;
+  }
+
+  .cedar-chip__remove:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
+  .cedar-chip__remove:disabled {
+    cursor: not-allowed;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-chip__remove:hover:not(:disabled) {
+      opacity: 1;
+      background-color: color-mix(in srgb, currentColor 14%, transparent);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-chip--interactive,
+  .cedar-chip__remove {
+    transition: none;
+  }
+
+  .cedar-chip--interactive:active:not(:disabled, [aria-disabled="true"]),
+  .cedar-chip__remove:active:not(:disabled) {
+    transform: none;
+  }
+}
