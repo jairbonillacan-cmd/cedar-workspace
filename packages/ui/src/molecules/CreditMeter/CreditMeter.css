@@ -1,0 +1,396 @@
+.cedar-credit-meter {
+  width: 100%;
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+/* ── Compact variant (sidebar / composer) ────────────────────── */
+.cedar-credit-meter--compact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.cedar-credit-meter--compact[data-tone="low"] {
+  border-color: color-mix(in srgb, var(--status-warning) 35%, var(--border-subtle));
+}
+
+.cedar-credit-meter--compact[data-tone="depleted"] {
+  border-color: color-mix(in srgb, var(--status-danger) 35%, var(--border-subtle));
+}
+
+.cedar-credit-meter__compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cedar-credit-meter__compact-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.cedar-credit-meter[data-tone="low"] .cedar-credit-meter__compact-value {
+  color: var(--status-warning);
+}
+
+.cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__compact-value {
+  color: var(--status-danger);
+}
+
+.cedar-credit-meter__dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--radius-full);
+  background-color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cedar-credit-meter[data-tone="low"] .cedar-credit-meter__dot {
+  background-color: var(--status-warning);
+}
+
+.cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__dot {
+  background-color: var(--status-danger);
+}
+
+/* ── Detailed variant (Ajustes -> Uso y Créditos) ────────────── */
+.cedar-credit-meter--detailed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-radius: var(--radius-outer);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.cedar-credit-meter__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.cedar-credit-meter__title {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+}
+
+.cedar-credit-meter__plan-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.cedar-credit-meter__plan-badge[data-plan="pro"] {
+  background-color: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent);
+}
+
+.cedar-credit-meter__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cedar-credit-meter__metric-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.cedar-credit-meter__label {
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--text-secondary);
+}
+
+.cedar-credit-meter__value {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.cedar-credit-meter[data-tone="low"] .cedar-credit-meter__value--credits {
+  color: var(--status-warning);
+}
+
+.cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__value--credits {
+  color: var(--status-danger);
+}
+
+.cedar-credit-meter__topup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-inner);
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+
+.cedar-credit-meter__topup-label {
+  color: var(--text-secondary);
+}
+
+.cedar-credit-meter__topup-value {
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+/* ── GPU-composited hairline progress track & fill ───────────── */
+.cedar-credit-meter__track {
+  position: relative;
+  width: 100%;
+  height: 0.25rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface-hover);
+  overflow: hidden;
+}
+
+.cedar-credit-meter__native-progress {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cedar-credit-meter--detailed .cedar-credit-meter__track {
+  height: 0.375rem;
+}
+
+.cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__track--credits {
+  background-color: var(--status-danger-soft);
+}
+
+.cedar-credit-meter__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--action-primary);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-fast)
+    var(--ease-out);
+}
+
+.cedar-credit-meter__fill:dir(rtl) {
+  transform-origin: right center;
+}
+
+.cedar-credit-meter[data-tone="low"] .cedar-credit-meter__fill--credits {
+  background-color: var(--status-warning);
+}
+
+.cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__fill--credits {
+  background-color: var(--status-danger);
+}
+
+.cedar-credit-meter__fill--storage {
+  background-color: var(--text-secondary);
+}
+
+.cedar-credit-meter__fill--storage[data-storage-tone="warning"] {
+  background-color: var(--status-warning);
+}
+
+.cedar-credit-meter__fill--storage[data-storage-tone="danger"] {
+  background-color: var(--status-danger);
+}
+
+/* ── Calm inline state notice ────────────────────────────────── */
+.cedar-credit-meter__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-sm);
+}
+
+.cedar-credit-meter__notice[data-tone="low"] {
+  background-color: var(--status-warning-soft);
+  border-color: color-mix(in srgb, var(--status-warning) 28%, transparent);
+  color: var(--status-warning);
+}
+
+.cedar-credit-meter__notice[data-tone="depleted"] {
+  background-color: var(--bg-surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.cedar-credit-meter__notice-icon {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.cedar-credit-meter__notice-text {
+  margin: 0;
+}
+
+/* ── Footer & action link ────────────────────────────────────── */
+.cedar-credit-meter__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cedar-credit-meter__reset {
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--text-muted);
+}
+
+.cedar-credit-meter__action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+    var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.cedar-credit-meter__action:active:not(:disabled) {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-credit-meter__action:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cedar-credit-meter__action:hover:not(:disabled) {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+}
+
+.cedar-credit-meter__compact-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+    var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.cedar-credit-meter__compact-action:active:not(:disabled) {
+  transform: scale(var(--scale-press));
+}
+
+.cedar-credit-meter__compact-action:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cedar-credit-meter__compact-action:hover:not(:disabled) {
+    background-color: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+}
+
+@media (pointer: coarse) {
+  .cedar-credit-meter__action,
+  .cedar-credit-meter__compact-action {
+    min-height: var(--tap-target-min);
+    min-width: var(--tap-target-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-credit-meter__fill,
+  .cedar-credit-meter__action,
+  .cedar-credit-meter__compact-action {
+    transition: none;
+  }
+
+  .cedar-credit-meter__action:active:not(:disabled),
+  .cedar-credit-meter__compact-action:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .cedar-credit-meter__track {
+    border: 1px solid CanvasText;
+  }
+
+  .cedar-credit-meter__fill {
+    background-color: Highlight;
+  }
+}

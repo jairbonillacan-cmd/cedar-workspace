@@ -1,0 +1,164 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { VoiceCapsule } from './VoiceCapsule';
+
+describe('VoiceCapsule', () => {
+  it('renders idle state with region landmark, formatted timer, and start control', () => {
+    const onStart = vi.fn();
+    render(<VoiceCapsule state="idle" onStart={onStart} />);
+
+    const region = screen.getByRole('region', { name: 'Cápsula de voz' });
+    expect(region).toHaveAttribute('data-state', 'idle');
+    expect(region).toHaveTextContent('00:00 / 05:00');
+
+    const startBtn = screen.getByRole('button', { name: 'Grabar nota de voz' });
+    fireEvent.click(startBtn);
+    expect(onStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders live GPU-composited scaleY waveform bars and recording controls', () => {
+    const onPause = vi.fn();
+    const onStop = vi.fn();
+    const onDiscard = vi.fn();
+    const levels = [0.25, 0.85, 0.5];
+
+    const { container } = render(
+      <VoiceCapsule
+        state="recording"
+        durationSeconds={75}
+        levels={levels}
+        onPause={onPause}
+        onStop={onStop}
+        onDiscard={onDiscard}
+      />,
+    );
+
+    expect(screen.getByRole('region')).toHaveTextContent('01:15 / 05:00');
+    expect(screen.getByRole('status')).toHaveTextContent('Grabando');
+
+    const bars = container.querySelectorAll<HTMLElement>('.cedar-voice-capsule__bar');
+    expect(bars).toHaveLength(3);
+    expect(bars[0]?.style.transform).toBe('scaleY(0.25)');
+    expect(bars[1]?.style.transform).toBe('scaleY(0.85)');
+    expect(bars[2]?.style.transform).toBe('scaleY(0.5)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pausar grabación' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Detener grabación' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descartar grabación' }));
+
+    expect(onPause).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows subtle remaining-time warning in the final 30 seconds before the 5-minute cap', () => {
+    render(<VoiceCapsule state="recording" durationSeconds={275} maxDurationSeconds={300} />);
+
+    const region = screen.getByRole('region');
+    expect(region).toHaveAttribute('data-warning', 'true');
+    expect(screen.getByText('Quedan 25 s')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Grabando. Quedan 30 s.');
+  });
+
+  it('supports paused state resume control', () => {
+    const onResume = vi.fn();
+    const onStop = vi.fn();
+
+    render(
+      <VoiceCapsule state="paused" durationSeconds={45} onResume={onResume} onStop={onStop} />,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('En pausa');
+    fireEvent.click(screen.getByRole('button', { name: 'Reanudar grabación' }));
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles playback cleanly in recorded and playing states and attaches audioUrl', () => {
+    const onPlayToggle = vi.fn();
+    const { container, rerender } = render(
+      <VoiceCapsule
+        state="recorded"
+        durationSeconds={90}
+        playbackSeconds={0}
+        audioUrl="blob:voice-clip"
+        onPlayToggle={onPlayToggle}
+      />,
+    );
+
+    const playBtn = screen.getByRole('button', { name: 'Reproducir grabación' });
+    expect(playBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(container.querySelector('audio')).toHaveAttribute('src', 'blob:voice-clip');
+    fireEvent.click(playBtn);
+    expect(onPlayToggle).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <VoiceCapsule
+        state="playing"
+        durationSeconds={90}
+        playbackSeconds={30}
+        audioUrl="blob:voice-clip"
+        onPlayToggle={onPlayToggle}
+      />,
+    );
+
+    const pauseBtn = screen.getByRole('button', { name: 'Pausar reproducción' });
+    expect(pauseBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region')).toHaveTextContent('00:30 / 01:30');
+    expect(screen.getByRole('status')).toHaveTextContent('Reproduciendo');
+  });
+
+  it('renders uploading and error states with accessible announcements and recovery controls', () => {
+    const onStart = vi.fn();
+    const onDiscard = vi.fn();
+    const { rerender } = render(<VoiceCapsule state="uploading" durationSeconds={62} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Subiendo…');
+
+    rerender(
+      <VoiceCapsule
+        state="error"
+        errorMessage="Micrófono no disponible"
+        onStart={onStart}
+        onDiscard={onDiscard}
+      />,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Micrófono no disponible');
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar grabación' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Descartar grabación' }));
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps extreme durations and waveform levels safely and disables buttons when disabled', () => {
+    const onStart = vi.fn();
+    const { container, rerender } = render(
+      <VoiceCapsule state="idle" disabled onStart={onStart} />,
+    );
+
+    const startBtn = screen.getByRole('button', { name: 'Grabar nota de voz' });
+    expect(startBtn).toBeDisabled();
+    fireEvent.click(startBtn);
+    expect(onStart).not.toHaveBeenCalled();
+
+    rerender(
+      <VoiceCapsule
+        state="recording"
+        durationSeconds={999}
+        maxDurationSeconds={300}
+        levels={[-0.5, Number.NaN, 2.5]}
+      />,
+    );
+
+    expect(screen.getByRole('region')).toHaveTextContent('05:00 / 05:00');
+    expect(screen.getByText('Límite de 5 minutos alcanzado')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Grabando. Límite de 5 minutos alcanzado.',
+    );
+
+    const bars = container.querySelectorAll<HTMLElement>('.cedar-voice-capsule__bar');
+    expect(bars[0]?.style.transform).toBe('scaleY(0.14)');
+    expect(bars[1]?.style.transform).toBe('scaleY(0.16)');
+    expect(bars[2]?.style.transform).toBe('scaleY(1)');
+  });
+});
