@@ -884,4 +884,63 @@ describe('Cedar server-side credits engine and Hono routes', () => {
       InvalidLedgerCursorError,
     );
   });
+
+  it('downgrades canceled and past_due pro subscriptions to beta_free entitlements while preserving trialing pro', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-canceled', 'canceled@cedar.local');
+    await seedUser(d1, 'user-past-due', 'past-due@cedar.local');
+    await seedUser(d1, 'user-trialing', 'trialing@cedar.local');
+
+    const now = new Date('2026-12-06T12:00:00.000Z');
+    const nowIso = now.toISOString();
+
+    for (const [userId, status] of [
+      ['user-canceled', 'canceled'],
+      ['user-past-due', 'past_due'],
+      ['user-trialing', 'trialing'],
+    ] as const) {
+      await d1
+        .prepare(
+          `INSERT INTO user_subscriptions (
+             user_id, plan_code, status, current_period_start, current_period_end,
+             created_at, updated_at
+           ) VALUES (?, 'pro', ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          userId,
+          status,
+          '2026-12-01T00:00:00.000Z',
+          '2027-01-01T00:00:00.000Z',
+          nowIso,
+          nowIso,
+        )
+        .run();
+    }
+
+    const service = createCreditsService(d1);
+
+    const canceledSummary = CreditSummarySchema.parse(
+      await service.getCreditSummary('user-canceled', now),
+    );
+    expect(canceledSummary.planCode).toBe('beta_free');
+    expect(canceledSummary.monthlyAllowance).toBe(PLAN_DEFAULTS.beta_free.monthlyCredits);
+    expect(canceledSummary.totalRemaining).toBe(100);
+    expect(canceledSummary.storageLimitBytes).toBe(BETA_FREE_STORAGE_LIMIT);
+    expect(canceledSummary.maxCalendars).toBe(1);
+
+    const pastDueSummary = CreditSummarySchema.parse(
+      await service.getCreditSummary('user-past-due', now),
+    );
+    expect(pastDueSummary.planCode).toBe('beta_free');
+    expect(pastDueSummary.monthlyAllowance).toBe(100);
+    expect(pastDueSummary.storageLimitBytes).toBe(BETA_FREE_STORAGE_LIMIT);
+
+    const trialingSummary = CreditSummarySchema.parse(
+      await service.getCreditSummary('user-trialing', now),
+    );
+    expect(trialingSummary.planCode).toBe('pro');
+    expect(trialingSummary.monthlyAllowance).toBe(PLAN_DEFAULTS.pro.monthlyCredits);
+    expect(trialingSummary.storageLimitBytes).toBe(PLAN_DEFAULTS.pro.maxStorageMb * BYTES_PER_MB);
+    expect(trialingSummary.maxCalendars).toBe(5);
+  });
 });

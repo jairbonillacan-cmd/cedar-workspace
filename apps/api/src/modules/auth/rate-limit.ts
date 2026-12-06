@@ -1,6 +1,7 @@
 import type { ApiErrorResponse } from '@cedar/domain';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppContextEnv } from '../../env';
+import { resolveAppEnv } from '../../middleware/security';
 
 const DEFAULT_MAX_KEYS = 10_000;
 
@@ -18,25 +19,28 @@ export interface RateLimiterOptions {
 }
 
 /**
- * Extracts the client IP address from standard Cloudflare / proxy headers.
+ * Extracts the client IP address from Cloudflare's `cf-connecting-ip` header.
+ * Falls back to `x-forwarded-for` / `x-real-ip` ONLY in `development`.
  */
-export function getClientIp(headers: Headers): string {
+export function getClientIp(headers: Headers, rawAppEnv?: string): string {
   const cfConnectingIp = headers.get('cf-connecting-ip')?.trim();
   if (cfConnectingIp) {
     return cfConnectingIp;
   }
 
-  const forwardedFor = headers.get('x-forwarded-for');
-  if (forwardedFor) {
-    const firstIp = forwardedFor.split(',')[0]?.trim();
-    if (firstIp) {
-      return firstIp;
+  if (resolveAppEnv(rawAppEnv) === 'development') {
+    const forwardedFor = headers.get('x-forwarded-for');
+    if (forwardedFor) {
+      const firstIp = forwardedFor.split(',')[0]?.trim();
+      if (firstIp) {
+        return firstIp;
+      }
     }
-  }
 
-  const realIp = headers.get('x-real-ip')?.trim();
-  if (realIp) {
-    return realIp;
+    const realIp = headers.get('x-real-ip')?.trim();
+    if (realIp) {
+      return realIp;
+    }
   }
 
   return 'unknown';
@@ -58,7 +62,8 @@ export function createInMemoryRateLimiter(
   }
 
   const clock = options.now ?? Date.now;
-  const keyGenerator = options.keyGenerator ?? ((c) => getClientIp(c.req.raw.headers));
+  const keyGenerator =
+    options.keyGenerator ?? ((c) => getClientIp(c.req.raw.headers, c.env?.APP_ENV));
   const maxKeys = options.maxKeys ?? DEFAULT_MAX_KEYS;
 
   const buckets = new Map<string, number[]>();
@@ -78,21 +83,23 @@ export function createInMemoryRateLimiter(
     const now = clock();
     const windowStart = now - windowMs;
 
-    if (buckets.size >= maxKeys) {
+    const key = keyGenerator(c);
+    const existing = buckets.get(key);
+    const activeTimestamps = existing ? existing.filter((ts) => ts > windowStart) : [];
+
+    if (existing === undefined && buckets.size >= maxKeys) {
       pruneExpiredBuckets(windowStart);
       if (buckets.size >= maxKeys) {
-        const oldestKey = buckets.keys().next().value;
-        if (oldestKey !== undefined) {
-          buckets.delete(oldestKey);
+        const lruKey = buckets.keys().next().value;
+        if (lruKey !== undefined) {
+          buckets.delete(lruKey);
         }
       }
     }
 
-    const key = keyGenerator(c);
-    const existing = buckets.get(key) ?? [];
-    const activeTimestamps = existing.filter((ts) => ts > windowStart);
-
     if (activeTimestamps.length >= maxRequests) {
+      // Refresh LRU ordering on hit so actively throttled keys are not evicted first.
+      buckets.delete(key);
       buckets.set(key, activeTimestamps);
       const oldestTimestamp = activeTimestamps[0] ?? now;
       const retryAfterMs = Math.max(1, oldestTimestamp + windowMs - now);
@@ -113,6 +120,8 @@ export function createInMemoryRateLimiter(
     }
 
     activeTimestamps.push(now);
+    // Refresh LRU ordering on hit.
+    buckets.delete(key);
     buckets.set(key, activeTimestamps);
 
     await next();

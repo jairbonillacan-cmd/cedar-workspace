@@ -1090,4 +1090,146 @@ describe('Cedar API end-to-end integration', () => {
       userId: null,
     });
   });
+
+  it('blocks cross-origin and text/plain simple-request CSRF on /v1/* mutations and untrusted WS Origin while allowing HMAC uploads', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = createHarness(openDbs, {
+      WEB_URL: 'http://localhost:5173',
+    });
+
+    const { cookie } = await signUpUser(h, {
+      name: 'Csrf Guard User',
+      email: 'csrf@cedar.local',
+      password: 'CsrfPassword123!',
+    });
+
+    // Create a baseline note cleanly with trusted Origin + application/json
+    const createdNoteRes = await h.request('/v1/notes', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:5173',
+        cookie,
+      },
+      body: JSON.stringify({ title: 'Safe Note', body: 'Initial content' }),
+    });
+    expect(createdNoteRes.status).toBe(201);
+    const note = NoteSchema.parse(await createdNoteRes.json());
+
+    // 1. text/plain simple-request CSRF on POST /v1/notes -> 403 FORBIDDEN
+    const textPlainPost = await h.request('/v1/notes', {
+      method: 'POST',
+      headers: {
+        'content-type': 'text/plain',
+        origin: 'http://localhost:5173',
+        cookie,
+      },
+      body: JSON.stringify({ title: 'CSRF', body: 'Forged' }),
+    });
+    expect(textPlainPost.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await textPlainPost.json()).error.code).toBe('FORBIDDEN');
+
+    // 2. text/plain simple-request CSRF on POST /v1/sync/push -> 403 FORBIDDEN
+    const textPlainSync = await h.request('/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        cookie,
+      },
+      body: JSON.stringify({ mutations: [] }),
+    });
+    expect(textPlainSync.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await textPlainSync.json()).error.code).toBe('FORBIDDEN');
+
+    // 3. text/plain CSRF on PATCH /v1/notes/:id -> 403 FORBIDDEN
+    const textPlainPatch = await h.request(`/v1/notes/${note.id}`, {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'text/plain',
+        cookie,
+      },
+      body: JSON.stringify({ title: 'Tampered' }),
+    });
+    expect(textPlainPatch.status).toBe(403);
+
+    // 4. Untrusted Origin on POST /v1/notes (even with application/json) -> 403 FORBIDDEN
+    const crossOriginPost = await h.request('/v1/notes', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://sibling.evil.example',
+        cookie,
+      },
+      body: JSON.stringify({ title: 'Evil', body: 'Cross-origin' }),
+    });
+    expect(crossOriginPost.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await crossOriginPost.json()).error.code).toBe('FORBIDDEN');
+
+    // 5. Untrusted Origin on DELETE /v1/notes/:id -> 403 FORBIDDEN
+    const crossOriginDelete = await h.request(`/v1/notes/${note.id}`, {
+      method: 'DELETE',
+      headers: {
+        origin: 'https://evil.example',
+        cookie,
+      },
+    });
+    expect(crossOriginDelete.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await crossOriginDelete.json()).error.code).toBe(
+      'FORBIDDEN',
+    );
+
+    // 6. Untrusted Origin on GET /v1/sync/ws -> 403 FORBIDDEN; trusted Origin -> 200 (forwarded)
+    const evilWs = await h.request('/v1/sync/ws', {
+      method: 'GET',
+      headers: {
+        upgrade: 'websocket',
+        origin: 'https://evil.example',
+        cookie,
+      },
+    });
+    expect(evilWs.status).toBe(403);
+    expect(h.hub.fetch).not.toHaveBeenCalled();
+
+    const okWs = await h.request('/v1/sync/ws', {
+      method: 'GET',
+      headers: {
+        upgrade: 'websocket',
+        origin: 'http://localhost:5173',
+        cookie,
+      },
+    });
+    expect(okWs.status).toBe(200);
+    expect(h.hub.fetch).toHaveBeenCalledTimes(1);
+
+    // 7. HMAC PUT /v1/attachments/:id/upload remains exempted from session + JSON CSRF middleware
+    const audioPayload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const presignRes = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:5173',
+        cookie,
+      },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'audio',
+        fileName: 'clip.webm',
+        mimeType: 'audio/webm',
+        sizeBytes: audioPayload.byteLength,
+      }),
+    });
+    expect(presignRes.status).toBe(201);
+    const presigned = PresignAttachmentResponseSchema.parse(await presignRes.json());
+
+    const hmacUpload = await h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'audio/webm',
+        'content-length': String(audioPayload.byteLength),
+      },
+      body: audioPayload,
+    });
+    expect(hmacUpload.status).toBe(200);
+  });
 });

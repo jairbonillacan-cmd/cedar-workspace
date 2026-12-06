@@ -1,4 +1,10 @@
-export { type CedarAuth, createAuth, GOOGLE_AUTH_SCOPES } from './better-auth';
+export {
+  BETTER_AUTH_PUBLIC_DEFAULT_SECRET,
+  type CedarAuth,
+  createAuth,
+  GOOGLE_AUTH_SCOPES,
+  MIN_AUTH_SECRET_LENGTH,
+} from './better-auth';
 export { requireAuth } from './middleware';
 export {
   createInMemoryRateLimiter,

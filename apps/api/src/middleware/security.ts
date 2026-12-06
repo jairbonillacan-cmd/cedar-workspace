@@ -1,7 +1,11 @@
+import type { ApiErrorResponse } from '@cedar/domain';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppContextEnv } from '../env';
 
 export const DEFAULT_ALLOWED_ORIGIN = 'http://localhost:5173';
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+const JSON_BODY_METHODS = new Set(['POST', 'PATCH']);
 
 export const CORS_ALLOW_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 
@@ -25,6 +29,14 @@ const ALLOW_METHODS_HEADER = CORS_ALLOW_METHODS.join(', ');
 const ALLOW_HEADERS_HEADER = CORS_ALLOW_HEADERS.join(', ');
 const EXPOSE_HEADERS_HEADER = CORS_EXPOSE_HEADERS.join(', ');
 
+/**
+ * Resolves `APP_ENV` fail-closed: missing or blank values default to `'production'`.
+ */
+export function resolveAppEnv(rawAppEnv?: string): string {
+  const trimmed = rawAppEnv?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : 'production';
+}
+
 function normalizeOrigin(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed === '*' || trimmed === 'null') {
@@ -44,9 +56,9 @@ function normalizeOrigin(raw: string): string | null {
 
 /**
  * Parses comma-separated `WEB_URL` origins into a normalized set of trusted origins.
- * Falls back to `http://localhost:5173` when unset or empty.
+ * Falls back to `http://localhost:5173` ONLY when `APP_ENV === 'development'`.
  */
-export function parseAllowedOrigins(rawWebUrl?: string): Set<string> {
+export function parseAllowedOrigins(rawWebUrl?: string, rawAppEnv?: string): Set<string> {
   const origins = new Set<string>();
 
   if (typeof rawWebUrl === 'string' && rawWebUrl.trim().length > 0) {
@@ -58,7 +70,7 @@ export function parseAllowedOrigins(rawWebUrl?: string): Set<string> {
     }
   }
 
-  if (origins.size === 0) {
+  if (origins.size === 0 && resolveAppEnv(rawAppEnv) === 'development') {
     origins.add(DEFAULT_ALLOWED_ORIGIN);
   }
 
@@ -72,6 +84,7 @@ export function parseAllowedOrigins(rawWebUrl?: string): Set<string> {
 export function resolveAllowedOrigin(
   requestOrigin: string | undefined,
   rawWebUrl?: string,
+  rawAppEnv?: string,
 ): string | null {
   if (!requestOrigin) {
     return null;
@@ -82,8 +95,28 @@ export function resolveAllowedOrigin(
     return null;
   }
 
-  const allowedOrigins = parseAllowedOrigins(rawWebUrl);
+  const allowedOrigins = parseAllowedOrigins(rawWebUrl, rawAppEnv);
   return allowedOrigins.has(normalized) ? normalized : null;
+}
+
+function isJsonContentType(rawContentType: string | undefined): boolean {
+  if (!rawContentType) {
+    return false;
+  }
+  const mediaType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json';
+}
+
+function buildCsrfForbiddenResponse(c: Context<AppContextEnv>, message: string): Response {
+  const requestId = c.get('requestId');
+  const body: ApiErrorResponse = {
+    error: {
+      code: 'FORBIDDEN',
+      message,
+      ...(requestId ? { requestId } : {}),
+    },
+  };
+  return c.json(body, 403);
 }
 
 function appendVaryValue(c: Context<AppContextEnv>, value: string): void {
@@ -106,7 +139,7 @@ function appendVaryValue(c: Context<AppContextEnv>, value: string): void {
  * Never echoes untrusted origins or wildcard credentials, and preserves WebSocket 101 upgrades.
  */
 export const corsMiddleware: MiddlewareHandler<AppContextEnv> = async (c, next) => {
-  const allowedOrigin = resolveAllowedOrigin(c.req.header('origin'), c.env.WEB_URL);
+  const allowedOrigin = resolveAllowedOrigin(c.req.header('origin'), c.env.WEB_URL, c.env.APP_ENV);
 
   if (c.req.method === 'OPTIONS') {
     const headers = new Headers();
@@ -140,6 +173,48 @@ export const corsMiddleware: MiddlewareHandler<AppContextEnv> = async (c, next) 
     c.header('Access-Control-Allow-Credentials', 'true');
     c.header('Access-Control-Expose-Headers', EXPOSE_HEADERS_HEADER);
   }
+};
+
+/**
+ * CSRF protection middleware for cookie-authenticated `/v1/*` state-changing requests.
+ * Rejects untrusted `Origin` headers with `403 FORBIDDEN` and enforces
+ * `Content-Type: application/json` on `POST`/`PATCH` requests with bodies to block
+ * preflight-less `text/plain` simple-request CSRF.
+ */
+export const csrfProtectionMiddleware: MiddlewareHandler<AppContextEnv> = async (c, next) => {
+  const method = c.req.method.toUpperCase();
+  if (!STATE_CHANGING_METHODS.has(method)) {
+    await next();
+    return;
+  }
+
+  const origin = c.req.header('origin');
+  if (origin !== undefined) {
+    if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV) === null) {
+      return buildCsrfForbiddenResponse(c, 'Cross-origin request blocked');
+    }
+  } else {
+    const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      return buildCsrfForbiddenResponse(c, 'Cross-site request blocked');
+    }
+  }
+
+  if (JSON_BODY_METHODS.has(method)) {
+    const contentType = c.req.header('content-type');
+    const contentLength = c.req.header('content-length')?.trim();
+    const hasTransferEncoding = Boolean(c.req.header('transfer-encoding')?.trim());
+    const hasBody =
+      c.req.raw.body !== null ||
+      (contentLength !== undefined && contentLength.length > 0 && contentLength !== '0') ||
+      hasTransferEncoding;
+
+    if ((hasBody || contentType !== undefined) && !isJsonContentType(contentType)) {
+      return buildCsrfForbiddenResponse(c, 'Content-Type must be application/json');
+    }
+  }
+
+  await next();
 };
 
 /**

@@ -9,7 +9,7 @@ import {
   PresignAttachmentResponseSchema,
 } from '@cedar/domain';
 import { Hono } from 'hono';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
@@ -1394,5 +1394,385 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
         subtleWithTse.timingSafeEqual = originalTse;
       }
     }
+  });
+
+  it('enforces strict single-use upload tokens (409 CONFLICT on replay) without corrupting R2 or D1', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Single use', body: 'Upload token replay check' }),
+        })
+      ).json(),
+    );
+
+    const originalBytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]);
+    const presigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'image',
+            fileName: 'photo.png',
+            mimeType: 'image/png',
+            sizeBytes: originalBytes.byteLength,
+          }),
+        })
+      ).json(),
+    );
+
+    // First upload succeeds (200)
+    const firstUpload = await h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(originalBytes.byteLength),
+      },
+      body: originalBytes,
+    });
+    expect(firstUpload.status).toBe(200);
+
+    // Replaying the same unexpired token (even with 0-byte or different payload) must return 409 CONFLICT
+    const replayWithData = await h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': '4',
+      },
+      body: new Uint8Array([99, 99, 99, 99]),
+    });
+    expect(replayWithData.status).toBe(409);
+    expect(((await replayWithData.json()) as ApiErrorResponse).error.code).toBe('CONFLICT');
+
+    const replayEmpty = await h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+      },
+      body: new Uint8Array(0),
+    });
+    expect(replayEmpty.status).toBe(409);
+    expect(((await replayEmpty.json()) as ApiErrorResponse).error.code).toBe('CONFLICT');
+
+    // Original R2 object and D1 accounting remain completely untouched!
+    const stored = h.r2.store.get(presigned.r2Key);
+    expect(stored).toBeDefined();
+    expect(Array.from(stored?.data ?? [])).toEqual(Array.from(originalBytes));
+
+    const balance = await h.d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ?')
+      .bind('user-a')
+      .first<{ storage_bytes_used: number }>();
+    expect(balance?.storage_bytes_used).toBe(originalBytes.byteLength);
+  });
+
+  it('aborts chunked uploads without Content-Length immediately at 413 ATTACHMENT_LIMIT_EXCEEDED', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Chunked limit', body: 'Bounded TransformStream check' }),
+        })
+      ).json(),
+    );
+
+    const presigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'image',
+            fileName: 'small.webp',
+            mimeType: 'image/webp',
+            sizeBytes: 32,
+          }),
+        })
+      ).json(),
+    );
+
+    let chunksPulled = 0;
+    const totalChunks = 10;
+    const oversizedChunkedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunksPulled >= totalChunks) {
+          controller.close();
+          return;
+        }
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(16).fill(chunksPulled));
+      },
+    });
+
+    const uploadReq = new Request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/webp',
+      },
+      body: oversizedChunkedStream,
+      // Required by Undici/Node Fetch when sending a ReadableStream body without Content-Length
+      duplex: 'half',
+    } as RequestInit);
+
+    const res = await h.app.fetch(uploadReq, h.env);
+    expect(res.status).toBe(413);
+    const errBody = (await res.json()) as ApiErrorResponse;
+    expect(errBody.error.code).toBe('ATTACHMENT_LIMIT_EXCEEDED');
+
+    // Stream aborted as soon as bytesRead crossed 32 without reading remaining chunks or committing to R2
+    expect(chunksPulled).toBeLessThan(totalChunks);
+    expect(h.r2.store.has(presigned.r2Key)).toBe(false);
+
+    const attRow = await h.d1
+      .prepare('SELECT upload_status FROM note_attachments WHERE id = ?')
+      .bind(presigned.attachmentId)
+      .first<{ upload_status: string }>();
+    expect(attRow?.upload_status).toBe('pending');
+  });
+
+  it('accounts for pending presigns and enforces atomic SQL storage quota ceiling under concurrent uploads and confirms with R2 cleanup', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-race', 'race@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-race',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Quota race', body: 'Atomic storage ceiling test' }),
+        })
+      ).json(),
+    );
+
+    const mib = 1024 * 1024;
+    const limitBytes = 150 * mib;
+
+    // Seed 148 MiB already used (2 MiB headroom remaining under beta_free 150 MiB limit)
+    await h.d1
+      .prepare(
+        `INSERT INTO credit_balances (
+           user_id, period_ym, monthly_allowance, monthly_used,
+           topup_balance, storage_bytes_used, updated_at
+         ) VALUES (?, '2026-12', 100, 0, 0, ?, '2026-12-06T12:00:00.000Z')`,
+      )
+      .bind('user-race', 148 * mib)
+      .run();
+
+    // 1. Presign accounting includes pending bytes: 1.5 MiB pending blocks a second 1 MiB presign
+    const pendingPresign1 = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-race',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'pdf',
+        fileName: 'pending-1.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: Math.floor(1.5 * mib),
+      }),
+    });
+    expect(pendingPresign1.status).toBe(201);
+    const pending1 = PresignAttachmentResponseSchema.parse(await pendingPresign1.json());
+
+    const pendingPresign2 = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-race',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'pdf',
+        fileName: 'pending-2.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1 * mib,
+      }),
+    });
+    expect(pendingPresign2.status).toBe(402);
+    expect(((await pendingPresign2.json()) as ApiErrorResponse).error.code).toBe(
+      'STORAGE_QUOTA_EXCEEDED',
+    );
+
+    // Clean up pending-1 and test concurrent PUT uploads racing on the final 1 MiB of quota
+    await h.d1
+      .prepare('DELETE FROM note_attachments WHERE id = ?')
+      .bind(pending1.attachmentId)
+      .run();
+    await h.d1
+      .prepare('UPDATE credit_balances SET storage_bytes_used = ? WHERE user_id = ?')
+      .bind(149 * mib, 'user-race')
+      .run();
+
+    const uploadSize = 768 * 1024; // 768 KiB each: 1 fits in 1 MiB, 2 exceed 150 MiB!
+    const attIds = ['att-race-1', 'att-race-2'] as const;
+    const uploadUrls: Array<{ id: string; r2Key: string; url: string }> = [];
+
+    for (const attId of attIds) {
+      const r2Key = `users/user-race/notes/${note.id}/${attId}.pdf`;
+      await h.d1
+        .prepare(
+          `INSERT INTO note_attachments (
+             id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+             upload_status, created_at, updated_at
+           ) VALUES (?, ?, 'user-race', 'pdf', 'application/pdf', ?, ?, ?, 'pending', ?, ?)`,
+        )
+        .bind(
+          attId,
+          note.id,
+          `${attId}.pdf`,
+          uploadSize,
+          r2Key,
+          '2026-12-06T12:00:00.000Z',
+          '2026-12-06T12:00:00.000Z',
+        )
+        .run();
+
+      const token = await signUploadToken(
+        {
+          attachmentId: attId,
+          userId: 'user-race',
+          r2Key,
+          sizeBytes: uploadSize,
+          mimeType: 'application/pdf',
+          expiresAt: '2026-12-06T12:15:00.000Z',
+        },
+        TEST_SIGNING_SECRET,
+      );
+      uploadUrls.push({
+        id: attId,
+        r2Key,
+        url: `https://api.cedar.local/v1/attachments/${attId}/upload?token=${encodeURIComponent(token)}`,
+      });
+    }
+
+    const payload = new Uint8Array(uploadSize).fill(7);
+    const raceResponses = await Promise.all(
+      uploadUrls.map(async (entry) => ({
+        entry,
+        res: await h.request(entry.url, {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/pdf',
+            'content-length': String(uploadSize),
+          },
+          body: payload.slice(0),
+        }),
+      })),
+    );
+
+    const winners = raceResponses.filter((item) => item.res.status === 200);
+    const losers = raceResponses.filter((item) => item.res.status === 402);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+
+    const loserErr = (await losers[0]?.res.json()) as ApiErrorResponse;
+    expect(loserErr.error.code).toBe('STORAGE_QUOTA_EXCEEDED');
+
+    // Loser's R2 object was cleaned up and D1 status stayed pending
+    const winnerKey = winners[0]?.entry.r2Key ?? '';
+    const loserKey = losers[0]?.entry.r2Key ?? '';
+    const loserId = losers[0]?.entry.id ?? '';
+    expect(h.r2.store.has(winnerKey)).toBe(true);
+    expect(h.r2.store.has(loserKey)).toBe(false);
+
+    const loserRow = await h.d1
+      .prepare('SELECT upload_status FROM note_attachments WHERE id = ?')
+      .bind(loserId)
+      .first<{ upload_status: string }>();
+    expect(loserRow?.upload_status).toBe('pending');
+
+    const balanceAfterUploadRace = await h.d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ?')
+      .bind('user-race')
+      .first<{ storage_bytes_used: number }>();
+    expect(balanceAfterUploadRace?.storage_bytes_used).toBe(149 * mib + uploadSize);
+    expect(balanceAfterUploadRace?.storage_bytes_used).toBeLessThanOrEqual(limitBytes);
+
+    // 3. Direct R2 confirm exceeding quota also rejects atomically with 402 and deletes R2 object
+    await h.r2.bucket.put(loserKey, new Uint8Array(uploadSize).fill(9), {
+      httpMetadata: { contentType: 'application/pdf' },
+    });
+    expect(h.r2.store.has(loserKey)).toBe(true);
+
+    const overQuotaConfirm = await h.request(`/v1/attachments/${loserId}/confirm`, {
+      method: 'POST',
+      userId: 'user-race',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        attachmentId: loserId,
+        noteId: note.id,
+      }),
+    });
+    expect(overQuotaConfirm.status).toBe(402);
+    expect(((await overQuotaConfirm.json()) as ApiErrorResponse).error.code).toBe(
+      'STORAGE_QUOTA_EXCEEDED',
+    );
+    expect(h.r2.store.has(loserKey)).toBe(false);
+  });
+
+  it('logs only errorName (never raw error.message) on unhandled 500s in notes and attachments routes', async () => {
+    const h = createHarness(openDbs);
+    const errorLogs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errorLogs.push(args.map((arg) => String(arg)).join(' '));
+    });
+
+    const failingDb = {
+      prepare() {
+        throw new Error('SENSITIVE_SQL_DETAIL_DO_NOT_LOG');
+      },
+      batch() {
+        throw new Error('SENSITIVE_SQL_DETAIL_DO_NOT_LOG');
+      },
+      exec() {
+        throw new Error('SENSITIVE_SQL_DETAIL_DO_NOT_LOG');
+      },
+    } as unknown as D1Database;
+
+    const brokenEnv: AppEnv = {
+      ...h.env,
+      DB: failingDb,
+    };
+
+    const notesRes = await h.app.fetch(
+      new Request('https://api.cedar.local/v1/notes', {
+        method: 'GET',
+        headers: { 'x-test-user-id': 'user-a' },
+      }),
+      brokenEnv,
+    );
+    expect(notesRes.status).toBe(500);
+
+    const attRes = await h.app.fetch(
+      new Request('https://api.cedar.local/v1/attachments/att-1/content', {
+        method: 'GET',
+        headers: { 'x-test-user-id': 'user-a' },
+      }),
+      brokenEnv,
+    );
+    expect(attRes.status).toBe(500);
+
+    expect(errorLogs).toHaveLength(2);
+    for (const line of errorLogs) {
+      expect(line).not.toContain('SENSITIVE_SQL_DETAIL_DO_NOT_LOG');
+      const parsed = JSON.parse(line) as { errorName?: string; error?: string };
+      expect(parsed.errorName).toBe('Error');
+      expect(parsed.error).toBeUndefined();
+    }
+    vi.restoreAllMocks();
   });
 });

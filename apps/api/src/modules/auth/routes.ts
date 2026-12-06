@@ -8,13 +8,15 @@ import { type TurnstileFetch, verifyTurnstile } from './turnstile';
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 20;
 
-const PROTECTED_AUTH_PATHS = [
+const TURNSTILE_AUTH_PATHS = [
   '/sign-up/email',
   '/sign-in/email',
+  '/send-verification-email',
   '/request-password-reset',
   '/forget-password',
   '/api/auth/sign-up/email',
   '/api/auth/sign-in/email',
+  '/api/auth/send-verification-email',
   '/api/auth/request-password-reset',
   '/api/auth/forget-password',
 ] as const;
@@ -80,7 +82,7 @@ export function createAuthRoutes(options: AuthRoutesOptions = {}): Hono<AppConte
 
   const requireTurnstile: MiddlewareHandler<AppContextEnv> = async (c, next) => {
     const token = await extractTurnstileToken(c.req.raw);
-    const clientIp = getClientIp(c.req.raw.headers);
+    const clientIp = getClientIp(c.req.raw.headers, c.env.APP_ENV);
     const isHuman = await verifyTurnstile(
       token,
       c.env,
@@ -103,8 +105,16 @@ export function createAuthRoutes(options: AuthRoutesOptions = {}): Hono<AppConte
     await next();
   };
 
-  for (const path of PROTECTED_AUTH_PATHS) {
-    app.post(path, rateLimiter, requireTurnstile, forwardToBetterAuth);
+  // Rate limit ALL POST /api/auth/* mutation endpoints before delegating to BetterAuth.
+  app.use('*', async (c, next) => {
+    if (c.req.method === 'POST') {
+      return rateLimiter(c, next);
+    }
+    await next();
+  });
+
+  for (const path of TURNSTILE_AUTH_PATHS) {
+    app.post(path, requireTurnstile, forwardToBetterAuth);
   }
 
   app.all('*', forwardToBetterAuth);

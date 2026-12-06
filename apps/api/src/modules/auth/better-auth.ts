@@ -3,9 +3,12 @@ import { type BetterAuthOptions, betterAuth } from 'better-auth/minimal';
 import { createDb } from '../../db/client';
 import { account, session, user, verification } from '../../db/schema';
 import type { AppEnv } from '../../env';
+import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
 
 const DEFAULT_API_URL = 'http://localhost:8787';
-const DEFAULT_WEB_URL = 'http://localhost:5173';
+
+export const MIN_AUTH_SECRET_LENGTH = 32;
+export const BETTER_AUTH_PUBLIC_DEFAULT_SECRET = 'better-auth-secret-12345678901234567890';
 
 /**
  * Minimal Google Sign-In scopes for authentication only (ADR-003).
@@ -14,9 +17,16 @@ const DEFAULT_WEB_URL = 'http://localhost:5173';
 export const GOOGLE_AUTH_SCOPES = ['openid', 'email', 'profile'] as const;
 
 export function createAuth(env: AppEnv) {
+  const secret = env.BETTER_AUTH_SECRET?.trim() ?? '';
+  if (secret.length < MIN_AUTH_SECRET_LENGTH || secret === BETTER_AUTH_PUBLIC_DEFAULT_SECRET) {
+    throw new Error(
+      `BETTER_AUTH_SECRET must be configured with a non-default secret of at least ${MIN_AUTH_SECRET_LENGTH} characters`,
+    );
+  }
+
   const baseURL = env.API_URL?.trim() || DEFAULT_API_URL;
-  const webURL = env.WEB_URL?.trim() || DEFAULT_WEB_URL;
-  const appEnv = env.APP_ENV?.trim() || 'development';
+  const appEnv = resolveAppEnv(env.APP_ENV);
+  const trustedOrigins = Array.from(parseAllowedOrigins(env.WEB_URL, appEnv));
   const isSecureOrigin = baseURL.startsWith('https://');
 
   const googleClientId = env.GOOGLE_CLIENT_ID?.trim();
@@ -37,10 +47,10 @@ export function createAuth(env: AppEnv) {
 
   return betterAuth({
     appName: 'Cedar',
-    secret: env.BETTER_AUTH_SECRET,
+    secret,
     baseURL,
     basePath: '/api/auth',
-    trustedOrigins: [webURL],
+    trustedOrigins,
     database: drizzleAdapter(createDb(env.DB), {
       provider: 'sqlite',
       schema: {
@@ -86,7 +96,8 @@ export function createAuth(env: AppEnv) {
         path: '/',
       },
       ipAddress: {
-        ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'],
+        ipAddressHeaders:
+          appEnv === 'development' ? ['cf-connecting-ip', 'x-forwarded-for'] : ['cf-connecting-ip'],
       },
     },
   });

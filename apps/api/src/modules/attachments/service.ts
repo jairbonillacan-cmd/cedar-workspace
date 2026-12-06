@@ -111,6 +111,57 @@ interface RawAttachmentRow {
 
 const BYTES_PER_MIB = 1024 * 1024;
 
+class UploadSizeExceededError extends Error {
+  readonly bytesRead: number;
+  readonly maxAllowedBytes: number;
+
+  constructor(bytesRead: number, maxAllowedBytes: number) {
+    super('Uploaded payload exceeded authorized size limit');
+    this.name = 'UploadSizeExceededError';
+    this.bytesRead = bytesRead;
+    this.maxAllowedBytes = maxAllowedBytes;
+  }
+}
+
+function toUint8ArrayChunk(chunk: unknown): Uint8Array {
+  if (chunk instanceof Uint8Array) {
+    return chunk;
+  }
+  if (ArrayBuffer.isView(chunk)) {
+    return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  if (chunk instanceof ArrayBuffer) {
+    return new Uint8Array(chunk);
+  }
+  throw new AttachmentError('VALIDATION_ERROR', 400, 'Upload stream contained non-binary data');
+}
+
+async function drainBoundedStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    const bytes = toUint8ArrayChunk(value);
+    if (bytes.byteLength > 0) {
+      chunks.push(bytes);
+      totalBytes += bytes.byteLength;
+    }
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 const MIME_TO_EXTENSION: Readonly<Record<string, string>> = {
   'audio/webm': 'webm',
   'audio/ogg': 'ogg',
@@ -347,10 +398,12 @@ export class AttachmentsService {
       userId,
       getCurrentPeriodYm(nowDate),
     );
+    const pendingBytes = await this.getPendingAttachmentBytes(userId);
 
-    if (storageBytesUsed + input.sizeBytes > storageLimitBytes) {
+    if (storageBytesUsed + pendingBytes + input.sizeBytes > storageLimitBytes) {
       throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
         storageBytesUsed,
+        pendingBytes,
         requestedBytes: input.sizeBytes,
         storageLimitBytes,
       });
@@ -443,7 +496,7 @@ export class AttachmentsService {
     const declaredLength = parseContentLengthHeader(input.contentLengthHeader);
     if (declaredLength !== null && declaredLength > claims.sizeBytes) {
       throw new AttachmentError(
-        'VALIDATION_ERROR',
+        'ATTACHMENT_LIMIT_EXCEEDED',
         413,
         'Upload payload exceeds presigned size limit',
         { maxSizeBytes: claims.sizeBytes, contentLength: declaredLength },
@@ -502,7 +555,7 @@ export class AttachmentsService {
       throw new AttachmentError('NOT_FOUND', 404, 'Parent note not found');
     }
 
-    if (attachmentRow.uploadStatus === 'failed' || attachmentRow.uploadStatus === 'processed') {
+    if (attachmentRow.uploadStatus !== 'pending') {
       throw new AttachmentError(
         'CONFLICT',
         409,
@@ -510,17 +563,24 @@ export class AttachmentsService {
       );
     }
 
+    const kindLimit = getMaxAttachmentBytes(attachmentRow.kind);
+    const maxAllowedBytes = Math.min(claims.sizeBytes, kindLimit);
+    if (declaredLength !== null && declaredLength > maxAllowedBytes) {
+      throw new AttachmentError(
+        'ATTACHMENT_LIMIT_EXCEEDED',
+        413,
+        'Upload payload exceeds authorized size limit',
+        { maxSizeBytes: maxAllowedBytes, contentLength: declaredLength },
+      );
+    }
+
     const periodYm = getCurrentPeriodYm(nowDate);
     const entitlements = await this.resolvePlanEntitlements(claims.userId);
     const storageLimitBytes = entitlements.maxStorageMb * BYTES_PER_MIB;
     const currentStorage = await this.getCurrentStorageBytesUsed(claims.userId, periodYm);
-    const expectedIncomingBytes = declaredLength ?? claims.sizeBytes;
-    const expectedDelta =
-      attachmentRow.uploadStatus === 'pending'
-        ? expectedIncomingBytes
-        : Math.max(0, expectedIncomingBytes - attachmentRow.sizeBytes);
+    const expectedIncomingBytes = declaredLength ?? maxAllowedBytes;
 
-    if (currentStorage + expectedDelta > storageLimitBytes) {
+    if (currentStorage + expectedIncomingBytes > storageLimitBytes) {
       throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
         storageBytesUsed: currentStorage,
         requestedBytes: expectedIncomingBytes,
@@ -528,8 +588,28 @@ export class AttachmentsService {
       });
     }
 
-    // Stream request body directly into R2 without buffering in Worker memory.
-    const r2Object = await this.mediaBucket.put(claims.r2Key, input.body, {
+    // Pipe body through a byte-counting TransformStream that aborts immediately once
+    // bytesRead exceeds min(claims.sizeBytes, kindLimit) before committing unbounded bytes to R2.
+    const streamState: { bytesRead: number; sizeExceededError: UploadSizeExceededError | null } = {
+      bytesRead: 0,
+      sizeExceededError: null,
+    };
+    const byteLimiter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        const bytes = toUint8ArrayChunk(chunk);
+        streamState.bytesRead += bytes.byteLength;
+        if (streamState.bytesRead > maxAllowedBytes) {
+          const err = new UploadSizeExceededError(streamState.bytesRead, maxAllowedBytes);
+          streamState.sizeExceededError = err;
+          controller.error(err);
+          return;
+        }
+        controller.enqueue(bytes);
+      },
+    });
+
+    const boundedStream = (input.body as ReadableStream<Uint8Array>).pipeThrough(byteLimiter);
+    const putOptions: R2PutOptions = {
       httpMetadata: {
         contentType: claims.mimeType,
       },
@@ -538,90 +618,165 @@ export class AttachmentsService {
         noteId: attachmentRow.noteId,
         userId: claims.userId,
       },
-    });
+    };
+
+    let r2Object: R2Object | null;
+    try {
+      if (typeof FixedLengthStream === 'function') {
+        if (declaredLength !== null) {
+          const fixedStream = new FixedLengthStream(declaredLength);
+          r2Object = await this.mediaBucket.put(
+            claims.r2Key,
+            boundedStream.pipeThrough(fixedStream),
+            putOptions,
+          );
+        } else {
+          const bufferedBytes = await drainBoundedStream(boundedStream);
+          if (bufferedBytes.byteLength <= 0) {
+            throw new AttachmentError(
+              'VALIDATION_ERROR',
+              400,
+              'Uploaded attachment cannot be empty',
+            );
+          }
+          r2Object = await this.mediaBucket.put(claims.r2Key, bufferedBytes, putOptions);
+        }
+      } else {
+        r2Object = await this.mediaBucket.put(claims.r2Key, boundedStream, putOptions);
+      }
+    } catch (error) {
+      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      if (streamState.sizeExceededError !== null || error instanceof UploadSizeExceededError) {
+        throw new AttachmentError(
+          'ATTACHMENT_LIMIT_EXCEEDED',
+          413,
+          'Uploaded payload exceeded authorized size limit',
+          {
+            maxSizeBytes: maxAllowedBytes,
+            actualSize: streamState.sizeExceededError?.bytesRead ?? streamState.bytesRead,
+          },
+        );
+      }
+      if (error instanceof AttachmentError) {
+        throw error;
+      }
+      if (declaredLength !== null && streamState.bytesRead !== declaredLength) {
+        throw new AttachmentError(
+          'VALIDATION_ERROR',
+          400,
+          'Uploaded payload length did not match Content-Length header',
+          { contentLength: declaredLength, actualSize: streamState.bytesRead },
+        );
+      }
+      throw error;
+    }
+
+    if (!r2Object) {
+      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      throw new AttachmentError('INTERNAL_ERROR', 500, 'Failed to store uploaded attachment');
+    }
 
     const actualSize = r2Object.size;
-    const kindLimit = getMaxAttachmentBytes(attachmentRow.kind);
     if (actualSize <= 0) {
-      await this.mediaBucket.delete(claims.r2Key);
+      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
       throw new AttachmentError('VALIDATION_ERROR', 400, 'Uploaded attachment cannot be empty');
     }
-    if (actualSize > claims.sizeBytes || actualSize > kindLimit) {
-      await this.mediaBucket.delete(claims.r2Key);
+    if (actualSize > maxAllowedBytes) {
+      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
       throw new AttachmentError(
-        'VALIDATION_ERROR',
+        'ATTACHMENT_LIMIT_EXCEEDED',
         413,
         'Uploaded payload exceeded authorized size limit',
-        { maxSizeBytes: Math.min(claims.sizeBytes, kindLimit), actualSize },
+        { maxSizeBytes: maxAllowedBytes, actualSize },
       );
     }
 
     const nowIso = nowDate.toISOString();
     await this.ensureCreditBalanceRow(claims.userId, periodYm, entitlements.monthlyCredits, nowIso);
 
-    if (attachmentRow.uploadStatus === 'pending') {
-      await this.d1.batch([
-        this.d1
-          .prepare(
-            `UPDATE credit_balances
-             SET storage_bytes_used = storage_bytes_used + ?,
-                 updated_at = ?
-             WHERE user_id = ? AND period_ym = ?
-               AND EXISTS (
-                 SELECT 1 FROM note_attachments
-                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'pending'
-               )`,
-          )
-          .bind(actualSize, nowIso, claims.userId, periodYm, claims.attachmentId, claims.userId),
-        this.d1
-          .prepare(
-            `UPDATE note_attachments
-             SET upload_status = 'uploaded',
-                 size_bytes = ?,
-                 updated_at = ?
-             WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'pending'`,
-          )
-          .bind(actualSize, nowIso, claims.attachmentId, claims.userId),
-      ]);
-    } else {
-      await this.d1.batch([
-        this.d1
-          .prepare(
-            `UPDATE credit_balances
-             SET storage_bytes_used = MAX(
-                   0,
-                   storage_bytes_used + (? - (
-                     SELECT size_bytes
-                     FROM note_attachments
-                     WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'uploaded'
-                   ))
-                 ),
-                 updated_at = ?
-             WHERE user_id = ? AND period_ym = ?
-               AND EXISTS (
-                 SELECT 1 FROM note_attachments
-                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'uploaded'
-               )`,
-          )
-          .bind(
-            actualSize,
-            claims.attachmentId,
-            claims.userId,
-            nowIso,
-            claims.userId,
-            periodYm,
-            claims.attachmentId,
-            claims.userId,
-          ),
-        this.d1
-          .prepare(
-            `UPDATE note_attachments
-             SET size_bytes = ?,
-                 updated_at = ?
-             WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'uploaded'`,
-          )
-          .bind(actualSize, nowIso, claims.attachmentId, claims.userId),
-      ]);
+    const batchResults = await this.d1.batch([
+      this.d1
+        .prepare(
+          `SELECT upload_status
+           FROM note_attachments
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+        )
+        .bind(claims.attachmentId, claims.userId),
+      this.d1
+        .prepare(
+          `SELECT storage_bytes_used
+           FROM credit_balances
+           WHERE user_id = ? AND period_ym = ?`,
+        )
+        .bind(claims.userId, periodYm),
+      this.d1
+        .prepare(
+          `UPDATE credit_balances
+           SET storage_bytes_used = storage_bytes_used + ?,
+               updated_at = ?
+           WHERE user_id = ?
+             AND period_ym = ?
+             AND (storage_bytes_used + ?) <= ?
+             AND EXISTS (
+               SELECT 1 FROM note_attachments
+               WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'pending'
+             )
+           RETURNING storage_bytes_used`,
+        )
+        .bind(
+          actualSize,
+          nowIso,
+          claims.userId,
+          periodYm,
+          actualSize,
+          storageLimitBytes,
+          claims.attachmentId,
+          claims.userId,
+        ),
+      this.d1
+        .prepare(
+          `UPDATE note_attachments
+           SET upload_status = 'uploaded',
+               size_bytes = ?,
+               updated_at = ?
+           WHERE id = ?
+             AND user_id = ?
+             AND deleted_at IS NULL
+             AND upload_status = 'pending'
+             AND changes() > 0
+           RETURNING id`,
+        )
+        .bind(actualSize, nowIso, claims.attachmentId, claims.userId),
+    ]);
+
+    const beforeAttachment = batchResults[0]?.results[0] as
+      | { upload_status: AttachmentUploadStatus }
+      | undefined;
+    const beforeBalance = batchResults[1]?.results[0] as { storage_bytes_used: number } | undefined;
+    const balanceUpdate = batchResults[2];
+    const attachmentUpdate = batchResults[3];
+    const balanceChanges = balanceUpdate?.meta.changes ?? balanceUpdate?.results.length ?? 0;
+    const attachmentChanges =
+      attachmentUpdate?.meta.changes ?? attachmentUpdate?.results.length ?? 0;
+
+    if (balanceChanges === 0 || attachmentChanges === 0) {
+      if (!beforeAttachment) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+        throw new AttachmentError('NOT_FOUND', 404, 'Attachment not found');
+      }
+      if (beforeAttachment.upload_status !== 'pending') {
+        throw new AttachmentError(
+          'CONFLICT',
+          409,
+          `Attachment cannot be uploaded in '${beforeAttachment.upload_status}' state`,
+        );
+      }
+      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
+        storageBytesUsed: Number(beforeBalance?.storage_bytes_used ?? currentStorage),
+        requestedBytes: actualSize,
+        storageLimitBytes,
+      });
     }
 
     return {
@@ -703,18 +858,7 @@ export class AttachmentsService {
     const nowIso = nowDate.toISOString();
     const periodYm = getCurrentPeriodYm(nowDate);
     const entitlements = await this.resolvePlanEntitlements(userId);
-
-    if (attachmentRow.uploadStatus === 'pending') {
-      const storageLimitBytes = entitlements.maxStorageMb * BYTES_PER_MIB;
-      const currentStorage = await this.getCurrentStorageBytesUsed(userId, periodYm);
-      if (currentStorage + actualSize > storageLimitBytes) {
-        throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
-          storageBytesUsed: currentStorage,
-          requestedBytes: actualSize,
-          storageLimitBytes,
-        });
-      }
-    }
+    const storageLimitBytes = entitlements.maxStorageMb * BYTES_PER_MIB;
 
     const nextDuration = input.durationSeconds ?? attachmentRow.durationSeconds;
     const nextWidth = input.widthPx ?? attachmentRow.widthPx;
@@ -735,26 +879,239 @@ export class AttachmentsService {
 
     await this.ensureCreditBalanceRow(userId, periodYm, entitlements.monthlyCredits, nowIso);
 
-    const statements: D1PreparedStatement[] = [];
+    let effectiveStatus: AttachmentUploadStatus = attachmentRow.uploadStatus;
+    let effectiveStoredSize = attachmentRow.sizeBytes;
 
-    if (attachmentRow.uploadStatus === 'pending') {
-      statements.push(
+    if (effectiveStatus === 'pending') {
+      const pendingBatch = await this.d1.batch([
+        this.d1
+          .prepare(
+            `SELECT upload_status, size_bytes
+             FROM note_attachments
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(attachmentId, userId),
+        this.d1
+          .prepare(
+            `SELECT storage_bytes_used
+             FROM credit_balances
+             WHERE user_id = ? AND period_ym = ?`,
+          )
+          .bind(userId, periodYm),
         this.d1
           .prepare(
             `UPDATE credit_balances
              SET storage_bytes_used = storage_bytes_used + ?,
                  updated_at = ?
-             WHERE user_id = ? AND period_ym = ?
+             WHERE user_id = ?
+               AND period_ym = ?
+               AND (storage_bytes_used + ?) <= ?
                AND EXISTS (
                  SELECT 1 FROM note_attachments
                  WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'pending'
-               )`,
+               )
+             RETURNING storage_bytes_used`,
           )
-          .bind(actualSize, nowIso, userId, periodYm, attachmentId, userId),
-      );
-    } else if (
-      (attachmentRow.uploadStatus === 'uploaded' || attachmentRow.uploadStatus === 'processed') &&
-      actualSize !== attachmentRow.sizeBytes
+          .bind(
+            actualSize,
+            nowIso,
+            userId,
+            periodYm,
+            actualSize,
+            storageLimitBytes,
+            attachmentId,
+            userId,
+          ),
+        this.d1
+          .prepare(
+            `UPDATE note_attachments
+             SET upload_status = 'uploaded',
+                 size_bytes = ?,
+                 duration_seconds = ?,
+                 width_px = ?,
+                 height_px = ?,
+                 page_count = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND deleted_at IS NULL
+               AND upload_status = 'pending'
+               AND changes() > 0
+             RETURNING
+               id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+               upload_status, duration_seconds, width_px, height_px, page_count,
+               extracted_text, created_at, updated_at`,
+          )
+          .bind(
+            actualSize,
+            nextDuration,
+            nextWidth,
+            nextHeight,
+            nextPageCount,
+            nowIso,
+            attachmentId,
+            userId,
+          ),
+      ]);
+
+      const beforeAttachment = pendingBatch[0]?.results[0] as
+        | { upload_status: AttachmentUploadStatus; size_bytes: number }
+        | undefined;
+      const beforeBalance = pendingBatch[1]?.results[0] as
+        | { storage_bytes_used: number }
+        | undefined;
+      const balanceUpdate = pendingBatch[2];
+      const updatedPendingRow = pendingBatch[3]?.results[0] as RawAttachmentRow | undefined;
+      const balanceChanges = balanceUpdate?.meta.changes ?? balanceUpdate?.results.length ?? 0;
+
+      if (balanceChanges > 0 && updatedPendingRow) {
+        await this.d1.batch([
+          this.prepareBumpSyncCursor(userId, nowIso),
+          this.d1
+            .prepare(
+              `UPDATE notes
+               SET version = version + 1,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                   updated_at = ?
+               WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+            )
+            .bind(userId, nowIso, attachmentRow.noteId, userId),
+        ]);
+        return mapRawAttachmentRow(updatedPendingRow);
+      }
+
+      if (!beforeAttachment) {
+        throw new AttachmentError('NOT_FOUND', 404, 'Attachment not found');
+      }
+
+      if (beforeAttachment.upload_status === 'pending') {
+        await this.mediaBucket.delete(attachmentRow.r2Key).catch(() => undefined);
+        throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
+          storageBytesUsed: Number(beforeBalance?.storage_bytes_used ?? 0),
+          requestedBytes: actualSize,
+          storageLimitBytes,
+        });
+      }
+
+      effectiveStatus = beforeAttachment.upload_status;
+      effectiveStoredSize = Number(beforeAttachment.size_bytes);
+    }
+
+    if (
+      (effectiveStatus === 'uploaded' || effectiveStatus === 'processed') &&
+      actualSize > effectiveStoredSize
+    ) {
+      const growBatch = await this.d1.batch([
+        this.d1
+          .prepare(
+            `SELECT storage_bytes_used
+             FROM credit_balances
+             WHERE user_id = ? AND period_ym = ?`,
+          )
+          .bind(userId, periodYm),
+        this.d1
+          .prepare(
+            `UPDATE credit_balances
+             SET storage_bytes_used = storage_bytes_used + (? - (
+                   SELECT size_bytes
+                   FROM note_attachments
+                   WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                 )),
+                 updated_at = ?
+             WHERE user_id = ?
+               AND period_ym = ?
+               AND EXISTS (
+                 SELECT 1 FROM note_attachments
+                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                   AND upload_status IN ('uploaded', 'processed')
+               )
+               AND (
+                 storage_bytes_used + (? - (
+                   SELECT size_bytes
+                   FROM note_attachments
+                   WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                 ))
+               ) <= ?
+             RETURNING storage_bytes_used`,
+          )
+          .bind(
+            actualSize,
+            attachmentId,
+            userId,
+            nowIso,
+            userId,
+            periodYm,
+            attachmentId,
+            userId,
+            actualSize,
+            attachmentId,
+            userId,
+            storageLimitBytes,
+          ),
+        this.d1
+          .prepare(
+            `UPDATE note_attachments
+             SET size_bytes = ?,
+                 duration_seconds = ?,
+                 width_px = ?,
+                 height_px = ?,
+                 page_count = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND deleted_at IS NULL
+               AND changes() > 0
+             RETURNING
+               id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+               upload_status, duration_seconds, width_px, height_px, page_count,
+               extracted_text, created_at, updated_at`,
+          )
+          .bind(
+            actualSize,
+            nextDuration,
+            nextWidth,
+            nextHeight,
+            nextPageCount,
+            nowIso,
+            attachmentId,
+            userId,
+          ),
+      ]);
+
+      const beforeBalance = growBatch[0]?.results[0] as { storage_bytes_used: number } | undefined;
+      const balanceUpdate = growBatch[1];
+      const updatedGrowRow = growBatch[2]?.results[0] as RawAttachmentRow | undefined;
+      const balanceChanges = balanceUpdate?.meta.changes ?? balanceUpdate?.results.length ?? 0;
+
+      if (balanceChanges === 0 || !updatedGrowRow) {
+        throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
+          storageBytesUsed: Number(beforeBalance?.storage_bytes_used ?? 0),
+          requestedBytes: actualSize - effectiveStoredSize,
+          storageLimitBytes,
+        });
+      }
+
+      await this.d1.batch([
+        this.prepareBumpSyncCursor(userId, nowIso),
+        this.d1
+          .prepare(
+            `UPDATE notes
+             SET version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(userId, nowIso, attachmentRow.noteId, userId),
+      ]);
+
+      return mapRawAttachmentRow(updatedGrowRow);
+    }
+
+    const statements: D1PreparedStatement[] = [];
+
+    if (
+      (effectiveStatus === 'uploaded' || effectiveStatus === 'processed') &&
+      actualSize < effectiveStoredSize
     ) {
       statements.push(
         this.d1
@@ -785,8 +1142,7 @@ export class AttachmentsService {
       this.d1
         .prepare(
           `UPDATE note_attachments
-           SET upload_status = CASE WHEN upload_status = 'pending' THEN 'uploaded' ELSE upload_status END,
-               size_bytes = ?,
+           SET size_bytes = ?,
                duration_seconds = ?,
                width_px = ?,
                height_px = ?,
@@ -1119,6 +1475,21 @@ export class AttachmentsService {
       maxStorageMb: fallback.maxStorageMb,
       maxVoiceSecondsPerNote: fallback.maxVoiceSecondsPerNote,
     };
+  }
+
+  private async getPendingAttachmentBytes(userId: string): Promise<number> {
+    const row = await this.d1
+      .prepare(
+        `SELECT COALESCE(SUM(size_bytes), 0) AS pending_bytes
+         FROM note_attachments
+         WHERE user_id = ?
+           AND deleted_at IS NULL
+           AND upload_status = 'pending'`,
+      )
+      .bind(userId)
+      .first<{ pending_bytes: number }>();
+
+    return row ? Number(row.pending_bytes) : 0;
   }
 
   private async getCurrentStorageBytesUsed(userId: string, periodYm: string): Promise<number> {

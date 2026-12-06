@@ -396,14 +396,19 @@ export function createCreditsService(d1: D1Database): CreditsService {
       throw new Error(`Failed to provision subscription for user ${userId}`);
     }
 
+    const effectivePlanCode: PlanCode =
+      subscriptionRow.status === 'active' || subscriptionRow.status === 'trialing'
+        ? subscriptionRow.planCode
+        : 'beta_free';
+
     const planRows = await db
       .select()
       .from(planDefinitions)
-      .where(eq(planDefinitions.code, subscriptionRow.planCode))
+      .where(eq(planDefinitions.code, effectivePlanCode))
       .limit(1);
 
     const planRow = planRows[0];
-    const fallbackPlan = PLAN_DEFAULTS[subscriptionRow.planCode];
+    const fallbackPlan = PLAN_DEFAULTS[effectivePlanCode];
     const plan: PlanDefinition = planRow
       ? {
           code: planRow.code,

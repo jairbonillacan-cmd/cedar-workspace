@@ -77,7 +77,7 @@ function handleNotesError(c: Context<AppContextEnv>, error: unknown): Response {
       event: 'notes.unhandled_error',
       requestId: c.get('requestId') ?? null,
       userId: c.get('userId') ?? null,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      errorName: error instanceof Error ? error.name : 'Error',
     }),
   );
   return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal server error');

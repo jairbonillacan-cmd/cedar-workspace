@@ -1,4 +1,5 @@
 import type { AppEnv } from '../../env';
+import { resolveAppEnv } from '../../middleware/security';
 
 export const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const TURNSTILE_DUMMY_ALWAYS_PASS_SECRET = '1x0000000000000000000000000000000AA';
@@ -31,7 +32,7 @@ export async function verifyTurnstile(
   remoteIp?: string | null,
   fetchImpl: TurnstileFetch = fetch,
 ): Promise<boolean> {
-  const appEnv = env.APP_ENV?.trim() || 'development';
+  const appEnv = resolveAppEnv(env.APP_ENV);
   const secretKey = env.TURNSTILE_SECRET_KEY?.trim() ?? '';
   const normalizedToken = token?.trim() ?? '';
 

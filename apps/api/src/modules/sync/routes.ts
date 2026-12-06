@@ -2,6 +2,7 @@ import { type ApiErrorCode, SyncPushRequestSchema } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { resolveAllowedOrigin, resolveAppEnv } from '../../middleware/security';
 import { createSyncService, resolveSyncHintEntityType } from './service';
 
 const DEFAULT_PULL_LIMIT = 100;
@@ -161,6 +162,19 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
         undefined,
         { Upgrade: 'websocket' },
       );
+    }
+
+    const origin = c.req.header('origin');
+    if (origin !== undefined) {
+      if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV) === null) {
+        return jsonError(c, 403, 'FORBIDDEN', 'Untrusted WebSocket origin');
+      }
+    } else if (resolveAppEnv(c.env.APP_ENV) !== 'development') {
+      const hasCookie = Boolean(c.req.header('cookie')?.trim());
+      const hasAuthorization = Boolean(c.req.header('authorization')?.trim());
+      if (hasCookie || !hasAuthorization) {
+        return jsonError(c, 403, 'FORBIDDEN', 'Missing WebSocket origin');
+      }
     }
 
     if (c.env.USER_HUB === undefined) {

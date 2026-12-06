@@ -8,7 +8,11 @@ import {
   extractSafePathname,
   requestIdMiddleware,
 } from './middleware/observability';
-import { corsMiddleware, securityHeadersMiddleware } from './middleware/security';
+import {
+  corsMiddleware,
+  csrfProtectionMiddleware,
+  securityHeadersMiddleware,
+} from './middleware/security';
 import {
   type CreateAttachmentsRoutesOptions,
   createAttachmentsRoutes,
@@ -97,7 +101,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // BetterAuth routes mounted at `/api/auth` so BetterAuth receives full `/api/auth/*` URLs
   app.route('/api/auth', createAuthRoutes(options.auth));
 
-  // Protect all `/v1/*` routes behind BetterAuth session middleware EXCEPT
+  // Protect all `/v1/*` routes behind BetterAuth session middleware + CSRF guard EXCEPT
   // `PUT /v1/attachments/:id/upload`, which is authorized via constant-time HMAC `?token=`.
   app.use('/v1/*', async (c, next) => {
     if (isPresignedAttachmentUpload(c.req.method, c.req.path)) {
@@ -105,6 +109,14 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     return requireAuth(c, next);
+  });
+
+  app.use('/v1/*', async (c, next) => {
+    if (isPresignedAttachmentUpload(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
+    return csrfProtectionMiddleware(c, next);
   });
 
   app.route('/v1/credits', createCreditsRoutes());

@@ -3,15 +3,19 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
+import { parseAllowedOrigins } from '../src/middleware/security';
 import {
   type AuthRoutesOptions,
+  BETTER_AUTH_PUBLIC_DEFAULT_SECRET,
   GOOGLE_AUTH_SCOPES,
   TURNSTILE_DUMMY_ALWAYS_FAIL_SECRET,
   TURNSTILE_DUMMY_ALWAYS_PASS_SECRET,
   TURNSTILE_SITEVERIFY_URL,
   type TurnstileFetch,
+  createAuth,
   createAuthRoutes,
   createInMemoryRateLimiter,
+  getClientIp,
   requireAuth,
   verifyTurnstile,
 } from '../src/modules/auth';
@@ -793,5 +797,211 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
     expect(requestedScopes).toEqual([...GOOGLE_AUTH_SCOPES].sort());
     expect(requestedScopes.some((scope) => scope.includes('calendar'))).toBe(false);
     expect(authUrl.searchParams.get('include_granted_scopes')).toBeNull();
+  });
+
+  it('throws a fatal configuration error when BETTER_AUTH_SECRET is missing, < 32 chars, or the public default secret', () => {
+    const db = openDb();
+
+    for (const invalidSecret of [
+      undefined,
+      '',
+      '   ',
+      'too-short-secret-only-31-chars!',
+      BETTER_AUTH_PUBLIC_DEFAULT_SECRET,
+    ]) {
+      const env = createTestEnv(db, {
+        BETTER_AUTH_SECRET: invalidSecret,
+      });
+      expect(() => createAuth(env)).toThrow(/BETTER_AUTH_SECRET/);
+    }
+
+    // Valid 32+ char non-default secret succeeds
+    const validEnv = createTestEnv(db, {
+      BETTER_AUTH_SECRET: 'cedar-valid-32-character-nondefault-secret!!',
+    });
+    expect(() => createAuth(validEnv)).not.toThrow();
+  });
+
+  it('fails closed when APP_ENV is unset or production (Turnstile, dev email logging, and localhost origin fallback)', async () => {
+    const db = openDb();
+
+    // 1. Turnstile fails closed when APP_ENV is unset and secret is missing
+    expect(await verifyTurnstile(undefined, {})).toBe(false);
+    expect(await verifyTurnstile('any-token', {})).toBe(false);
+
+    // Unset APP_ENV does NOT treat Cloudflare dummy always-pass secret as a local bypass
+    let siteverifyCalls = 0;
+    const rejectingFetch: TurnstileFetch = async () => {
+      siteverifyCalls += 1;
+      return new Response(JSON.stringify({ success: false }), { status: 200 });
+    };
+    expect(
+      await verifyTurnstile(
+        'dummy-token',
+        { TURNSTILE_SECRET_KEY: TURNSTILE_DUMMY_ALWAYS_PASS_SECRET },
+        undefined,
+        rejectingFetch,
+      ),
+    ).toBe(false);
+    expect(siteverifyCalls).toBe(1);
+
+    // 2. parseAllowedOrigins disallows localhost fallback when APP_ENV is unset or production
+    expect(Array.from(parseAllowedOrigins(undefined, undefined))).toEqual([]);
+    expect(Array.from(parseAllowedOrigins(undefined, 'production'))).toEqual([]);
+    expect(Array.from(parseAllowedOrigins('', 'staging'))).toEqual([]);
+    expect(Array.from(parseAllowedOrigins(undefined, 'development'))).toEqual([
+      'http://localhost:5173',
+    ]);
+
+    // Comma-separated WEB_URL origins are split and normalized for BetterAuth + CORS
+    const multiOrigins = Array.from(
+      parseAllowedOrigins('https://app.cedar.example, https://preview.cedar.example', 'production'),
+    );
+    expect(multiOrigins).toEqual(['https://app.cedar.example', 'https://preview.cedar.example']);
+
+    // 3. Unset APP_ENV in createAuth does NOT emit dev verification links and trusts comma-separated origins
+    const envUnsetAppEnv = createTestEnv(db, {
+      APP_ENV: undefined,
+      API_URL: 'https://api.cedar.example',
+      WEB_URL: 'https://app.cedar.example, https://preview.cedar.example',
+      TURNSTILE_SECRET_KEY: 'live-secret-stub',
+    });
+    const okTurnstileFetch: TurnstileFetch = async () =>
+      new Response(JSON.stringify({ success: true }), { status: 200 });
+    const app = createTestApp({ turnstileFetch: okTurnstileFetch });
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const signUpRes = await app.fetch(
+      new Request('https://api.cedar.example/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://preview.cedar.example',
+          'x-turnstile-token': 'valid-token',
+        },
+        body: JSON.stringify({
+          name: 'Multi Origin User',
+          email: 'multi@example.com',
+          password: 'CedarPassword123!',
+        }),
+      }),
+      envUnsetAppEnv,
+    );
+    expect(signUpRes.status).toBe(200);
+    expect(infoSpy).not.toHaveBeenCalled();
+  });
+
+  it('rate limits ALL POST /api/auth/* routes, requires Turnstile on send-verification-email, restricts IP fallback to dev, and refreshes LRU order', async () => {
+    const db = openDb();
+    const nowMs = 1_700_000_000_000;
+
+    // 1. getClientIp ignores x-forwarded-for / x-real-ip outside development
+    const spoofedHeaders = new Headers({
+      'x-forwarded-for': '203.0.113.55',
+      'x-real-ip': '203.0.113.66',
+    });
+    expect(getClientIp(spoofedHeaders, 'production')).toBe('unknown');
+    expect(getClientIp(spoofedHeaders, undefined)).toBe('unknown');
+    expect(getClientIp(spoofedHeaders, 'development')).toBe('203.0.113.55');
+
+    const cfHeaders = new Headers({
+      'cf-connecting-ip': '198.51.100.42',
+      'x-forwarded-for': '203.0.113.55',
+    });
+    expect(getClientIp(cfHeaders, 'production')).toBe('198.51.100.42');
+
+    // 2. POST /api/auth/sign-in/social is rate-limited
+    const socialEnv = createTestEnv(db, {
+      GOOGLE_CLIENT_ID: 'cedar-test-google-client-id',
+      GOOGLE_CLIENT_SECRET: 'cedar-test-google-client-secret',
+    });
+    const app = createTestApp({
+      rateLimitWindowMs: 60_000,
+      rateLimitMaxRequests: 2,
+      now: () => nowMs,
+    });
+
+    const hitSocial = () =>
+      app.fetch(
+        new Request('http://localhost:8787/api/auth/sign-in/social', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'http://localhost:5173',
+            'cf-connecting-ip': '198.51.100.88',
+          },
+          body: JSON.stringify({ provider: 'google', disableRedirect: true }),
+        }),
+        socialEnv,
+      );
+
+    expect((await hitSocial()).status).toBe(200);
+    expect((await hitSocial()).status).toBe(200);
+    const limitedSocial = await hitSocial();
+    expect(limitedSocial.status).toBe(429);
+    expect(ApiErrorResponseSchema.parse(await limitedSocial.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // 3. POST /api/auth/send-verification-email requires Turnstile
+    const turnstileEnv = createTestEnv(db, {
+      TURNSTILE_SECRET_KEY: TURNSTILE_DUMMY_ALWAYS_PASS_SECRET,
+    });
+    const sendVerifyNoToken = await app.fetch(
+      new Request('http://localhost:8787/api/auth/send-verification-email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          'cf-connecting-ip': '198.51.100.99',
+        },
+        body: JSON.stringify({ email: 'ada@cedar.local' }),
+      }),
+      turnstileEnv,
+    );
+    expect(sendVerifyNoToken.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await sendVerifyNoToken.json()).error.code).toBe(
+      'TURNSTILE_FAILED',
+    );
+
+    // 4. LRU eviction keeps actively throttled keys instead of evicting them FIFO
+    const lruApp = new Hono<AppContextEnv>();
+    lruApp.use('*', async (c, next) => {
+      c.set('requestId', 'req-lru');
+      await next();
+    });
+    lruApp.post(
+      '/limited',
+      createInMemoryRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 1,
+        maxKeys: 2,
+        now: () => nowMs,
+      }),
+      (c) => c.json({ ok: true }),
+    );
+
+    const envProd = createTestEnv(db, { APP_ENV: 'production' });
+    const hitIp = (ip: string) =>
+      lruApp.fetch(
+        new Request('http://localhost:8787/limited', {
+          method: 'POST',
+          headers: { 'cf-connecting-ip': ip },
+        }),
+        envProd,
+      );
+
+    // Fill cache with IP A (oldest) and IP B (newer)
+    expect((await hitIp('198.51.100.1')).status).toBe(200);
+    expect((await hitIp('198.51.100.2')).status).toBe(200);
+
+    // Hit IP A again -> 429 AND refreshes IP A to most-recently-used (making IP B the LRU key!)
+    expect((await hitIp('198.51.100.1')).status).toBe(429);
+
+    // Introduce IP C -> must evict IP B (LRU), NOT actively throttled IP A!
+    expect((await hitIp('198.51.100.3')).status).toBe(200);
+
+    // IP A must STILL be rate-limited (429)!
+    expect((await hitIp('198.51.100.1')).status).toBe(429);
   });
 });

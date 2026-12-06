@@ -872,6 +872,8 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
     const env = {
       DB: d1,
       USER_HUB: mockHub.binding,
+      APP_ENV: 'production',
+      WEB_URL: 'https://app.cedar.local',
     } as unknown as AppEnv;
 
     const app = createMountedSyncApp('user-route');
@@ -972,7 +974,10 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
 
     const upgradeWs = await app.fetch(
       new Request('https://api.cedar.local/v1/sync/ws', {
-        headers: { Upgrade: 'websocket' },
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://app.cedar.local',
+        },
       }),
       env,
     );
@@ -987,6 +992,105 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
     );
     expect(unauthRes.status).toBe(401);
     expect(ApiErrorResponseSchema.parse(await unauthRes.json()).error.code).toBe('UNAUTHORIZED');
+  });
+
+  it('rejects untrusted or missing production browser WebSocket Origin with 403 FORBIDDEN (CSWSH guard)', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-ws', 'ws@cedar.local');
+
+    const mockHub = createMockUserHubBinding();
+    const prodEnv = {
+      DB: d1,
+      USER_HUB: mockHub.binding,
+      APP_ENV: 'production',
+      WEB_URL: 'https://app.cedar.example, https://staging.cedar.example',
+    } as unknown as AppEnv;
+
+    const app = createMountedSyncApp('user-ws');
+
+    // Untrusted external Origin -> 403
+    const evilOriginRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://evil.example',
+          Cookie: 'cedar.session_token=stub',
+        },
+      }),
+      prodEnv,
+    );
+    expect(evilOriginRes.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await evilOriginRes.json()).error.code).toBe('FORBIDDEN');
+
+    // Same-site sibling subdomain not listed in WEB_URL -> 403
+    const siblingOriginRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://docs.cedar.example',
+          Cookie: 'cedar.session_token=stub',
+        },
+      }),
+      prodEnv,
+    );
+    expect(siblingOriginRes.status).toBe(403);
+
+    // Null Origin (sandboxed iframe) -> 403
+    const nullOriginRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'null',
+          Cookie: 'cedar.session_token=stub',
+        },
+      }),
+      prodEnv,
+    );
+    expect(nullOriginRes.status).toBe(403);
+
+    // Missing Origin in production browser WS request -> 403
+    const missingOriginProdRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Cookie: 'cedar.session_token=stub',
+        },
+      }),
+      prodEnv,
+    );
+    expect(missingOriginProdRes.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await missingOriginProdRes.json()).error.code).toBe(
+      'FORBIDDEN',
+    );
+
+    // Unset APP_ENV fails closed to production -> missing Origin rejected with 403
+    const unsetEnvRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      { DB: d1, USER_HUB: mockHub.binding } as unknown as AppEnv,
+    );
+    expect(unsetEnvRes.status).toBe(403);
+
+    expect(mockHub.fetch).not.toHaveBeenCalled();
+
+    // Trusted Origin from comma-separated WEB_URL succeeds
+    const trustedOriginRes = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://staging.cedar.example',
+          Cookie: 'cedar.session_token=stub',
+        },
+      }),
+      prodEnv,
+    );
+    expect(trustedOriginRes.status).toBe(200);
+    expect(mockHub.fetch).toHaveBeenCalledTimes(1);
+
+    // Verify workerd entrypoint exports ONLY UserHubDO and default handler (no string constants!)
+    const entryExports = await import('../src/index');
+    expect(Object.keys(entryExports).sort()).toEqual(['UserHubDO', 'default']);
   });
 
   it('operates UserHubDO SQLite metadata, SYNC_HINT broadcast, ping/pong, close/error cleanup, and alarm hook', async () => {
