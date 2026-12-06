@@ -1,0 +1,962 @@
+import {
+  type AuthSessionResponse,
+  type AuthUser,
+  type FetchLike,
+  createCedarApiClient,
+} from '@cedar/api-client';
+import {
+  ATTACHMENT_LIMITS,
+  type CreditSummary,
+  type Note,
+  type NoteAttachment,
+  type SyncPushRequest,
+} from '@cedar/domain';
+import { InMemorySyncStorage } from '@cedar/sync-core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ImageCompressionError,
+  type MediaRecorderConstructorLike,
+  type MediaRecorderLike,
+  NotesWorkspace,
+  type NotesWorkspaceProps,
+  type VoiceRecordingResult,
+  compressImageFile,
+  computeClampedDimensions,
+  pickSupportedVoiceMimeType,
+  useVoiceRecorder,
+} from '../src/features/notes';
+import { AuthProvider } from '../src/lib/auth-context';
+import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
+import { I18nProvider } from '../src/lib/i18n';
+import { ThemeProvider } from '../src/lib/theme';
+
+const SAMPLE_USER: AuthUser = {
+  id: 'user-ada',
+  email: 'ada@example.com',
+  name: 'Ada Lovelace',
+  emailVerified: true,
+  image: null,
+};
+
+const SAMPLE_CREDITS: CreditSummary = {
+  planCode: 'beta_free',
+  periodYm: '2026-12',
+  monthlyAllowance: 100,
+  monthlyUsed: 15,
+  monthlyRemaining: 85,
+  topupBalance: 0,
+  totalRemaining: 85,
+  storageBytesUsed: 2048,
+  storageLimitBytes: 150 * 1024 * 1024,
+  maxCalendars: 1,
+  maxVoiceSecondsPerNote: 300,
+  resetAt: '2027-01-01T00:00:00.000Z',
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function setNavigatorOnline(online: boolean): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    value: online,
+  });
+}
+
+function createFakeFile(name: string, type: string, sizeBytes: number): File {
+  const bytes = new Uint8Array(Math.min(sizeBytes, 64));
+  bytes.fill(42);
+  const file = new File([bytes], name, { type });
+  if (sizeBytes > bytes.length) {
+    Object.defineProperty(file, 'size', {
+      configurable: true,
+      value: sizeBytes,
+    });
+  }
+  return file;
+}
+
+class FakeMediaRecorder implements MediaRecorderLike {
+  static supportedMimes = new Set<string>(['audio/webm;codecs=opus', 'audio/webm']);
+  static instances: FakeMediaRecorder[] = [];
+
+  static isTypeSupported(mimeType: string): boolean {
+    return FakeMediaRecorder.supportedMimes.has(mimeType);
+  }
+
+  state: RecordingState = 'inactive';
+  mimeType: string;
+  ondataavailable: ((event: BlobEvent) => void) | null = null;
+  onstop: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+
+  constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
+    this.mimeType = options?.mimeType ?? 'audio/webm';
+    FakeMediaRecorder.instances.push(this);
+  }
+
+  start(_timeslice?: number): void {
+    this.state = 'recording';
+  }
+
+  pause(): void {
+    this.state = 'paused';
+  }
+
+  resume(): void {
+    this.state = 'recording';
+  }
+
+  stop(): void {
+    if (this.state === 'inactive') {
+      return;
+    }
+    this.state = 'inactive';
+    const chunk = new Blob([new Uint8Array([1, 2, 3, 4, 5, 6])], { type: this.mimeType });
+    this.ondataavailable?.({ data: chunk } as BlobEvent);
+    this.onstop?.(new Event('stop'));
+  }
+}
+
+function createFakeStream(): { stream: MediaStream; stopTrack: ReturnType<typeof vi.fn> } {
+  const stopTrack = vi.fn();
+  const track = { stop: stopTrack } as unknown as MediaStreamTrack;
+  const stream = {
+    getTracks: () => [track],
+  } as unknown as MediaStream;
+  return { stream, stopTrack };
+}
+
+interface WorkspaceHarnessOptions {
+  readonly initialNotes?: readonly Note[];
+  readonly initialAttachments?: readonly NoteAttachment[];
+  readonly online?: boolean;
+  readonly workspaceProps?: NotesWorkspaceProps;
+  readonly onPush?: (req: SyncPushRequest) => void;
+  readonly pullChangesQueue?: Array<{
+    readonly nextCursor: number;
+    readonly changes: Array<{
+      readonly syncSeq: number;
+      readonly entityType: 'note';
+      readonly entityId: string;
+      readonly op: 'upsert' | 'delete';
+      readonly version: number;
+      readonly data: Record<string, unknown> | null;
+      readonly updatedAt: string;
+      readonly deletedAt: string | null;
+    }>;
+  }>;
+}
+
+async function renderNotesWorkspace(options: WorkspaceHarnessOptions = {}) {
+  const storage = new InMemorySyncStorage();
+  const pushedRequests: SyncPushRequest[] = [];
+  const uploadedAttachments: string[] = [];
+  let cursorSeq = 1;
+  const pullQueue = [...(options.pullChangesQueue ?? [])];
+
+  for (const note of options.initialNotes ?? []) {
+    await storage.putNote(note);
+  }
+  for (const att of options.initialAttachments ?? []) {
+    await storage.putAttachment(att);
+  }
+
+  setNavigatorOnline(options.online ?? true);
+
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+
+    if (url.includes('/api/auth/get-session')) {
+      const session: AuthSessionResponse = {
+        session: {
+          id: 'sess-notes-1',
+          userId: SAMPLE_USER.id,
+          expiresAt: '2026-12-08T00:00:00.000Z',
+        },
+        user: SAMPLE_USER,
+      };
+      return jsonResponse(session);
+    }
+
+    if (url.includes('/v1/credits/summary')) {
+      return jsonResponse(SAMPLE_CREDITS);
+    }
+
+    if (url.includes('/v1/attachments/presign')) {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const attachmentId = `srv-att-${uploadedAttachments.length + 1}`;
+      uploadedAttachments.push(attachmentId);
+      return jsonResponse({
+        attachmentId,
+        r2Key: `users/${SAMPLE_USER.id}/${attachmentId}`,
+        uploadUrl: `https://uploads.example.com/${attachmentId}`,
+        method: 'PUT',
+        headers: { 'Content-Type': String(body.mimeType ?? 'application/octet-stream') },
+        expiresAt: '2026-12-07T00:00:00.000Z',
+      });
+    }
+
+    if (url.startsWith('https://uploads.example.com/')) {
+      return new Response(null, { status: 200 });
+    }
+
+    if (url.includes('/v1/attachments/') && url.endsWith('/confirm')) {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const attachmentId = String(body.attachmentId ?? 'srv-att-1');
+      const confirmed: NoteAttachment = {
+        id: attachmentId,
+        noteId: String(body.noteId ?? 'note-1'),
+        userId: SAMPLE_USER.id,
+        kind: body.durationSeconds ? 'audio' : body.widthPx ? 'image' : 'pdf',
+        mimeType: body.durationSeconds
+          ? 'audio/webm'
+          : body.widthPx
+            ? 'image/webp'
+            : 'application/pdf',
+        fileName: body.durationSeconds
+          ? 'nota-voz.webm'
+          : body.widthPx
+            ? 'foto.webp'
+            : 'documento.pdf',
+        sizeBytes: Number(body.sizeBytes ?? 1024),
+        r2Key: `users/${SAMPLE_USER.id}/${attachmentId}`,
+        uploadStatus: 'uploaded',
+        durationSeconds: typeof body.durationSeconds === 'number' ? body.durationSeconds : null,
+        widthPx: typeof body.widthPx === 'number' ? body.widthPx : null,
+        heightPx: typeof body.heightPx === 'number' ? body.heightPx : null,
+        pageCount: typeof body.pageCount === 'number' ? body.pageCount : null,
+        extractedText: null,
+        createdAt: '2026-12-06T22:00:00.000Z',
+        updatedAt: '2026-12-06T22:00:00.000Z',
+      };
+      return jsonResponse(confirmed);
+    }
+
+    if (url.includes('/v1/attachments/') && init?.method === 'DELETE') {
+      return jsonResponse({ deleted: true });
+    }
+
+    if (url.includes('/v1/sync/push')) {
+      const req = JSON.parse(String(init?.body ?? '{}')) as SyncPushRequest;
+      pushedRequests.push(req);
+      options.onPush?.(req);
+      cursorSeq += req.mutations.length;
+      return jsonResponse({
+        serverSeq: cursorSeq,
+        serverTime: '2026-12-06T22:15:00.000Z',
+        results: req.mutations.map((mutation) => ({
+          mutationId: mutation.mutationId,
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          status: 'applied',
+          serverVersion: (mutation.baseVersion ?? 0) + 1,
+          syncSeq: cursorSeq,
+        })),
+      });
+    }
+
+    if (url.includes('/v1/sync/pull')) {
+      const nextPull = pullQueue.shift();
+      if (nextPull) {
+        cursorSeq = Math.max(cursorSeq, nextPull.nextCursor);
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: nextPull.nextCursor,
+          hasMore: false,
+          serverTime: '2026-12-06T22:16:00.000Z',
+          changes: nextPull.changes,
+        });
+      }
+      return jsonResponse({
+        cursor: cursorSeq,
+        nextCursor: cursorSeq,
+        hasMore: false,
+        serverTime: '2026-12-06T22:16:00.000Z',
+        changes: [],
+      });
+    }
+
+    return jsonResponse({ ok: true });
+  };
+
+  const apiClient = createCedarApiClient({
+    baseUrl: 'https://api.example.com',
+    fetchImpl,
+  });
+
+  const syncEngine = createWebSyncEngine(apiClient, storage, {
+    syncHintDebounceMs: 0,
+  });
+
+  const mockCompressImage = vi.fn(async (file: File) => ({
+    blob: new Blob([new Uint8Array([9, 8, 7, 6])], { type: 'image/webp' }),
+    mimeType: 'image/webp',
+    fileName: file.name.replace(/\.[^/.]+$/, '.webp'),
+    width: 1200,
+    height: 900,
+    sizeBytes: 4,
+  }));
+
+  const utils = render(
+    <ThemeProvider initialMode="light">
+      <I18nProvider initialLocale="es">
+        <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+          <AuthProvider syncWebSocket={false}>
+            <NotesWorkspace
+              saveDebounceMs={25}
+              compressImage={options.workspaceProps?.compressImage ?? mockCompressImage}
+              {...options.workspaceProps}
+            />
+          </AuthProvider>
+        </ClientsProvider>
+      </I18nProvider>
+    </ThemeProvider>,
+  );
+
+  // Wait for initial storage hydration
+  await waitFor(() => {
+    expect(screen.queryByLabelText('Cargando')).not.toBeInTheDocument();
+  });
+
+  return {
+    ...utils,
+    storage,
+    apiClient,
+    syncEngine,
+    pushedRequests,
+    uploadedAttachments,
+    mockCompressImage,
+  };
+}
+
+function makeNote(overrides: Partial<Note> = {}): Note {
+  return {
+    id: 'note-1',
+    userId: SAMPLE_USER.id,
+    title: 'Lista de mercado',
+    body: 'Comprar café en grano y pan integral',
+    transcript: null,
+    summary: null,
+    captureType: 'text',
+    aiEnabled: false,
+    aiStatus: 'none',
+    aiErrorCode: null,
+    conflictCopyBody: null,
+    pinned: false,
+    archived: false,
+    version: 1,
+    syncSeq: 1,
+    createdAt: '2026-12-06T20:00:00.000Z',
+    updatedAt: '2026-12-06T20:00:00.000Z',
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+describe('compressImageFile', () => {
+  it('clamps max dimension to 1600px preserving aspect ratio and prefers image/webp', async () => {
+    expect(computeClampedDimensions(3200, 1600)).toEqual({ width: 1600, height: 800 });
+    expect(computeClampedDimensions(900, 2400)).toEqual({ width: 600, height: 1600 });
+    expect(computeClampedDimensions(800, 600)).toEqual({ width: 800, height: 600 });
+
+    const closeSpy = vi.fn();
+    const encoderSpy = vi.fn(async ({ mimeType }: { mimeType: string }) => {
+      return new Blob([new Uint8Array(128)], { type: mimeType });
+    });
+
+    const inputFile = createFakeFile('pizarra.PNG', 'image/png', 1024);
+    const result = await compressImageFile(inputFile, {
+      decodeImage: async () => ({ width: 3200, height: 1600, close: closeSpy }),
+      encodeImage: encoderSpy,
+    });
+
+    expect(result.width).toBe(1600);
+    expect(result.height).toBe(800);
+    expect(result.mimeType).toBe('image/webp');
+    expect(result.fileName).toBe('pizarra.webp');
+    expect(result.sizeBytes).toBe(128);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(encoderSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetWidth: 1600,
+        targetHeight: 800,
+        mimeType: 'image/webp',
+        quality: 0.82,
+      }),
+    );
+  });
+
+  it('falls back to image/jpeg when webp encoding is unsupported and validates MIME and 5 MB cap', async () => {
+    const inputFile = createFakeFile('apunte.jpg', 'image/jpeg', 2048);
+
+    const fallbackResult = await compressImageFile(inputFile, {
+      decodeImage: async () => ({ width: 1200, height: 900 }),
+      encodeImage: async ({ mimeType }) => {
+        if (mimeType === 'image/webp') {
+          // Simulate browser returning PNG when WebP is unsupported
+          return new Blob([new Uint8Array(64)], { type: 'image/png' });
+        }
+        return new Blob([new Uint8Array(96)], { type: 'image/jpeg' });
+      },
+    });
+
+    expect(fallbackResult.mimeType).toBe('image/jpeg');
+    expect(fallbackResult.fileName).toBe('apunte.jpg');
+
+    const unsupportedFile = createFakeFile('anim.gif', 'image/gif', 128);
+    await expect(compressImageFile(unsupportedFile)).rejects.toMatchObject({
+      name: 'ImageCompressionError',
+      code: 'UNSUPPORTED_MIME',
+    });
+
+    const hugeOutputBlob = new Blob([new Uint8Array(16)], { type: 'image/webp' });
+    Object.defineProperty(hugeOutputBlob, 'size', {
+      value: ATTACHMENT_LIMITS.MAX_IMAGE_BYTES + 1024,
+    });
+
+    await expect(
+      compressImageFile(inputFile, {
+        decodeImage: async () => ({ width: 1600, height: 1200 }),
+        encodeImage: async () => hugeOutputBlob,
+      }),
+    ).rejects.toBeInstanceOf(ImageCompressionError);
+  });
+});
+
+describe('useVoiceRecorder', () => {
+  beforeEach(() => {
+    FakeMediaRecorder.instances = [];
+    FakeMediaRecorder.supportedMimes = new Set(['audio/webm;codecs=opus', 'audio/webm']);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('selects best supported MIME in priority order', () => {
+    expect(
+      pickSupportedVoiceMimeType(
+        (mime) => mime === 'audio/mp4' || mime === 'audio/ogg;codecs=opus',
+      ),
+    ).toBe('audio/mp4');
+    expect(pickSupportedVoiceMimeType((mime) => mime === 'audio/webm;codecs=opus')).toBe(
+      'audio/webm;codecs=opus',
+    );
+  });
+
+  it('auto-stops at hard cap of 300s, emits final recording, and shuts down stream tracks', async () => {
+    vi.useFakeTimers();
+    const { stream, stopTrack } = createFakeStream();
+    const onComplete = vi.fn<(recording: VoiceRecordingResult) => void>();
+    const onLimitReached = vi.fn();
+
+    function RecorderHarness(): ReactNode {
+      const recorder = useVoiceRecorder({
+        maxDurationSeconds: ATTACHMENT_LIMITS.MAX_VOICE_SECONDS,
+        onComplete,
+        onLimitReached,
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => stream),
+        },
+        mediaRecorderCtor: FakeMediaRecorder as unknown as MediaRecorderConstructorLike,
+      });
+
+      return (
+        <div>
+          <span data-testid="rec-status">{recorder.status}</span>
+          <span data-testid="rec-duration">{recorder.durationSeconds}</span>
+          <span data-testid="rec-warning">{String(recorder.isWarning)}</span>
+          <span data-testid="rec-limit">{String(recorder.limitReached)}</span>
+          <button type="button" onClick={() => void recorder.start()}>
+            start
+          </button>
+          <button type="button" onClick={() => recorder.pause()}>
+            pause
+          </button>
+          <button type="button" onClick={() => recorder.resume()}>
+            resume
+          </button>
+        </div>
+      );
+    }
+
+    render(<RecorderHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('start'));
+    });
+
+    expect(screen.getByTestId('rec-status')).toHaveTextContent('recording');
+
+    // Advance 275s -> crosses 4:30 warning threshold
+    await act(async () => {
+      vi.advanceTimersByTime(275_000);
+    });
+    expect(screen.getByTestId('rec-warning')).toHaveTextContent('true');
+
+    // Pause for 5s -> timer does not advance while paused
+    await act(async () => {
+      fireEvent.click(screen.getByText('pause'));
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.getByTestId('rec-status')).toHaveTextContent('paused');
+    expect(screen.getByTestId('rec-duration')).toHaveTextContent('275');
+
+    // Resume and reach hard 300s cap -> auto-stops!
+    await act(async () => {
+      fireEvent.click(screen.getByText('resume'));
+      vi.advanceTimersByTime(25_200);
+    });
+
+    expect(screen.getByTestId('rec-status')).toHaveTextContent('recorded');
+    expect(screen.getByTestId('rec-limit')).toHaveTextContent('true');
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(onLimitReached).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mimeType: 'audio/webm;codecs=opus',
+        durationSeconds: 300,
+      }),
+    );
+  });
+
+  it('surfaces permission denied error calmly when microphone access is rejected', async () => {
+    const deniedError = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+
+    function DeniedHarness(): ReactNode {
+      const recorder = useVoiceRecorder({
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => {
+            throw deniedError;
+          }),
+        },
+        mediaRecorderCtor: FakeMediaRecorder as unknown as MediaRecorderConstructorLike,
+      });
+
+      return (
+        <div>
+          <span data-testid="err-status">{recorder.status}</span>
+          <span data-testid="err-code">{recorder.error?.code ?? 'none'}</span>
+          <button type="button" onClick={() => void recorder.start()}>
+            start
+          </button>
+        </div>
+      );
+    }
+
+    render(<DeniedHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('start'));
+    });
+
+    expect(screen.getByTestId('err-status')).toHaveTextContent('error');
+    expect(screen.getByTestId('err-code')).toHaveTextContent('PERMISSION_DENIED');
+  });
+});
+
+describe('NotesWorkspace integration', () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    setNavigatorOnline(true);
+    resetWebClients();
+    FakeMediaRecorder.instances = [];
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:cedar-local-preview'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    setNavigatorOnline(true);
+    resetWebClients();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: originalCreateObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: originalRevokeObjectURL,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('creates and focuses a new note at 0ms when pressing N, and ignores N while typing in inputs or textareas', async () => {
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({ id: 'note-existing', title: 'Nota previa', body: 'Texto inicial' }),
+      ],
+      online: false,
+    });
+
+    expect(screen.getByDisplayValue('Nota previa')).toBeInTheDocument();
+
+    // Pressing N while focused inside the body textarea must be ignored
+    const bodyTextarea = screen.getByLabelText('Escribe una nota o dicta tus pendientes');
+    bodyTextarea.focus();
+    fireEvent.keyDown(bodyTextarea, { key: 'n' });
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+    // Pressing Ctrl+N outside inputs must also be ignored
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+    // Pressing N outside inputs creates a new note immediately and focuses the editor title at 0ms
+    fireEvent.keyDown(window, { key: 'n' });
+
+    const titleInput = screen.getByLabelText('Título');
+    expect(document.activeElement).toBe(titleInput);
+    expect(titleInput).toHaveValue('');
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+
+    await waitFor(async () => {
+      const notes = await storage.listNotes();
+      expect(notes).toHaveLength(2);
+    });
+  });
+
+  it('persists title, body, and Planear con IA toggle optimistically offline and pushes mutations on reconnect', async () => {
+    const { storage, pushedRequests } = await renderNotesWorkspace({
+      initialNotes: [makeNote({ id: 'note-offline', title: '', body: '', aiEnabled: false })],
+      online: false,
+    });
+
+    expect(screen.getByTestId('notes-sync-badge')).toHaveTextContent('Sin conexión');
+
+    fireEvent.change(screen.getByLabelText('Título'), {
+      target: { value: 'Reunión de diseño' },
+    });
+    fireEvent.change(screen.getByLabelText('Escribe una nota o dicta tus pendientes'), {
+      target: { value: 'Revisar prototipo el jueves por la tarde' },
+    });
+
+    const aiToggle = screen.getByRole('switch', { name: 'Planear con IA' });
+    expect(aiToggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(aiToggle);
+
+    expect(aiToggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Extracción IA lista para Sprint 3')).toBeInTheDocument();
+
+    await waitFor(async () => {
+      const saved = await storage.getNote('note-offline');
+      expect(saved?.title).toBe('Reunión de diseño');
+      expect(saved?.body).toBe('Revisar prototipo el jueves por la tarde');
+      expect(saved?.aiEnabled).toBe(true);
+      const outbox = await storage.listOutboxMutations();
+      expect(outbox.length).toBeGreaterThanOrEqual(1);
+    });
+
+    expect(pushedRequests).toHaveLength(0);
+
+    // Reconnect -> ClientsProvider triggers syncEngine.syncNow() -> mutations pushed & drained
+    act(() => {
+      setNavigatorOnline(true);
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(async () => {
+      expect(pushedRequests.length).toBeGreaterThanOrEqual(1);
+      expect(await storage.listOutboxMutations()).toHaveLength(0);
+    });
+
+    const pushedMutation = pushedRequests
+      .flatMap((req) => req.mutations)
+      .find((mut) => mut.entityId === 'note-offline' && mut.payload?.aiEnabled === true);
+    expect(pushedMutation).toBeDefined();
+    expect(pushedMutation?.payload?.title).toBe('Reunión de diseño');
+  });
+
+  it('shows calm validation toasts when attaching >3 images or >10MB PDF', async () => {
+    await renderNotesWorkspace({
+      initialNotes: [makeNote({ id: 'note-media', title: 'Adjuntos', body: 'Notas de prueba' })],
+      online: false,
+    });
+
+    const imageInput = screen.getByTestId('notes-image-file-input');
+    const fourImages = [
+      createFakeFile('foto-1.png', 'image/png', 100),
+      createFakeFile('foto-2.png', 'image/png', 100),
+      createFakeFile('foto-3.png', 'image/png', 100),
+      createFakeFile('foto-4.png', 'image/png', 100),
+    ];
+
+    fireEvent.change(imageInput, { target: { files: fourImages } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Puedes adjuntar hasta 3 imágenes por nota')).toBeInTheDocument();
+    });
+
+    const pdfInput = screen.getByTestId('notes-pdf-file-input');
+    const oversizedPdf = createFakeFile(
+      'manual-grande.pdf',
+      'application/pdf',
+      ATTACHMENT_LIMITS.MAX_PDF_BYTES + 512,
+    );
+
+    fireEvent.change(pdfInput, { target: { files: [oversizedPdf] } });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Puedes adjuntar 1 PDF de hasta 10 MB y 15 páginas por nota'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('surfaces OfflineAttachmentLimitError calmly after 5 pending offline attachments without losing note text', async () => {
+    const noteA = makeNote({
+      id: 'note-a',
+      title: 'Nota A',
+      body: 'Texto importante que nunca debe perderse',
+      updatedAt: '2026-12-06T21:00:00.000Z',
+    });
+    const noteB = makeNote({
+      id: 'note-b',
+      title: 'Nota B',
+      body: 'Segunda nota para adjuntos',
+      updatedAt: '2026-12-06T20:00:00.000Z',
+    });
+
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [noteA, noteB],
+      online: false,
+    });
+
+    // Attach 3 images + 1 PDF on Nota A (4 offline attachments)
+    fireEvent.change(screen.getByTestId('notes-image-file-input'), {
+      target: {
+        files: [
+          createFakeFile('img-1.png', 'image/png', 200),
+          createFakeFile('img-2.png', 'image/png', 200),
+          createFakeFile('img-3.png', 'image/png', 200),
+        ],
+      },
+    });
+    await waitFor(async () => {
+      expect(await storage.listOutboxAttachments()).toHaveLength(3);
+    });
+
+    fireEvent.change(screen.getByTestId('notes-pdf-file-input'), {
+      target: { files: [createFakeFile('resumen-a.pdf', 'application/pdf', 1024)] },
+    });
+    await waitFor(async () => {
+      expect(await storage.listOutboxAttachments()).toHaveLength(4);
+    });
+
+    // Switch to Nota B and attach 1 PDF (5th offline attachment -> allowed)
+    fireEvent.click(screen.getByRole('button', { name: /Nota B/ }));
+    fireEvent.change(screen.getByTestId('notes-pdf-file-input'), {
+      target: { files: [createFakeFile('resumen-b.pdf', 'application/pdf', 1024)] },
+    });
+    await waitFor(async () => {
+      expect(await storage.listOutboxAttachments()).toHaveLength(5);
+    });
+
+    // Attempting 6th offline attachment triggers OfflineAttachmentLimitError calmly without losing text
+    fireEvent.change(screen.getByLabelText('Escribe una nota o dicta tus pendientes'), {
+      target: { value: 'Texto editado justo antes del límite offline' },
+    });
+    fireEvent.change(screen.getByTestId('notes-image-file-input'), {
+      target: { files: [createFakeFile('img-6.png', 'image/png', 200)] },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Alcanzaste el límite de 5 adjuntos pendientes sin conexión. Conéctate para subirlos.',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    // Verify note text is completely intact in both editor and storage
+    expect(screen.getByLabelText('Escribe una nota o dicta tus pendientes')).toHaveValue(
+      'Texto editado justo antes del límite offline',
+    );
+    const savedB = await storage.getNote('note-b');
+    expect(savedB?.body).toBe('Texto editado justo antes del límite offline');
+    expect(await storage.listOutboxAttachments()).toHaveLength(5);
+  });
+
+  it('triggers Undo toast on delete and clicking Deshacer restores the note', async () => {
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({ id: 'note-del', title: 'Idea del proyecto', body: 'Arquitectura modular' }),
+      ],
+      online: false,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar nota' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Nota eliminada')).toBeInTheDocument();
+    });
+    expect(screen.queryByDisplayValue('Idea del proyecto')).not.toBeInTheDocument();
+    expect((await storage.listNotes()).length).toBe(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deshacer' }));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Idea del proyecto')).toBeInTheDocument();
+    });
+    expect(screen.getByDisplayValue('Arquitectura modular')).toBeInTheDocument();
+
+    await waitFor(async () => {
+      const restored = await storage.getNote('note-del');
+      expect(restored?.deletedAt).toBeNull();
+      expect(restored?.title).toBe('Idea del proyecto');
+    });
+  });
+
+  it('displays calm zero-data-loss notice on quota_blocked notes', async () => {
+    await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({
+          id: 'note-quota',
+          title: 'Plan semanal',
+          body: 'Preparar presentación del lunes',
+          aiEnabled: true,
+          aiStatus: 'quota_blocked',
+          aiErrorCode: 'INSUFFICIENT_CREDITS',
+        }),
+      ],
+      online: true,
+    });
+
+    const banner = screen.getByTestId('quota-blocked-banner');
+    expect(banner).toHaveTextContent('Sin créditos disponibles — tu nota se guardó');
+    expect(screen.getByText('Sin créditos')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Plan semanal')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Preparar presentación del lunes')).toBeInTheDocument();
+  });
+
+  it('integrates VoiceCapsule recording and R2 attachment playback + removal inside NoteEditor', async () => {
+    const { stream } = createFakeStream();
+    const { storage, apiClient } = await renderNotesWorkspace({
+      initialNotes: [makeNote({ id: 'note-voice', title: 'Nota de voz', body: '' })],
+      online: false,
+      workspaceProps: {
+        voiceRecorderOptions: {
+          mediaDevices: { getUserMedia: vi.fn(async () => stream) },
+          mediaRecorderCtor: FakeMediaRecorder as unknown as MediaRecorderConstructorLike,
+        },
+      },
+    });
+
+    // Click Grabar voz -> opens VoiceCapsule and begins recording
+    fireEvent.click(screen.getByRole('button', { name: 'Grabar voz' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Cápsula de voz' })).toHaveAttribute(
+        'data-state',
+        'recording',
+      );
+    });
+
+    // Stop recording -> attaches voice recording to note outbox
+    const capsule = screen.getByRole('region', { name: 'Cápsula de voz' });
+    fireEvent.click(within(capsule).getByRole('button', { name: 'Detener grabación' }));
+
+    await waitFor(async () => {
+      const queued = await storage.listOutboxAttachments();
+      expect(queued).toHaveLength(1);
+      expect(queued[0]?.kind).toBe('audio');
+    });
+
+    // Verify VoiceCapsule transitions to playback state with local preview URL
+    await waitFor(() => {
+      const capsule = screen.getByRole('region', { name: 'Cápsula de voz' });
+      expect(capsule).toHaveAttribute('data-state', 'recorded');
+      expect(capsule).toHaveAttribute('data-has-audio', 'true');
+    });
+
+    // Reconnect -> uploads voice recording -> switches playback URL to R2 /v1/attachments/:id/content
+    act(() => {
+      setNavigatorOnline(true);
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(async () => {
+      expect(await storage.listOutboxAttachments()).toHaveLength(0);
+      const uploaded = await storage.listAttachments('note-voice');
+      expect(uploaded).toHaveLength(1);
+      const expectedUrl = apiClient.attachments.getContentUrl(uploaded[0]?.id ?? '');
+      const audioEl = document.querySelector('audio[src]');
+      expect(audioEl?.getAttribute('src')).toBe(expectedUrl);
+    });
+
+    // Remove the uploaded attachment via AttachmentCard remove button
+    const removeAttachmentButton = screen.getByRole('button', { name: /Eliminar nota-voz\.webm/ });
+    fireEvent.click(removeAttachmentButton);
+
+    await waitFor(async () => {
+      expect(await storage.listAttachments('note-voice')).toHaveLength(0);
+    });
+  });
+
+  it('refreshes notes automatically when SyncSnapshot.cursor advances via SYNC_HINT and filters locally', async () => {
+    const { syncEngine } = await renderNotesWorkspace({
+      initialNotes: [makeNote({ id: 'note-local', title: 'Apunte local', body: 'Borrador' })],
+      online: true,
+      pullChangesQueue: [
+        {
+          nextCursor: 12,
+          changes: [
+            {
+              syncSeq: 12,
+              entityType: 'note',
+              entityId: 'note-remote',
+              op: 'upsert',
+              version: 1,
+              data: {
+                userId: SAMPLE_USER.id,
+                title: 'Nota sincronizada',
+                body: 'Llegó desde otro dispositivo',
+                captureType: 'text',
+                aiEnabled: false,
+                aiStatus: 'ready',
+                pinned: false,
+                archived: false,
+              },
+              updatedAt: '2026-12-06T22:20:00.000Z',
+              deletedAt: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    act(() => {
+      syncEngine.handleSyncHint({ type: 'SYNC_HINT', seq: 12, entityType: 'note' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Nota sincronizada')).toBeInTheDocument();
+    });
+
+    // Local quick filter narrows list cleanly
+    const searchInput = screen.getByLabelText('Buscar');
+    fireEvent.change(searchInput, { target: { value: 'sincronizada' } });
+    expect(screen.getByText('Nota sincronizada')).toBeInTheDocument();
+    expect(screen.queryByText('Apunte local')).not.toBeInTheDocument();
+  });
+});
