@@ -1,0 +1,14 @@
+{
+  "name": "@cedar/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "lint": "biome check ."
+  },
+  "devDependencies": {
+    "@cedar/config": "workspace:*",
+    "typescript": "^5.8.2"
+  }
+}

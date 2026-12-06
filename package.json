@@ -1,0 +1,26 @@
+{
+  "name": "cedar-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "turbo run test",
+    "privacy:check": "node scripts/privacy-guard.mjs",
+    "env:setup": "node scripts/setup-local-env.mjs",
+    "storybook": "pnpm --filter @cedar/ui storybook",
+    "storybook:build": "pnpm --filter @cedar/ui build-storybook"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "turbo": "^2.5.4",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

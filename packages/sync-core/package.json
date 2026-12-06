@@ -1,0 +1,17 @@
+{
+  "name": "@cedar/sync-core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "lint": "biome check ."
+  },
+  "devDependencies": {
+    "@cedar/config": "workspace:*",
+    "typescript": "^5.8.2"
+  }
+}

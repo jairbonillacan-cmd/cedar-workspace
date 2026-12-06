@@ -11,13 +11,19 @@ build/
 .expo/
 web-build/
 target/
+storybook-static/
+.storybook-cache/
 
 # Environment & secrets (NEVER commit)
 .env
 .env.*
 !.env.example
+!.env.*.example
 .dev.vars
 .dev.vars.*
+!.dev.vars.example
+apps/api/.dev.vars
+apps/web/.env.local
 *.pem
 *.key
 *.p12
@@ -34,6 +40,7 @@ prompts/private/
 *.local.json
 *.local.toml
 *.local.jsonc
+.worktrees/
 
 # OS & Editor files
 .DS_Store

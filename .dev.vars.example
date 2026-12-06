@@ -1,0 +1,28 @@
+# Cedar API local development secrets and environment variables.
+# Copy to apps/api/.dev.vars (or run `pnpm env:setup` to migrate and generate local VAPID keys).
+# NEVER commit real secrets or apps/api/.dev.vars to version control.
+
+# AI provider (OpenRouter with Zero Data Retention routing)
+OPENROUTER_API_KEY=
+AI_PRIMARY_MODEL=deepseek/deepseek-v4.1-flash
+AI_FALLBACK_MODEL=anthropic/claude-haiku-5.5
+
+# Google OAuth (Sign-in and Google Calendar sync)
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# Authentication and token encryption (generate 32+ byte random secrets locally)
+BETTER_AUTH_SECRET=
+TOKEN_ENCRYPTION_KEY=
+
+# Local application URLs
+API_URL=http://localhost:8787
+WEB_URL=http://localhost:5173
+
+# Cloudflare Turnstile (official always-pass local testing secret key)
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+
+# Web Push VAPID keys (leave empty and run `pnpm env:setup` to generate P-256 keys automatically)
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:notifications@cedar.local
