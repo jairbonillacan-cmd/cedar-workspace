@@ -65,6 +65,9 @@ function decodeBase64Url(encoded: string): Uint8Array | null {
     for (let index = 0; index < binary.length; index += 1) {
       bytes[index] = binary.charCodeAt(index);
     }
+    if (encodeBase64Url(bytes) !== encoded) {
+      return null;
+    }
     return bytes;
   } catch {
     return null;
