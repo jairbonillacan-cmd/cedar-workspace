@@ -45,7 +45,7 @@ export interface UseToastQueueResult {
 }
 
 export const DEFAULT_TOAST_DURATION_MS = 5000;
-const TOAST_EXIT_DURATION_MS = 180;
+const TOAST_EXIT_DURATION_MS = 160;
 const TOAST_REDUCED_EXIT_MS = 120;
 
 interface RenderedToastEntry {

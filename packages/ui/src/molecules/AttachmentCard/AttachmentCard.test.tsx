@@ -135,6 +135,8 @@ describe('AttachmentCard', () => {
 
     expect(screen.queryAllByRole('button')).toHaveLength(0);
     expect(screen.getByText('2 KB')).toBeInTheDocument();
+    expect(screen.getByText('Image')).toBeInTheDocument();
+    expect(screen.getByText('Uploaded')).toBeInTheDocument();
 
     rerender(
       <AttachmentCard
@@ -155,5 +157,39 @@ describe('AttachmentCard', () => {
     fireEvent.click(removeBtn);
     expect(onOpen).not.toHaveBeenCalled();
     expect(onRemove).not.toHaveBeenCalled();
+  });
+
+  it('uses localized English default labels across actions, page counts, and statuses when locale="en"', () => {
+    const { rerender } = render(
+      <AttachmentCard
+        kind="pdf"
+        fileName="roadmap.pdf"
+        sizeBytes={1_048_576}
+        pageCount={1}
+        status="quota_blocked"
+        locale="en"
+        onOpen={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Open roadmap.pdf' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove roadmap.pdf' })).toBeInTheDocument();
+    expect(screen.getByText('1 page')).toBeInTheDocument();
+    expect(screen.getByText('No AI credits')).toBeInTheDocument();
+
+    rerender(
+      <AttachmentCard
+        kind="image"
+        fileName="board.webp"
+        sizeBytes={512_000}
+        previewUrl="blob:preview-en"
+        status="uploading"
+        locale="en"
+      />,
+    );
+
+    expect(screen.getByRole('img', { name: 'Preview of board.webp' })).toBeInTheDocument();
+    expect(screen.getByText('Uploading…')).toBeInTheDocument();
   });
 });

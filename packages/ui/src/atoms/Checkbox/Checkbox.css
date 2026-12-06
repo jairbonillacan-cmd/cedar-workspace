@@ -41,10 +41,9 @@
     height: 1.125rem;
     margin-top: 0.1875rem;
     border-radius: 6px;
-    border: 1.5px solid var(--border-strong);
+    border: 1.5px solid var(--border-control);
     background-color: var(--bg-surface);
     color: var(--on-action-primary);
-    will-change: transform;
     transition: background-color var(--cedar-check-box-dur, 150ms) var(--ease-smooth-out),
       border-color var(--cedar-check-box-dur, 150ms) var(--ease-smooth-out), transform
       var(--dur-micro) var(--ease-out);
@@ -56,7 +55,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-checkbox:hover:not([data-disabled="true"]) .cedar-checkbox-box[data-state="unchecked"] {
-      border-color: color-mix(in srgb, var(--text-primary) 34%, transparent);
+      border-color: var(--text-secondary);
       background-color: var(--bg-surface-subtle);
     }
   }

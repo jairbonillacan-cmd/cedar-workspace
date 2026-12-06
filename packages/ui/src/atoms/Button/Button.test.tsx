@@ -15,13 +15,22 @@ describe('Button', () => {
     expect(button).not.toBeDisabled();
   });
 
-  it('supports secondary, ghost, and danger variants and sizes', () => {
+  it('supports accent, secondary, ghost, and danger variants and sizes', () => {
     const { rerender } = render(
+      <Button variant="accent" size="md">
+        Capturar voz
+      </Button>,
+    );
+    let button = screen.getByRole('button', { name: 'Capturar voz' });
+    expect(button).toHaveAttribute('data-variant', 'accent');
+    expect(button).toHaveClass('cedar-button--accent', 'cedar-button--md');
+
+    rerender(
       <Button variant="secondary" size="sm">
         Cancelar
       </Button>,
     );
-    let button = screen.getByRole('button', { name: 'Cancelar' });
+    button = screen.getByRole('button', { name: 'Cancelar' });
     expect(button).toHaveClass('cedar-button--secondary', 'cedar-button--sm');
 
     rerender(

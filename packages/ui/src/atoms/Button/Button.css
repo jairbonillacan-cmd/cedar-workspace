@@ -70,6 +70,12 @@
 
   /* ── Variants ────────────────────────────────────────────────── */
   .cedar-button--primary {
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    border-color: transparent;
+  }
+
+  .cedar-button--accent {
     background-color: var(--accent);
     color: var(--on-accent);
     border-color: transparent;
@@ -96,6 +102,10 @@
   /* Pointer-scoped hover prevents sticky hover on touch screens */
   @media (hover: hover) and (pointer: fine) {
     .cedar-button--primary:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: var(--action-primary-hover);
+    }
+
+    .cedar-button--accent:hover:not(:disabled, [aria-disabled="true"]) {
       background-color: var(--accent-hover);
     }
 

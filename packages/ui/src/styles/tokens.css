@@ -88,10 +88,11 @@
 
     --text-primary: #171615;
     --text-secondary: #5c5853;
-    --text-muted: #8a857e;
+    --text-muted: #68645e;
 
     --border-subtle: color-mix(in srgb, #171615 7%, transparent);
     --border-strong: color-mix(in srgb, #171615 15%, transparent);
+    --border-control: #8a857e;
 
     --action-primary: #171615;
     --action-primary-hover: #2c2a28;
@@ -138,10 +139,11 @@
 
       --text-primary: #f2f1ef;
       --text-secondary: #a19e99;
-      --text-muted: #6e6b66;
+      --text-muted: #8c8881;
 
       --border-subtle: color-mix(in srgb, #f2f1ef 8%, transparent);
       --border-strong: color-mix(in srgb, #f2f1ef 16%, transparent);
+      --border-control: #6e6c67;
 
       --action-primary: #f2f1ef;
       --action-primary-hover: #dedcd8;
@@ -183,10 +185,11 @@
 
     --text-primary: #f2f1ef;
     --text-secondary: #a19e99;
-    --text-muted: #6e6b66;
+    --text-muted: #8c8881;
 
     --border-subtle: color-mix(in srgb, #f2f1ef 8%, transparent);
     --border-strong: color-mix(in srgb, #f2f1ef 16%, transparent);
+    --border-control: #6e6c67;
 
     --action-primary: #f2f1ef;
     --action-primary-hover: #dedcd8;
@@ -219,6 +222,7 @@
     :root {
       --border-subtle: CanvasText;
       --border-strong: CanvasText;
+      --border-control: CanvasText;
       --focus-ring-color: Highlight;
       --shadow-floating: none;
       --shadow-modal: none;

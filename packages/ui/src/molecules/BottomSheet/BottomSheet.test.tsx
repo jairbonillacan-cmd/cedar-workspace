@@ -75,9 +75,44 @@ describe('BottomSheet', () => {
     };
 
     fireEvent(handleZone, createPointerEvent('pointerdown', 200));
+    expect(dialog).toHaveClass('cedar-sheet-content--dragging');
     fireEvent(handleZone, createPointerEvent('pointermove', 340));
+    expect(dialog.style.transform).toBe('translateY(140px)');
     fireEvent(handleZone, createPointerEvent('pointerup', 340));
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('snaps back when dragged downward below the dismiss threshold', () => {
+    const onOpenChange = vi.fn();
+
+    render(
+      <BottomSheet open onOpenChange={onOpenChange} title="Acciones" description="Prueba snap.">
+        <p>Contenido</p>
+      </BottomSheet>,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const handleZone = dialog.querySelector('.cedar-sheet-handle-zone');
+    expect(handleZone).not.toBeNull();
+    if (!handleZone) {
+      throw new Error('Expected drag handle zone');
+    }
+
+    const createPointerEvent = (type: string, clientY: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+      Object.defineProperty(event, 'pointerId', { value: 2 });
+      return event;
+    };
+
+    fireEvent(handleZone, createPointerEvent('pointerdown', 200));
+    expect(dialog).toHaveClass('cedar-sheet-content--dragging');
+    fireEvent(handleZone, createPointerEvent('pointermove', 220));
+    expect(dialog.style.transform).toBe('translateY(20px)');
+    fireEvent(handleZone, createPointerEvent('pointerup', 220));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(dialog).toHaveClass('cedar-sheet-content--snapping');
+    expect(dialog.style.transform).toBe('translateY(0px)');
   });
 });

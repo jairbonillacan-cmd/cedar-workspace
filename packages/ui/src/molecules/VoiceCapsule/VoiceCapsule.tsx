@@ -1,5 +1,5 @@
 import { ATTACHMENT_LIMITS } from '@cedar/domain';
-import { formatDuration } from '@cedar/i18n';
+import { DEFAULT_LOCALE, type SupportedLocale, formatDuration } from '@cedar/i18n';
 import {
   AlertCircle,
   LoaderCircle,
@@ -52,6 +52,12 @@ export interface VoiceCapsuleProps extends Omit<ComponentPropsWithoutRef<'sectio
   warningThresholdSeconds?: number;
   levels?: readonly number[];
   audioUrl?: string;
+  /**
+   * Controls whether VoiceCapsule renders its own hidden `<audio>` element for `audioUrl`.
+   * Defaults to `true` only when `onPlayToggle` is not externally controlled.
+   */
+  renderAudioElement?: boolean;
+  locale?: SupportedLocale;
   errorMessage?: string;
   disabled?: boolean;
   onStart?: () => void;
@@ -73,25 +79,47 @@ const DEFAULT_ACTIVE_BARS: readonly number[] = [
   0.54, 0.36, 0.6, 0.32,
 ];
 
-const DEFAULT_LABELS: VoiceCapsuleLabels = {
-  regionLabel: 'Cápsula de voz',
-  startRecording: 'Grabar nota de voz',
-  pauseRecording: 'Pausar grabación',
-  resumeRecording: 'Reanudar grabación',
-  stopRecording: 'Detener grabación',
-  playRecording: 'Reproducir grabación',
-  pausePlayback: 'Pausar reproducción',
-  discardRecording: 'Descartar grabación',
-  retryRecording: 'Reintentar grabación',
-  idleLabel: 'Nota de voz',
-  recordingStatus: 'Grabando',
-  pausedStatus: 'En pausa',
-  recordedStatus: 'Grabación lista',
-  playingStatus: 'Reproduciendo',
-  uploadingStatus: 'Subiendo…',
-  errorStatus: 'No se pudo procesar el audio',
-  warningRemaining: (remainingSeconds) => `Quedan ${remainingSeconds} s`,
-  limitReached: 'Límite de 5 minutos alcanzado',
+const DEFAULT_LABELS_BY_LOCALE: Record<SupportedLocale, VoiceCapsuleLabels> = {
+  es: {
+    regionLabel: 'Cápsula de voz',
+    startRecording: 'Grabar nota de voz',
+    pauseRecording: 'Pausar grabación',
+    resumeRecording: 'Reanudar grabación',
+    stopRecording: 'Detener grabación',
+    playRecording: 'Reproducir grabación',
+    pausePlayback: 'Pausar reproducción',
+    discardRecording: 'Descartar grabación',
+    retryRecording: 'Reintentar grabación',
+    idleLabel: 'Nota de voz',
+    recordingStatus: 'Grabando',
+    pausedStatus: 'En pausa',
+    recordedStatus: 'Grabación lista',
+    playingStatus: 'Reproduciendo',
+    uploadingStatus: 'Subiendo…',
+    errorStatus: 'No se pudo procesar el audio',
+    warningRemaining: (remainingSeconds) => `Quedan ${remainingSeconds} s`,
+    limitReached: 'Límite de 5 minutos alcanzado',
+  },
+  en: {
+    regionLabel: 'Voice capsule',
+    startRecording: 'Record voice note',
+    pauseRecording: 'Pause recording',
+    resumeRecording: 'Resume recording',
+    stopRecording: 'Stop recording',
+    playRecording: 'Play recording',
+    pausePlayback: 'Pause playback',
+    discardRecording: 'Discard recording',
+    retryRecording: 'Retry recording',
+    idleLabel: 'Voice note',
+    recordingStatus: 'Recording',
+    pausedStatus: 'Paused',
+    recordedStatus: 'Recording ready',
+    playingStatus: 'Playing',
+    uploadingStatus: 'Uploading…',
+    errorStatus: 'Could not process audio',
+    warningRemaining: (remainingSeconds) => `${remainingSeconds} s left`,
+    limitReached: '5-minute limit reached',
+  },
 };
 
 function clampBarLevel(value: number): number {
@@ -147,6 +175,8 @@ export function VoiceCapsule({
   warningThresholdSeconds = 30,
   levels,
   audioUrl,
+  renderAudioElement,
+  locale = DEFAULT_LOCALE,
   errorMessage,
   disabled = false,
   onStart,
@@ -159,10 +189,13 @@ export function VoiceCapsule({
   className,
   ...rest
 }: VoiceCapsuleProps) {
+  const defaultLabels =
+    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
   const labels: VoiceCapsuleLabels = {
-    ...DEFAULT_LABELS,
+    ...defaultLabels,
     ...labelOverrides,
   };
+  const shouldRenderAudioElement = renderAudioElement ?? onPlayToggle === undefined;
 
   const safeMaxSeconds =
     Number.isFinite(maxDurationSeconds) && maxDurationSeconds > 0
@@ -392,7 +425,7 @@ export function VoiceCapsule({
               </div>
             ) : null}
 
-            {audioUrl ? (
+            {audioUrl && shouldRenderAudioElement ? (
               <audio src={audioUrl} preload="metadata" hidden>
                 <track kind="captions" />
               </audio>

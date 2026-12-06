@@ -233,6 +233,7 @@
 
   .cedar-shimmer-text::before {
     content: attr(data-text);
+    content: attr(data-text) / "";
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -289,7 +290,6 @@
         )
       )
     );
-    will-change: transform, opacity;
   }
 
   .cedar-popover-pop[data-origin="top-left"] {
@@ -314,42 +314,43 @@
   .cedar-popover-pop[data-state="open"],
   .cedar-popover-pop.is-open {
     animation: cedar-popover-in var(--dur-base) var(--ease-out) forwards;
+    will-change: transform, opacity;
   }
 
   .cedar-popover-pop[data-state="closed"],
   .cedar-popover-pop.is-closing {
     animation: cedar-popover-out var(--dur-fast) var(--ease-out) forwards;
+    will-change: transform, opacity;
   }
 
   /* Centered modal pop (scale 0.96 -> 1) */
   .cedar-modal-pop {
     transform-origin: center;
-    will-change: transform, opacity;
   }
 
   .cedar-modal-pop[data-state="open"],
   .cedar-modal-pop.is-open {
     animation: cedar-modal-in var(--dur-base) var(--ease-out) forwards;
+    will-change: transform, opacity;
   }
 
   .cedar-modal-pop[data-state="closed"],
   .cedar-modal-pop.is-closing {
     animation: cedar-modal-out var(--dur-fast) var(--ease-out) forwards;
-  }
-
-  /* Mobile bottom sheet slide (percentage translateY adapts to sheet height) */
-  .cedar-sheet-slide {
     will-change: transform, opacity;
   }
 
+  /* Mobile bottom sheet slide (percentage translateY adapts to sheet height) */
   .cedar-sheet-slide[data-state="open"],
   .cedar-sheet-slide.is-open {
     animation: cedar-sheet-in var(--dur-slow) var(--ease-drawer) forwards;
+    will-change: transform, opacity;
   }
 
   .cedar-sheet-slide[data-state="closed"],
   .cedar-sheet-slide.is-closing {
     animation: cedar-sheet-out var(--dur-base) var(--ease-drawer) forwards;
+    will-change: transform, opacity;
   }
 
   /* Toast rise and fade */
@@ -362,7 +363,9 @@
   .cedar-toast-motion.is-closing {
     animation: cedar-toast-out var(--dur-base) var(--ease-out) forwards;
   }
+}
 
+@layer utilities {
   /* Explicit 0ms opt-out for 100+/day keyboard actions (Cmd/Ctrl+K, quick compose) */
   .cedar-no-motion {
     animation: none;

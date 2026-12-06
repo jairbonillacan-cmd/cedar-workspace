@@ -51,23 +51,44 @@ export interface AttachmentCardProps extends Omit<ComponentPropsWithoutRef<'arti
   labels?: Partial<AttachmentCardLabels>;
 }
 
-const DEFAULT_LABELS: AttachmentCardLabels = {
-  openLabel: (fileName) => `Abrir ${fileName}`,
-  removeLabel: (fileName) => `Eliminar ${fileName}`,
-  imagePreviewAlt: (fileName) => `Vista previa de ${fileName}`,
-  pagesLabel: (pageCount) => (pageCount === 1 ? '1 página' : `${pageCount} páginas`),
-  kindLabels: {
-    audio: 'Audio',
-    image: 'Imagen',
-    pdf: 'PDF',
+const DEFAULT_LABELS_BY_LOCALE: Record<SupportedLocale, AttachmentCardLabels> = {
+  es: {
+    openLabel: (fileName) => `Abrir ${fileName}`,
+    removeLabel: (fileName) => `Eliminar ${fileName}`,
+    imagePreviewAlt: (fileName) => `Vista previa de ${fileName}`,
+    pagesLabel: (pageCount) => (pageCount === 1 ? '1 página' : `${pageCount} páginas`),
+    kindLabels: {
+      audio: 'Audio',
+      image: 'Imagen',
+      pdf: 'PDF',
+    },
+    statusLabels: {
+      pending: 'Pendiente',
+      uploading: 'Subiendo…',
+      uploaded: 'Subido',
+      processed: 'Procesado',
+      failed: 'Error al subir',
+      quota_blocked: 'Sin créditos IA',
+    },
   },
-  statusLabels: {
-    pending: 'Pendiente',
-    uploading: 'Subiendo…',
-    uploaded: 'Subido',
-    processed: 'Procesado',
-    failed: 'Error al subir',
-    quota_blocked: 'Sin créditos IA',
+  en: {
+    openLabel: (fileName) => `Open ${fileName}`,
+    removeLabel: (fileName) => `Remove ${fileName}`,
+    imagePreviewAlt: (fileName) => `Preview of ${fileName}`,
+    pagesLabel: (pageCount) => (pageCount === 1 ? '1 page' : `${pageCount} pages`),
+    kindLabels: {
+      audio: 'Audio',
+      image: 'Image',
+      pdf: 'PDF',
+    },
+    statusLabels: {
+      pending: 'Pending',
+      uploading: 'Uploading…',
+      uploaded: 'Uploaded',
+      processed: 'Processed',
+      failed: 'Upload failed',
+      quota_blocked: 'No AI credits',
+    },
   },
 };
 
@@ -112,17 +133,20 @@ export function AttachmentCard({
 }: AttachmentCardProps) {
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
 
+  const defaultLabels =
+    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
+
   const labels: AttachmentCardLabels = {
-    openLabel: labelOverrides?.openLabel ?? DEFAULT_LABELS.openLabel,
-    removeLabel: labelOverrides?.removeLabel ?? DEFAULT_LABELS.removeLabel,
-    imagePreviewAlt: labelOverrides?.imagePreviewAlt ?? DEFAULT_LABELS.imagePreviewAlt,
-    pagesLabel: labelOverrides?.pagesLabel ?? DEFAULT_LABELS.pagesLabel,
+    openLabel: labelOverrides?.openLabel ?? defaultLabels.openLabel,
+    removeLabel: labelOverrides?.removeLabel ?? defaultLabels.removeLabel,
+    imagePreviewAlt: labelOverrides?.imagePreviewAlt ?? defaultLabels.imagePreviewAlt,
+    pagesLabel: labelOverrides?.pagesLabel ?? defaultLabels.pagesLabel,
     kindLabels: {
-      ...DEFAULT_LABELS.kindLabels,
+      ...defaultLabels.kindLabels,
       ...labelOverrides?.kindLabels,
     },
     statusLabels: {
-      ...DEFAULT_LABELS.statusLabels,
+      ...defaultLabels.statusLabels,
       ...labelOverrides?.statusLabels,
     },
   };
@@ -190,42 +214,44 @@ export function AttachmentCard({
       className={cn('cedar-attachment-card', className)}
       {...rest}
     >
-      {onOpen ? (
-        <button
-          type="button"
-          className="cedar-attachment-card__main cedar-attachment-card__main--interactive"
-          aria-label={labels.openLabel(fileName)}
-          disabled={disabled}
-          onClick={onOpen}
-        >
-          {mainContent}
-        </button>
-      ) : (
-        <div className="cedar-attachment-card__main">{mainContent}</div>
-      )}
-
-      <div className="cedar-attachment-card__trailing">
-        <span className="cedar-attachment-card__status" data-status={status}>
-          {renderStatusIcon(status)}
-          <span
-            className={status === 'uploading' ? 'cedar-shimmer-text' : undefined}
-            data-text={status === 'uploading' ? statusText : undefined}
-          >
-            {statusText}
-          </span>
-        </span>
-
-        {onRemove ? (
+      <div className="cedar-attachment-card__layout">
+        {onOpen ? (
           <button
             type="button"
-            className="cedar-attachment-card__remove"
-            aria-label={labels.removeLabel(fileName)}
+            className="cedar-attachment-card__main cedar-attachment-card__main--interactive"
+            aria-label={labels.openLabel(fileName)}
             disabled={disabled}
-            onClick={onRemove}
+            onClick={onOpen}
           >
-            <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            {mainContent}
           </button>
-        ) : null}
+        ) : (
+          <div className="cedar-attachment-card__main">{mainContent}</div>
+        )}
+
+        <div className="cedar-attachment-card__trailing">
+          <span className="cedar-attachment-card__status" data-status={status}>
+            {renderStatusIcon(status)}
+            <span
+              className={status === 'uploading' ? 'cedar-shimmer-text' : undefined}
+              data-text={status === 'uploading' ? statusText : undefined}
+            >
+              {statusText}
+            </span>
+          </span>
+
+          {onRemove ? (
+            <button
+              type="button"
+              className="cedar-attachment-card__remove"
+              aria-label={labels.removeLabel(fileName)}
+              disabled={disabled}
+              onClick={onRemove}
+            >
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       </div>
     </article>
   );

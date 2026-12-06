@@ -38,7 +38,7 @@
     min-height: var(--control-height-md);
     padding-inline: var(--space-3);
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     background-color: var(--bg-surface-subtle);
     color: var(--text-primary);
     transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
@@ -57,7 +57,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-input-control:hover:not([data-disabled="true"], [data-invalid="true"]) {
-      border-color: color-mix(in srgb, var(--text-primary) 26%, transparent);
+      border-color: var(--text-secondary);
     }
   }
 
@@ -227,7 +227,8 @@
 
   /* Coarse pointers (phones/tablets): enforce 1rem (16px) minimum to prevent iOS Safari zoom */
   @media (pointer: coarse) {
-    .cedar-input-control {
+    .cedar-input-control,
+    .cedar-input-field[data-size="sm"] .cedar-input-control {
       min-height: var(--tap-target-min);
     }
 

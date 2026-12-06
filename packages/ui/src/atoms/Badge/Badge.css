@@ -301,6 +301,29 @@
       background-color: color-mix(in srgb, currentColor 14%, transparent);
     }
   }
+
+  /* Coarse pointers: 44px touch target minimum for interactive and removable chips */
+  @media (pointer: coarse) {
+    .cedar-chip--interactive.cedar-chip--sm,
+    .cedar-chip--interactive.cedar-chip--md,
+    .cedar-chip--removable.cedar-chip--sm,
+    .cedar-chip--removable.cedar-chip--md {
+      min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-chip__trigger {
+      min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-chip__remove {
+      inline-size: var(--tap-target-min);
+      block-size: var(--tap-target-min);
+    }
+
+    .cedar-chip__remove::after {
+      inset: 0;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

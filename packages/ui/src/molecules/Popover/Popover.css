@@ -1,95 +1,97 @@
-.cedar-popover-content {
-  z-index: var(--z-popover);
-  border-radius: var(--radius-outer);
-  padding: var(--space-4);
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-floating);
-  transform-origin: var(--radix-popover-content-transform-origin);
-  max-width: calc(100vw - var(--space-8));
-  outline: none;
-}
+@layer components {
+  .cedar-popover-content {
+    z-index: var(--z-popover);
+    border-radius: var(--radius-outer);
+    padding: var(--space-4);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-floating);
+    transform-origin: var(--cedar-transform-origin, var(--radix-popover-content-transform-origin));
+    max-width: calc(100vw - var(--space-8));
+    outline: none;
+  }
 
-:root[data-theme="dark"] .cedar-popover-content,
-[data-theme="dark"] .cedar-popover-content {
-  border-color: var(--border-strong);
-  box-shadow: none;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .cedar-popover-content {
+  :root[data-theme="dark"] .cedar-popover-content,
+  [data-theme="dark"] .cedar-popover-content {
     border-color: var(--border-strong);
     box-shadow: none;
   }
-}
 
-.cedar-popover-content--auto {
-  width: auto;
-}
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .cedar-popover-content {
+      border-color: var(--border-strong);
+      box-shadow: none;
+    }
+  }
 
-.cedar-popover-content--sm {
-  width: min(16rem, calc(100vw - var(--space-8)));
-}
+  .cedar-popover-content--auto {
+    width: auto;
+  }
 
-.cedar-popover-content--md {
-  width: min(20rem, calc(100vw - var(--space-8)));
-}
+  .cedar-popover-content--sm {
+    width: min(16rem, calc(100vw - var(--space-8)));
+  }
 
-.cedar-popover-content--lg {
-  width: min(24rem, calc(100vw - var(--space-8)));
-}
+  .cedar-popover-content--md {
+    width: min(20rem, calc(100vw - var(--space-8)));
+  }
 
-.cedar-popover-content--compact {
-  padding: var(--space-2);
-}
+  .cedar-popover-content--lg {
+    width: min(24rem, calc(100vw - var(--space-8)));
+  }
 
-.cedar-popover-content:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-ring-offset);
-}
+  .cedar-popover-content--compact {
+    padding: var(--space-2);
+  }
 
-.cedar-popover-arrow {
-  fill: var(--bg-surface);
-  stroke: var(--border-subtle);
-  stroke-width: 1px;
-}
+  .cedar-popover-content:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
 
-:root[data-theme="dark"] .cedar-popover-arrow,
-[data-theme="dark"] .cedar-popover-arrow {
-  stroke: var(--border-strong);
-}
+  .cedar-popover-arrow {
+    fill: var(--bg-surface);
+    stroke: var(--border-subtle);
+    stroke-width: 1px;
+  }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .cedar-popover-arrow {
+  :root[data-theme="dark"] .cedar-popover-arrow,
+  [data-theme="dark"] .cedar-popover-arrow {
     stroke: var(--border-strong);
   }
-}
 
-.cedar-popover-header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
-}
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .cedar-popover-arrow {
+      stroke: var(--border-strong);
+    }
+  }
 
-.cedar-popover-title {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: var(--font-weight-medium);
-  color: var(--text-primary);
-}
+  .cedar-popover-header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin-bottom: var(--space-3);
+  }
 
-.cedar-popover-description {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  color: var(--text-secondary);
-}
+  .cedar-popover-title {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
 
-.cedar-popover-nested-item {
-  border-radius: var(--radius-inner);
+  .cedar-popover-description {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+  }
+
+  .cedar-popover-nested-item {
+    border-radius: var(--radius-inner);
+  }
 }

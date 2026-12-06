@@ -41,7 +41,7 @@
     display: flex;
     width: 100%;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     background-color: var(--bg-surface-subtle);
     color: var(--text-primary);
     transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
@@ -54,7 +54,7 @@
         [data-invalid="true"],
         [data-variant="borderless"]
       ) {
-      border-color: color-mix(in srgb, var(--text-primary) 26%, transparent);
+      border-color: var(--text-secondary);
     }
   }
 

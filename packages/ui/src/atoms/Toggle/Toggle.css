@@ -16,9 +16,9 @@
   }
 
   .cedar-toggle-switch {
-    --cedar-toggle-track-off: color-mix(in srgb, var(--text-primary) 16%, var(--bg-surface-subtle));
-    --cedar-toggle-thumb-off: var(--bg-surface);
-    --cedar-toggle-thumb-off-border: color-mix(in srgb, var(--text-primary) 14%, transparent);
+    --cedar-toggle-track-off: var(--bg-surface-subtle);
+    --cedar-toggle-thumb-off: var(--text-secondary);
+    --cedar-toggle-thumb-off-border: transparent;
 
     position: relative;
     display: inline-flex;
@@ -29,7 +29,7 @@
     padding: 0.125rem;
     margin: 0;
     border-radius: var(--radius-full);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     background-color: var(--cedar-toggle-track-off);
     cursor: pointer;
     user-select: none;
@@ -56,9 +56,9 @@
   }
 
   [data-theme="light"] .cedar-toggle-switch {
-    --cedar-toggle-track-off: color-mix(in srgb, var(--text-primary) 16%, var(--bg-surface-subtle));
-    --cedar-toggle-thumb-off: var(--bg-surface);
-    --cedar-toggle-thumb-off-border: color-mix(in srgb, var(--text-primary) 14%, transparent);
+    --cedar-toggle-track-off: var(--bg-surface-subtle);
+    --cedar-toggle-thumb-off: var(--text-secondary);
+    --cedar-toggle-thumb-off-border: transparent;
   }
 
   .cedar-toggle-switch[data-state="checked"] {
@@ -73,7 +73,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-toggle-switch:hover:not(:disabled)[data-state="unchecked"] {
-      border-color: color-mix(in srgb, var(--text-primary) 30%, transparent);
+      border-color: var(--text-secondary);
     }
 
     .cedar-toggle-switch:hover:not(:disabled)[data-state="checked"] {
@@ -105,7 +105,6 @@
     background-color: var(--cedar-toggle-thumb-off);
     transform: translateX(0);
     transform-origin: center;
-    will-change: transform;
     transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
       var(--ease-out), border-color var(--dur-fast) var(--ease-out);
   }

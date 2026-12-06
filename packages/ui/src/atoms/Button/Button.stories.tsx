@@ -10,7 +10,7 @@ const meta = {
   argTypes: {
     variant: {
       control: 'select',
-      options: ['primary', 'secondary', 'ghost', 'danger'],
+      options: ['primary', 'accent', 'secondary', 'ghost', 'danger'],
     },
     size: {
       control: 'select',
@@ -45,6 +45,7 @@ export const Variants: Story = {
   render: () => (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-3)', alignItems: 'center' }}>
       <Button variant="primary">Aceptar todo</Button>
+      <Button variant="accent">Capturar voz</Button>
       <Button variant="secondary">Guardar borrador</Button>
       <Button variant="ghost">Descartar</Button>
       <Button variant="danger" leftIcon={<Trash2 strokeWidth={1.5} />}>
@@ -155,6 +156,7 @@ export const LightAndDark: Story = {
           }}
         >
           <Button variant="primary">Aceptar</Button>
+          <Button variant="accent">Destacar</Button>
           <Button variant="secondary">Editar</Button>
           <Button variant="ghost">Cancelar</Button>
           <Button variant="danger">Eliminar</Button>

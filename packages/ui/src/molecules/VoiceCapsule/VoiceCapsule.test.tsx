@@ -73,7 +73,7 @@ describe('VoiceCapsule', () => {
     expect(onResume).toHaveBeenCalledTimes(1);
   });
 
-  it('toggles playback cleanly in recorded and playing states and attaches audioUrl', () => {
+  it('toggles playback cleanly in recorded and playing states and omits duplicate audio when externally controlled', () => {
     const onPlayToggle = vi.fn();
     const { container, rerender } = render(
       <VoiceCapsule
@@ -85,9 +85,12 @@ describe('VoiceCapsule', () => {
       />,
     );
 
+    const region = screen.getByRole('region');
+    expect(region).toHaveAttribute('data-has-audio', 'true');
+    expect(container.querySelector('audio')).toBeNull();
+
     const playBtn = screen.getByRole('button', { name: 'Reproducir grabación' });
     expect(playBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(container.querySelector('audio')).toHaveAttribute('src', 'blob:voice-clip');
     fireEvent.click(playBtn);
     expect(onPlayToggle).toHaveBeenCalledTimes(1);
 
@@ -97,12 +100,14 @@ describe('VoiceCapsule', () => {
         durationSeconds={90}
         playbackSeconds={30}
         audioUrl="blob:voice-clip"
+        renderAudioElement
         onPlayToggle={onPlayToggle}
       />,
     );
 
     const pauseBtn = screen.getByRole('button', { name: 'Pausar reproducción' });
     expect(pauseBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelector('audio')).toHaveAttribute('src', 'blob:voice-clip');
     expect(screen.getByRole('region')).toHaveTextContent('00:30 / 01:30');
     expect(screen.getByRole('status')).toHaveTextContent('Reproduciendo');
   });
@@ -160,5 +165,38 @@ describe('VoiceCapsule', () => {
     expect(bars[0]?.style.transform).toBe('scaleY(0.14)');
     expect(bars[1]?.style.transform).toBe('scaleY(0.16)');
     expect(bars[2]?.style.transform).toBe('scaleY(1)');
+  });
+
+  it('uses localized English default labels when locale="en"', () => {
+    const { rerender } = render(<VoiceCapsule state="idle" locale="en" onStart={vi.fn()} />);
+
+    expect(screen.getByRole('region', { name: 'Voice capsule' })).toBeInTheDocument();
+    expect(screen.getByText('Voice note')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record voice note' })).toBeInTheDocument();
+
+    rerender(
+      <VoiceCapsule
+        state="recording"
+        locale="en"
+        durationSeconds={275}
+        maxDurationSeconds={300}
+        onPause={vi.fn()}
+        onStop={vi.fn()}
+        onDiscard={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Recording')).toBeInTheDocument();
+    expect(screen.getByText('25 s left')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause recording' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Discard recording' })).toBeInTheDocument();
+
+    rerender(<VoiceCapsule state="uploading" locale="en" durationSeconds={40} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Uploading…');
+
+    rerender(<VoiceCapsule state="error" locale="en" onStart={vi.fn()} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Could not process audio');
+    expect(screen.getByRole('button', { name: 'Retry recording' })).toBeInTheDocument();
   });
 });
