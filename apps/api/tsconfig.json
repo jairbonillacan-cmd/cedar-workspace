@@ -1,4 +1,7 @@
 {
   "extends": "@cedar/config/tsconfig.worker.json",
-  "include": ["src"]
+  "compilerOptions": {
+    "types": ["./worker-configuration.d.ts"]
+  },
+  "include": ["src", "test", "worker-configuration.d.ts"]
 }

@@ -1,0 +1,107 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cedar-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cedar-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "cedar-media"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "USER_HUB",
+        "class_name": "UserHubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["UserHubDO"]
+    }
+  ],
+  // Non-secret runtime defaults.
+  // Secrets (BETTER_AUTH_SECRET, TOKEN_ENCRYPTION_KEY, GOOGLE_CLIENT_ID,
+  // GOOGLE_CLIENT_SECRET, OPENROUTER_API_KEY, TURNSTILE_SECRET_KEY,
+  // VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT) MUST live in
+  // apps/api/.dev.vars locally and via `wrangler secret put` in production.
+  "vars": {
+    "APP_ENV": "development",
+    "AI_PRIMARY_MODEL": "deepseek/deepseek-v4.1-flash",
+    "AI_FALLBACK_MODEL": "anthropic/claude-haiku-5.5",
+    "API_URL": "http://localhost:8787",
+    "WEB_URL": "http://localhost:5173"
+  }
+
+  // Production-only remote bindings (intentionally commented during Sprints 0-2
+  // so `wrangler dev --local` starts cleanly with zero remote Cloudflare auth).
+  // Uncomment and configure real resource IDs in Sprints 3-5, then run `pnpm --filter @cedar/api types`:
+  //
+  // "ai": {
+  //   "binding": "AI"
+  // },
+  // "vectorize": [
+  //   {
+  //     "binding": "NOTES_VECTOR_INDEX",
+  //     "index_name": "cedar-notes-bge-m3"
+  //   }
+  // ],
+  // "queues": {
+  //   "producers": [
+  //     {
+  //       "binding": "AI_PIPELINE_QUEUE",
+  //       "queue": "cedar-ai-pipeline"
+  //     },
+  //     {
+  //       "binding": "CALENDAR_SYNC_QUEUE",
+  //       "queue": "cedar-calendar-sync"
+  //     }
+  //   ],
+  //   "consumers": [
+  //     {
+  //       "queue": "cedar-ai-pipeline",
+  //       "max_batch_size": 5,
+  //       "max_retries": 3,
+  //       "dead_letter_queue": "cedar-ai-pipeline-dlq"
+  //     },
+  //     {
+  //       "queue": "cedar-calendar-sync",
+  //       "max_batch_size": 10,
+  //       "max_retries": 3,
+  //       "dead_letter_queue": "cedar-calendar-sync-dlq"
+  //     }
+  //   ]
+  // },
+  // "send_email": [
+  //   {
+  //     "name": "TRANSACTIONAL_EMAIL"
+  //   }
+  // ],
+  // "triggers": {
+  //   "crons": ["*/30 * * * *", "0 3 * * *"]
+  // }
+}

@@ -3,12 +3,29 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "types": "wrangler types",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests",
-    "lint": "biome check ."
+    "test": "vitest run",
+    "lint": "biome check .",
+    "db:migrate:local": "wrangler d1 migrations apply cedar-db --local",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@cedar/domain": "workspace:*",
+    "@cedar/i18n": "workspace:*",
+    "@hono/zod-validator": "^0.4.3",
+    "better-auth": "^1.2.8",
+    "drizzle-orm": "^0.43.1",
+    "hono": "^4.7.10",
+    "zod": "^3.24.2"
   },
   "devDependencies": {
     "@cedar/config": "workspace:*",
-    "typescript": "^5.8.2"
+    "@types/node": "^22.15.21",
+    "drizzle-kit": "^0.31.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.2.7",
+    "wrangler": "^4.18.0"
   }
 }
