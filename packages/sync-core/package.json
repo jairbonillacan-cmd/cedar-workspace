@@ -7,11 +7,16 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "lint": "biome check ."
+  },
+  "dependencies": {
+    "@cedar/domain": "workspace:*"
   },
   "devDependencies": {
     "@cedar/config": "workspace:*",
-    "typescript": "^5.8.2"
+    "fake-indexeddb": "^6.0.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.2.7"
   }
 }
