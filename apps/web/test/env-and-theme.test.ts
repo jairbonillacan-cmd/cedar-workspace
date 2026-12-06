@@ -293,12 +293,13 @@ describe('I18nProvider, RouterProvider, and client stubs', () => {
     expect(window.location.search).toBe('?view=week');
   });
 
-  it('provides clean Wave 1A placeholder clients wired to appEnv.apiUrl', async () => {
+  it('provides wired Cedar web clients targeting appEnv.apiUrl', () => {
     const clients = getWebClients();
-    expect(clients.isStub).toBe(true);
     expect(clients.apiClient.baseUrl).toBe(DEFAULT_API_URL);
+    expect(typeof clients.apiClient.auth.getSession).toBe('function');
+    expect(typeof clients.apiClient.sync.push).toBe('function');
     expect(clients.syncEngine.getSnapshot().state).toBe('idle');
-    await expect(clients.syncEngine.syncNow()).resolves.toMatchObject({ state: 'idle' });
+    expect(typeof clients.syncEngine.saveNoteLocal).toBe('function');
   });
 
   it('renders the App shell and switches to lazy routes', async () => {

@@ -1,202 +1,470 @@
-import type {
-  ConfirmAttachmentInput,
-  CreateNoteInput,
-  CreditLedgerEntry,
-  CreditSummary,
-  Note,
-  NoteAttachment,
-  PresignAttachmentInput,
-  PresignAttachmentResponse,
-  SyncHintEvent,
-  SyncPullResponse,
-  SyncPushRequest,
-  SyncPushResponse,
-  UpdateNoteInput,
-  UserProfile,
-} from '@cedar/domain';
-import { type ReactNode, createContext, createElement, useContext } from 'react';
+import {
+  type CedarApiClient,
+  type CedarApiClientOptions,
+  type CedarApiError,
+  createCedarApiClient,
+} from '@cedar/api-client';
+import { type SyncHintEvent, SyncHintEventSchema } from '@cedar/domain';
+import {
+  type CreateSyncEngineOptions,
+  InMemorySyncStorage,
+  IndexedDbSyncStorage,
+  type SyncEngine,
+  type SyncSnapshot,
+  type SyncStorageAdapter,
+  type SyncTransport,
+  createSyncEngine,
+} from '@cedar/sync-core';
+import {
+  type ReactNode,
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import { appEnv } from './env';
 
-export interface AuthSession {
-  readonly user: UserProfile;
-  readonly expiresAt: string;
+export type UnauthorizedListener = (error: CedarApiError) => void;
+
+export interface CreateWebApiClientOptions extends Omit<CedarApiClientOptions, 'baseUrl'> {
+  readonly baseUrl?: string;
 }
 
-export interface EmailSignInInput {
-  readonly email: string;
-  readonly password: string;
-  readonly turnstileToken?: string;
-}
-
-export interface EmailSignUpInput extends EmailSignInInput {
-  readonly name: string;
-}
-
-export interface PaginatedList<T> {
-  readonly items: readonly T[];
-  readonly nextCursor?: string | null;
-}
-
-export interface WebApiClient {
-  readonly baseUrl: string;
-  readonly health: {
-    readonly check: () => Promise<{ readonly ok: boolean }>;
-  };
-  readonly auth: {
-    readonly getSession: () => Promise<AuthSession | null>;
-    readonly signInEmail: (input: EmailSignInInput) => Promise<AuthSession>;
-    readonly signUpEmail: (
-      input: EmailSignUpInput,
-    ) => Promise<AuthSession | { readonly verificationRequired: true }>;
-    readonly signOut: () => Promise<void>;
-    readonly getGoogleSignInUrl: (callbackURL: string) => Promise<{ readonly url: string }>;
-  };
-  readonly credits: {
-    readonly getSummary: () => Promise<CreditSummary>;
-    readonly getLedger: (params?: {
-      readonly limit?: number;
-      readonly cursor?: string;
-    }) => Promise<PaginatedList<CreditLedgerEntry>>;
-  };
-  readonly notes: {
-    readonly list: (params?: {
-      readonly includeArchived?: boolean;
-      readonly limit?: number;
-      readonly cursor?: string;
-    }) => Promise<PaginatedList<Note>>;
-    readonly get: (noteId: string) => Promise<Note>;
-    readonly create: (input: CreateNoteInput) => Promise<Note>;
-    readonly update: (noteId: string, input: UpdateNoteInput) => Promise<Note>;
-    readonly remove: (noteId: string) => Promise<void>;
-  };
-  readonly attachments: {
-    readonly presign: (input: PresignAttachmentInput) => Promise<PresignAttachmentResponse>;
-    readonly uploadToPresignedUrl: (
-      uploadUrl: string,
-      body: Blob | ArrayBuffer,
-      headers: Record<string, string>,
-    ) => Promise<void>;
-    readonly confirm: (
-      attachmentId: string,
-      input: ConfirmAttachmentInput,
-    ) => Promise<NoteAttachment>;
-    readonly getContentUrl: (attachmentId: string) => string;
-    readonly remove: (attachmentId: string) => Promise<void>;
-  };
-  readonly sync: {
-    readonly push: (input: SyncPushRequest) => Promise<SyncPushResponse>;
-    readonly pull: (params?: {
-      readonly cursor?: number;
-      readonly limit?: number;
-    }) => Promise<SyncPullResponse>;
-  };
-}
-
-export type WebSyncState = 'idle' | 'syncing' | 'offline' | 'error' | 'quota_blocked';
-
-export interface WebSyncSnapshot {
-  readonly state: WebSyncState;
-  readonly cursor: number;
-  readonly pendingMutationsCount: number;
-  readonly pendingAttachmentsCount: number;
-  readonly lastSyncedAt: string | null;
-  readonly lastErrorCode: string | null;
-  readonly lastErrorMessage: string | null;
-}
-
-export type SyncListener = (snapshot: WebSyncSnapshot) => void;
-
-export interface WebSyncEngine {
-  readonly getSnapshot: () => WebSyncSnapshot;
-  readonly subscribe: (listener: SyncListener) => () => void;
-  readonly syncNow: () => Promise<WebSyncSnapshot>;
-  readonly handleSyncHint: (event: SyncHintEvent) => void;
-}
+export type WebSyncEngineOptions = Omit<CreateSyncEngineOptions, 'storage' | 'transport'>;
 
 export interface WebClients {
-  readonly apiClient: WebApiClient;
-  readonly syncEngine: WebSyncEngine;
-  readonly isStub: boolean;
+  readonly apiClient: CedarApiClient;
+  readonly syncEngine: SyncEngine;
+  readonly subscribeUnauthorized: (listener: UnauthorizedListener) => () => void;
+  readonly notifyUnauthorized: (error: CedarApiError) => void;
 }
 
-function unconfiguredMethod(scope: string): never {
-  throw new Error(
-    `Web client "${scope}" is a Wave 1A scaffold placeholder. Wire @cedar/api-client and @cedar/sync-core in Wave 2.`,
-  );
+export interface CreateWebClientsOptions {
+  readonly apiClient?: CedarApiClient;
+  readonly syncEngine?: SyncEngine;
+  readonly storage?: SyncStorageAdapter;
+  readonly apiClientOptions?: CreateWebApiClientOptions;
+  readonly syncEngineOptions?: WebSyncEngineOptions;
+  readonly onUnauthorized?: UnauthorizedListener;
+}
+
+export type SyncWebSocketState = 'connecting' | 'open' | 'reconnecting' | 'closed';
+
+export interface SyncWebSocketLike {
+  readonly readyState: number;
+  onopen: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  send?: (data: string) => void;
+  close: (code?: number, reason?: string) => void;
+}
+
+export type SyncWebSocketFactory = (url: string) => SyncWebSocketLike;
+
+export interface ConnectSyncWebSocketOptions {
+  readonly clientId?: string;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly jitterRatio?: number;
+  readonly maxRetries?: number;
+  readonly isOnline?: () => boolean;
+  readonly webSocketFactory?: SyncWebSocketFactory;
+  readonly onStateChange?: (state: SyncWebSocketState) => void;
+  readonly onUnauthorizedClose?: () => void;
+}
+
+export interface SyncWebSocketHandle {
+  readonly url: string;
+  readonly close: () => void;
+  readonly getState: () => SyncWebSocketState;
+}
+
+const DEFAULT_WS_BASE_DELAY_MS = 1_000;
+const DEFAULT_WS_MAX_DELAY_MS = 30_000;
+const DEFAULT_WS_JITTER_RATIO = 0.2;
+const WS_CLOSE_NORMAL = 1000;
+const WS_CLOSE_POLICY_VIOLATION = 1008;
+const WS_CLOSE_UNAUTHORIZED = 4401;
+
+function isBrowserOnline(): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+    return navigator.onLine;
+  }
+  return true;
+}
+
+function decodeWsMessageData(data: unknown): string | null {
+  if (typeof data === 'string') {
+    return data;
+  }
+  if (data instanceof ArrayBuffer) {
+    try {
+      return new TextDecoder().decode(data);
+    } catch {
+      return null;
+    }
+  }
+  if (ArrayBuffer.isView(data)) {
+    try {
+      return new TextDecoder().decode(data);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function createDefaultWebSyncStorage(): SyncStorageAdapter {
+  return typeof indexedDB !== 'undefined' ? new IndexedDbSyncStorage() : new InMemorySyncStorage();
 }
 
 /**
- * Placeholder API client stub preserving typed contracts until Wave 2 wires `@cedar/api-client`.
+ * Creates a typed Cedar API client configured for the web runtime (`credentials: 'include'`).
  */
-export function createPlaceholderApiClient(baseUrl: string = appEnv.apiUrl): WebApiClient {
-  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+export function createWebApiClient(options: CreateWebApiClientOptions = {}): CedarApiClient {
+  return createCedarApiClient({
+    ...options,
+    baseUrl: options.baseUrl ?? appEnv.apiUrl,
+  });
+}
 
+/**
+ * Adapts `CedarApiClient` sync and attachment endpoints to the `@cedar/sync-core` `SyncTransport` contract.
+ */
+export function createWebSyncTransport(apiClient: CedarApiClient): SyncTransport {
   return {
-    baseUrl: normalizedBaseUrl,
-    health: {
-      check: async () => unconfiguredMethod('health.check'),
-    },
-    auth: {
-      getSession: async () => unconfiguredMethod('auth.getSession'),
-      signInEmail: async () => unconfiguredMethod('auth.signInEmail'),
-      signUpEmail: async () => unconfiguredMethod('auth.signUpEmail'),
-      signOut: async () => unconfiguredMethod('auth.signOut'),
-      getGoogleSignInUrl: async () => unconfiguredMethod('auth.getGoogleSignInUrl'),
-    },
-    credits: {
-      getSummary: async () => unconfiguredMethod('credits.getSummary'),
-      getLedger: async () => unconfiguredMethod('credits.getLedger'),
-    },
-    notes: {
-      list: async () => unconfiguredMethod('notes.list'),
-      get: async () => unconfiguredMethod('notes.get'),
-      create: async () => unconfiguredMethod('notes.create'),
-      update: async () => unconfiguredMethod('notes.update'),
-      remove: async () => unconfiguredMethod('notes.remove'),
-    },
-    attachments: {
-      presign: async () => unconfiguredMethod('attachments.presign'),
-      uploadToPresignedUrl: async () => unconfiguredMethod('attachments.uploadToPresignedUrl'),
-      confirm: async () => unconfiguredMethod('attachments.confirm'),
-      getContentUrl: (attachmentId: string) =>
-        `${normalizedBaseUrl}/v1/attachments/${encodeURIComponent(attachmentId)}/content`,
-      remove: async () => unconfiguredMethod('attachments.remove'),
-    },
-    sync: {
-      push: async () => unconfiguredMethod('sync.push'),
-      pull: async () => unconfiguredMethod('sync.pull'),
-    },
+    push: (req) => apiClient.sync.push(req),
+    pull: (cursor) => apiClient.sync.pull({ cursor }),
+    presignAttachment: (input) => apiClient.attachments.presign(input),
+    uploadAttachment: (url, data, headers) =>
+      apiClient.attachments.uploadToPresignedUrl(url, data, headers),
+    confirmAttachment: (id, input) => apiClient.attachments.confirm(id, input),
   };
 }
 
 /**
- * Placeholder sync engine stub preserving reactive snapshot contracts until Wave 2 wires `@cedar/sync-core`.
+ * Creates an offline-first `SyncEngine` backed by IndexedDB in browsers (falling back to in-memory storage).
  */
-export function createPlaceholderSyncEngine(): WebSyncEngine {
-  const initialSnapshot: WebSyncSnapshot = Object.freeze({
-    state: 'idle',
-    cursor: 0,
-    pendingMutationsCount: 0,
-    pendingAttachmentsCount: 0,
-    lastSyncedAt: null,
-    lastErrorCode: null,
-    lastErrorMessage: null,
+export function createWebSyncEngine(
+  apiClient: CedarApiClient,
+  storage?: SyncStorageAdapter,
+  options?: WebSyncEngineOptions,
+): SyncEngine {
+  return createSyncEngine({
+    ...options,
+    storage: storage ?? createDefaultWebSyncStorage(),
+    transport: createWebSyncTransport(apiClient),
+    isOnline: options?.isOnline ?? isBrowserOnline,
   });
+}
 
-  const listeners = new Set<SyncListener>();
+/**
+ * Builds the `ws(s)://<apiHost>/v1/sync/ws` URL from an HTTP(S) or WS(S) API base URL.
+ */
+export function buildSyncWebSocketUrl(apiUrl: string, clientId?: string): string {
+  const fallbackBase =
+    typeof window !== 'undefined' && typeof window.location?.href === 'string'
+      ? window.location.href
+      : appEnv.apiUrl;
+  const parsed = new URL(apiUrl.trim() || fallbackBase, fallbackBase);
+
+  if (parsed.protocol === 'https:') {
+    parsed.protocol = 'wss:';
+  } else if (parsed.protocol === 'http:') {
+    parsed.protocol = 'ws:';
+  }
+
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = trimmedPath.endsWith('/v1/sync/ws') ? trimmedPath : `${trimmedPath}/v1/sync/ws`;
+
+  if (clientId !== undefined && clientId.trim().length > 0) {
+    parsed.searchParams.set('clientId', clientId.trim());
+  }
+
+  return parsed.toString();
+}
+
+/**
+ * Connects to `ws(s)://<apiHost>/v1/sync/ws`, validates incoming frames with `SyncHintEventSchema`,
+ * invokes `onHint`, and reconnects with exponential backoff until `.close()` is called.
+ */
+export function connectSyncWebSocket(
+  apiUrl: string,
+  onHint: (hint: SyncHintEvent) => void,
+  options: ConnectSyncWebSocketOptions = {},
+): SyncWebSocketHandle {
+  const wsUrl = buildSyncWebSocketUrl(apiUrl, options.clientId);
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? DEFAULT_WS_BASE_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? DEFAULT_WS_MAX_DELAY_MS);
+  const jitterRatio = Math.min(1, Math.max(0, options.jitterRatio ?? DEFAULT_WS_JITTER_RATIO));
+  const maxRetries = options.maxRetries ?? Number.POSITIVE_INFINITY;
+  const checkOnline = options.isOnline ?? isBrowserOnline;
+  const createSocket: SyncWebSocketFactory | null =
+    options.webSocketFactory ??
+    (typeof globalThis.WebSocket === 'function'
+      ? (targetUrl: string) => new globalThis.WebSocket(targetUrl)
+      : null);
+
+  let state: SyncWebSocketState = 'closed';
+  let disposed = false;
+  let retryAttempt = 0;
+  let activeSocket: SyncWebSocketLike | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let waitingForOnline = false;
+
+  function setState(next: SyncWebSocketState): void {
+    if (state !== next) {
+      state = next;
+      options.onStateChange?.(next);
+    }
+  }
+
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function handleWindowOnline(): void {
+    if (!waitingForOnline || disposed) {
+      return;
+    }
+    detachOnlineListener();
+    clearReconnectTimer();
+    openSocket();
+  }
+
+  function attachOnlineListener(): void {
+    if (waitingForOnline || typeof window === 'undefined') {
+      return;
+    }
+    waitingForOnline = true;
+    window.addEventListener('online', handleWindowOnline);
+  }
+
+  function detachOnlineListener(): void {
+    if (!waitingForOnline || typeof window === 'undefined') {
+      return;
+    }
+    waitingForOnline = false;
+    window.removeEventListener('online', handleWindowOnline);
+  }
+
+  function detachSocket(socket: SyncWebSocketLike): void {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+  }
+
+  function computeReconnectDelay(): number {
+    const raw = Math.min(maxDelayMs, baseDelayMs * 2 ** retryAttempt);
+    retryAttempt += 1;
+    if (jitterRatio <= 0 || raw <= 0) {
+      return Math.round(raw);
+    }
+    const factor = 1 + (Math.random() * 2 - 1) * jitterRatio;
+    return Math.max(0, Math.round(raw * factor));
+  }
+
+  function scheduleReconnect(): void {
+    if (disposed || createSocket === null) {
+      setState('closed');
+      return;
+    }
+    if (retryAttempt >= maxRetries) {
+      setState('closed');
+      return;
+    }
+
+    setState('reconnecting');
+
+    if (!checkOnline()) {
+      attachOnlineListener();
+      return;
+    }
+
+    const delayMs = computeReconnectDelay();
+    clearReconnectTimer();
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (disposed) {
+        return;
+      }
+      if (!checkOnline()) {
+        attachOnlineListener();
+        return;
+      }
+      openSocket();
+    }, delayMs);
+  }
+
+  function openSocket(): void {
+    if (disposed || createSocket === null) {
+      setState('closed');
+      return;
+    }
+
+    if (!checkOnline()) {
+      setState('reconnecting');
+      attachOnlineListener();
+      return;
+    }
+
+    setState('connecting');
+
+    let socket: SyncWebSocketLike;
+    try {
+      socket = createSocket(wsUrl);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+
+    activeSocket = socket;
+
+    socket.onopen = () => {
+      if (disposed || activeSocket !== socket) {
+        return;
+      }
+      retryAttempt = 0;
+      setState('open');
+    };
+
+    socket.onmessage = (event) => {
+      if (disposed || activeSocket !== socket) {
+        return;
+      }
+      const raw = decodeWsMessageData(event.data);
+      if (raw === null) {
+        return;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith('{')) {
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+
+      const validated = SyncHintEventSchema.safeParse(parsed);
+      if (validated.success) {
+        onHint(validated.data);
+      }
+    };
+
+    socket.onerror = () => {
+      // Wait for onclose to schedule reconnect without duplicating timers.
+    };
+
+    socket.onclose = (event) => {
+      if (activeSocket === socket) {
+        detachSocket(socket);
+        activeSocket = null;
+      }
+
+      if (disposed) {
+        setState('closed');
+        return;
+      }
+
+      const closeCode = typeof event?.code === 'number' ? event.code : 0;
+      if (closeCode === WS_CLOSE_UNAUTHORIZED || closeCode === WS_CLOSE_POLICY_VIOLATION) {
+        setState('closed');
+        options.onUnauthorizedClose?.();
+        return;
+      }
+
+      scheduleReconnect();
+    };
+  }
+
+  function close(): void {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    clearReconnectTimer();
+    detachOnlineListener();
+
+    const socket = activeSocket;
+    activeSocket = null;
+    if (socket !== null) {
+      detachSocket(socket);
+      try {
+        socket.close(WS_CLOSE_NORMAL, 'Client disconnect');
+      } catch {
+        // Ignore close errors on already-closing or uninitialized sockets.
+      }
+    }
+
+    setState('closed');
+  }
+
+  if (createSocket !== null) {
+    openSocket();
+  }
 
   return {
-    getSnapshot: () => initialSnapshot,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    syncNow: async () => initialSnapshot,
-    handleSyncHint: () => {
-      // No-op until Wave 2 wires @cedar/sync-core.
-    },
+    url: wsUrl,
+    close,
+    getState: () => state,
+  };
+}
+
+/**
+ * Constructs a coordinated pair of `CedarApiClient` and `SyncEngine` with shared 401 notification pub/sub.
+ */
+export function createWebClients(options: CreateWebClientsOptions = {}): WebClients {
+  const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+  const notifyUnauthorized: UnauthorizedListener = (error) => {
+    options.onUnauthorized?.(error);
+    for (const listener of unauthorizedListeners) {
+      try {
+        listener(error);
+      } catch {
+        // Never allow one unauthorized listener to mask others.
+      }
+    }
+  };
+
+  const subscribeUnauthorized = (listener: UnauthorizedListener): (() => void) => {
+    unauthorizedListeners.add(listener);
+    return () => {
+      unauthorizedListeners.delete(listener);
+    };
+  };
+
+  const apiClient =
+    options.apiClient ??
+    createWebApiClient({
+      ...options.apiClientOptions,
+      onUnauthorized: (error) => {
+        options.apiClientOptions?.onUnauthorized?.(error);
+        notifyUnauthorized(error);
+      },
+    });
+
+  const syncEngine =
+    options.syncEngine ??
+    createWebSyncEngine(apiClient, options.storage, options.syncEngineOptions);
+
+  return {
+    apiClient,
+    syncEngine,
+    subscribeUnauthorized,
+    notifyUnauthorized,
   };
 }
 
@@ -204,11 +472,7 @@ let singletonClients: WebClients | null = null;
 
 export function getWebClients(): WebClients {
   if (!singletonClients) {
-    singletonClients = {
-      apiClient: createPlaceholderApiClient(appEnv.apiUrl),
-      syncEngine: createPlaceholderSyncEngine(),
-      isStub: true,
-    };
+    singletonClients = createWebClients();
   }
   return singletonClients;
 }
@@ -225,11 +489,87 @@ const ClientsContext = createContext<WebClients | null>(null);
 
 export interface ClientsProviderProps {
   readonly clients?: WebClients;
+  readonly apiClient?: CedarApiClient;
+  readonly syncEngine?: SyncEngine;
+  readonly storage?: SyncStorageAdapter;
+  readonly apiClientOptions?: CreateWebApiClientOptions;
+  readonly syncEngineOptions?: WebSyncEngineOptions;
+  readonly onUnauthorized?: UnauthorizedListener;
   readonly children?: ReactNode;
 }
 
-export function ClientsProvider({ clients, children }: ClientsProviderProps): ReactNode {
-  const value = clients ?? getWebClients();
+export function ClientsProvider({
+  clients,
+  apiClient,
+  syncEngine,
+  storage,
+  apiClientOptions,
+  syncEngineOptions,
+  onUnauthorized,
+  children,
+}: ClientsProviderProps): ReactNode {
+  const hasOverrides =
+    apiClient !== undefined ||
+    syncEngine !== undefined ||
+    storage !== undefined ||
+    apiClientOptions !== undefined ||
+    syncEngineOptions !== undefined;
+
+  const value = useMemo<WebClients>(() => {
+    if (clients !== undefined) {
+      return clients;
+    }
+    if (!hasOverrides) {
+      return getWebClients();
+    }
+    return createWebClients({
+      apiClient,
+      syncEngine,
+      storage,
+      apiClientOptions,
+      syncEngineOptions,
+    });
+  }, [clients, hasOverrides, apiClient, syncEngine, storage, apiClientOptions, syncEngineOptions]);
+
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
+
+  useEffect(() => {
+    return value.subscribeUnauthorized((error) => {
+      onUnauthorizedRef.current?.(error);
+    });
+  }, [value]);
+
+  useEffect(() => {
+    if (typeof value.syncEngine.initialize === 'function') {
+      void value.syncEngine.initialize().catch(() => undefined);
+    }
+  }, [value.syncEngine]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+
+    const handleOnline = (): void => {
+      void value.syncEngine.syncNow().catch(() => undefined);
+    };
+
+    const handleOffline = (): void => {
+      if (typeof value.syncEngine.initialize === 'function') {
+        void value.syncEngine.initialize().catch(() => undefined);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [value.syncEngine]);
+
   return createElement(ClientsContext.Provider, { value }, children);
 }
 
@@ -238,10 +578,32 @@ export function useClients(): WebClients {
   return context ?? getWebClients();
 }
 
-export function useApiClient(): WebApiClient {
+export function useApiClient(): CedarApiClient {
   return useClients().apiClient;
 }
 
-export function useSyncEngine(): WebSyncEngine {
+export function useSyncEngine(): SyncEngine {
   return useClients().syncEngine;
 }
+
+export function useSyncSnapshot(): SyncSnapshot {
+  const syncEngine = useSyncEngine();
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => syncEngine.subscribe(() => onStoreChange()),
+    [syncEngine],
+  );
+  const getSnapshot = useCallback(() => syncEngine.getSnapshot(), [syncEngine]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export type {
+  CedarApiClient,
+  CedarApiClientOptions,
+  CedarApiError,
+  SyncEngine,
+  SyncSnapshot,
+  SyncStorageAdapter,
+  SyncTransport,
+};
