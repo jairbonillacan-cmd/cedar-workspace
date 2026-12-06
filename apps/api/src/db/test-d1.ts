@@ -5,10 +5,9 @@ import path from 'node:path';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-interface ExtendedStatementSync extends StatementSync {
+type ExtendedStatementSync = StatementSync & {
   setReturnArrays?(enabled: boolean): void;
-  columns?(): ReadonlyArray<{ readonly name: string }>;
-}
+};
 
 interface RawExecutionOutput {
   columnNames: string[];
