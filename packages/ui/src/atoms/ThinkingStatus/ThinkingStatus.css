@@ -40,7 +40,7 @@
   }
 
   .cedar-thinking__idle-text {
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 }
 

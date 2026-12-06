@@ -120,7 +120,7 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
@@ -153,19 +153,19 @@
 .cedar-attachment-card__status[data-status="processed"] {
   background-color: var(--status-success-soft);
   border-color: color-mix(in srgb, var(--status-success) 24%, transparent);
-  color: var(--status-success);
+  color: color-mix(in srgb, var(--status-success) 84%, var(--text-primary));
 }
 
 .cedar-attachment-card__status[data-status="failed"] {
   background-color: var(--status-danger-soft);
   border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
-  color: var(--status-danger);
+  color: color-mix(in srgb, var(--status-danger) 85%, var(--text-primary));
 }
 
 .cedar-attachment-card__status[data-status="quota_blocked"] {
   background-color: var(--status-warning-soft);
   border-color: color-mix(in srgb, var(--status-warning) 24%, transparent);
-  color: var(--status-warning);
+  color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
 }
 
 .cedar-attachment-card__status-spinner {
@@ -238,6 +238,6 @@
   }
 
   .cedar-attachment-card__status-spinner {
-    animation-duration: 6000ms;
+    animation: none;
   }
 }

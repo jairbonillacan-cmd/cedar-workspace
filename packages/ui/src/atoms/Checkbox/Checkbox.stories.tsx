@@ -5,6 +5,7 @@ import { Checkbox } from './Checkbox';
 const meta = {
   title: 'Atoms/Checkbox',
   component: Checkbox,
+  tags: ['autodocs'],
   args: {
     label: 'Confirmar fecha de entrega con el equipo',
     description: 'Jueves 10:30 · Vinculada a nota de producto',

@@ -6,6 +6,7 @@ import { BottomSheet, BottomSheetClose } from './BottomSheet';
 const meta = {
   title: 'Molecules/BottomSheet',
   component: BottomSheet,
+  tags: ['autodocs'],
   parameters: {
     layout: 'centered',
     viewport: {
@@ -75,7 +76,7 @@ function QuickCaptureSheetDemo() {
       open={open}
       onOpenChange={setOpen}
       title="Captura rápida"
-      description="Guarda una idea sin salir de la vista actual."
+      description="Guarda una idea sin salir de la vista actual"
       trigger={
         <button type="button" className="cedar-pressable cedar-focus-ring" style={primaryBtnStyle}>
           Abrir captura rápida
@@ -141,7 +142,7 @@ export const OpenMobilePreview: Story = {
     <BottomSheet
       defaultOpen
       title="Propuestas detectadas"
-      description="Revisa los elementos extraídos antes de confirmarlos."
+      description="Revisa los elementos extraídos antes de confirmarlos"
       trigger={
         <button
           type="button"

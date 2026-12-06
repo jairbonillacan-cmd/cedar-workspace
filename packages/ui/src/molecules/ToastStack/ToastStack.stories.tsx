@@ -5,6 +5,7 @@ import { type ToastItem, ToastStack, useToastQueue } from './ToastStack';
 const meta = {
   title: 'Molecules/ToastStack',
   component: ToastStack,
+  tags: ['autodocs'],
   parameters: {
     layout: 'fullscreen',
   },

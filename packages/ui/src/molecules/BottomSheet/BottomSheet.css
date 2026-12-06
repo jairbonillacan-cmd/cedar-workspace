@@ -90,6 +90,11 @@
   }
 }
 
+.cedar-sheet-content:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .cedar-sheet-content.cedar-sheet-slide[data-state="open"] {
   animation: cedar-sheet-enter var(--dur-slow) var(--ease-drawer) forwards;
 }

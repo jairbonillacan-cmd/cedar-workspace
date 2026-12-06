@@ -5,6 +5,7 @@ import { Toggle } from './Toggle';
 const meta = {
   title: 'Atoms/Toggle',
   component: Toggle,
+  tags: ['autodocs'],
   args: {
     label: 'Planear con IA',
     description: 'Detecta tareas, fechas y recordatorios al guardar la nota',

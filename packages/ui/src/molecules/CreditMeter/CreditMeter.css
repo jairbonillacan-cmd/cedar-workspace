@@ -47,7 +47,7 @@
 }
 
 .cedar-credit-meter[data-tone="low"] .cedar-credit-meter__compact-value {
-  color: var(--status-warning);
+  color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
 }
 
 .cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__compact-value {
@@ -114,7 +114,7 @@
 .cedar-credit-meter__plan-badge[data-plan="pro"] {
   background-color: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
-  color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
 }
 
 .cedar-credit-meter__section {
@@ -148,7 +148,7 @@
 }
 
 .cedar-credit-meter[data-tone="low"] .cedar-credit-meter__value--credits {
-  color: var(--status-warning);
+  color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
 }
 
 .cedar-credit-meter[data-tone="depleted"] .cedar-credit-meter__value--credits {
@@ -260,7 +260,7 @@
 .cedar-credit-meter__notice[data-tone="low"] {
   background-color: var(--status-warning-soft);
   border-color: color-mix(in srgb, var(--status-warning) 28%, transparent);
-  color: var(--status-warning);
+  color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
 }
 
 .cedar-credit-meter__notice[data-tone="depleted"] {
@@ -291,7 +291,7 @@
 .cedar-credit-meter__reset {
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .cedar-credit-meter__action {

@@ -5,6 +5,7 @@ import { ModalDialog, ModalDialogClose, type ModalDialogSize } from './ModalDial
 const meta = {
   title: 'Molecules/ModalDialog',
   component: ModalDialog,
+  tags: ['autodocs'],
   parameters: {
     layout: 'centered',
   },
@@ -61,7 +62,7 @@ function SizeShowcaseDemo({ size = 'md' }: { size?: ModalDialogSize }) {
       onOpenChange={setOpen}
       size={size}
       title="Editar tarea programada"
-      description="Ajusta el horario y las notas vinculadas antes de sincronizar."
+      description="Ajusta el horario y las notas vinculadas antes de sincronizar"
       trigger={
         <button
           type="button"
@@ -146,7 +147,7 @@ export const SmallConfirmation: Story = {
       defaultOpen
       size="sm"
       title="Mover nota a la papelera"
-      description="Las tareas ya aceptadas permanecerán en tu lista sin cambios."
+      description="Las tareas ya aceptadas permanecerán en tu lista sin cambios"
       trigger={
         <button
           type="button"

@@ -6,6 +6,7 @@ import { Input } from './Input';
 const meta = {
   title: 'Atoms/Input',
   component: Input,
+  tags: ['autodocs'],
   args: {
     label: 'Título de tarea',
     placeholder: 'Revisar presupuesto trimestral',

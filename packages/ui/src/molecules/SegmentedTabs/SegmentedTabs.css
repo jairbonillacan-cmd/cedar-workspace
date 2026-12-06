@@ -149,7 +149,7 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   background-color: transparent;
   transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
     var(--ease-out);

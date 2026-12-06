@@ -69,12 +69,17 @@
   }
 }
 
+.cedar-dropdown-content:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .cedar-dropdown-content[data-state="open"] {
-  animation: cedar-dropdown-in 150ms var(--ease-out) forwards;
+  animation: cedar-dropdown-in var(--dur-fast) var(--ease-out) forwards;
 }
 
 .cedar-dropdown-content[data-state="closed"] {
-  animation: cedar-dropdown-out 120ms var(--ease-out) forwards;
+  animation: cedar-dropdown-out var(--dur-micro) var(--ease-out) forwards;
 }
 
 .cedar-dropdown-item {
@@ -173,7 +178,7 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -188,7 +193,7 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   font-weight: var(--font-weight-medium);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -214,5 +219,12 @@
 
   .cedar-dropdown-item:active:not([data-disabled]) {
     transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .cedar-dropdown-item[data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

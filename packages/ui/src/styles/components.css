@@ -92,3 +92,10 @@
     -webkit-tap-highlight-color: transparent;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-interactive-row,
+  .cedar-source-highlight {
+    transition: none;
+  }
+}

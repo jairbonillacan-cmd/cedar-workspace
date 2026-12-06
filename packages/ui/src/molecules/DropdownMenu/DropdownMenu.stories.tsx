@@ -16,6 +16,7 @@ import {
 const meta = {
   title: 'Molecules/DropdownMenu',
   component: DropdownMenu,
+  tags: ['autodocs'],
   parameters: {
     layout: 'centered',
   },

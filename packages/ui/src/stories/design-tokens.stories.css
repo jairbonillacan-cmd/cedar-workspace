@@ -445,3 +445,12 @@
     gap: var(--space-1);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-doc-primary-btn,
+  .cedar-doc-secondary-btn,
+  .cedar-doc-demo-input,
+  .cedar-doc-check-btn {
+    transition: none;
+  }
+}

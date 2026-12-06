@@ -266,7 +266,7 @@
   .cedar-voice-capsule__icon-slot[data-icon="play"] {
   opacity: 0;
   filter: blur(var(--blur-subtle));
-  transform: scale(0.75);
+  transform: scale(0.92);
 }
 
 .cedar-voice-capsule__spinner {
@@ -372,6 +372,6 @@
   }
 
   .cedar-voice-capsule__spinner {
-    animation-duration: 6000ms;
+    animation: none;
   }
 }

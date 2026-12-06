@@ -5,6 +5,7 @@ import { Textarea } from './Textarea';
 const meta = {
   title: 'Atoms/Textarea',
   component: Textarea,
+  tags: ['autodocs'],
   args: {
     label: 'Descripción de la tarea',
     placeholder: 'Añade contexto, acuerdos o pasos pendientes',

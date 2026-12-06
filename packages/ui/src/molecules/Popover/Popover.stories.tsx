@@ -14,6 +14,7 @@ import {
 const meta = {
   title: 'Molecules/Popover',
   component: Popover,
+  tags: ['autodocs'],
   parameters: {
     layout: 'centered',
   },
@@ -103,7 +104,7 @@ function SchedulePopoverDemo() {
                     style={{
                       fontFamily: 'var(--font-mono)',
                       fontSize: 'var(--text-xs)',
-                      color: 'var(--text-muted)',
+                      color: 'var(--text-secondary)',
                     }}
                   >
                     {slot.time}
@@ -143,7 +144,7 @@ export const OpenWithArrow: Story = {
           <PopoverHeader>
             <PopoverTitle>Disponibilidad de calendario</PopoverTitle>
             <PopoverDescription>
-              Muestra eventos internos y bloques sincronizados en la vista semanal.
+              Muestra eventos internos y bloques sincronizados en la vista semanal
             </PopoverDescription>
           </PopoverHeader>
           <div

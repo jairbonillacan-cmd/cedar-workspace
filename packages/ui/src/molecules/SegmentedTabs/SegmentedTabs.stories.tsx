@@ -28,6 +28,7 @@ const LAYOUT_OPTIONS: readonly SegmentedTabOption<TaskLayout>[] = [
 const meta = {
   title: 'Molecules/SegmentedTabs',
   component: SegmentedTabs,
+  tags: ['autodocs'],
   parameters: {
     layout: 'centered',
   },

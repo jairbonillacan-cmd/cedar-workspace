@@ -48,11 +48,11 @@
 }
 
 .cedar-modal-overlay[data-state="open"] {
-  animation: cedar-modal-backdrop-in 200ms var(--ease-out) forwards;
+  animation: cedar-modal-backdrop-in var(--dur-base) var(--ease-out) forwards;
 }
 
 .cedar-modal-overlay[data-state="closed"] {
-  animation: cedar-modal-backdrop-out 140ms var(--ease-out) forwards;
+  animation: cedar-modal-backdrop-out var(--dur-fast) var(--ease-out) forwards;
 }
 
 .cedar-modal-content {
@@ -100,12 +100,17 @@
   width: min(46rem, calc(100vw - var(--space-8)));
 }
 
+.cedar-modal-content:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .cedar-modal-content[data-state="open"] {
-  animation: cedar-modal-panel-in 200ms var(--ease-out) forwards;
+  animation: cedar-modal-panel-in var(--dur-base) var(--ease-out) forwards;
 }
 
 .cedar-modal-content[data-state="closed"] {
-  animation: cedar-modal-panel-out 140ms var(--ease-out) forwards;
+  animation: cedar-modal-panel-out var(--dur-fast) var(--ease-out) forwards;
 }
 
 .cedar-modal-header {

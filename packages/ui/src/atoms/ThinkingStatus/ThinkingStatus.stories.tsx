@@ -39,20 +39,25 @@ export const AllStates: Story = {
 
 export const InteractiveFlow: Story = {
   render: function InteractiveThinkingFlow() {
-    const order: readonly ThinkingState[] = ['idle', 'thinking', 'reconciling', 'done'];
+    const options: ReadonlyArray<{ state: ThinkingState; label: string }> = [
+      { state: 'idle', label: 'En espera' },
+      { state: 'thinking', label: 'Analizando' },
+      { state: 'reconciling', label: 'Reconciliando' },
+      { state: 'done', label: 'Listo' },
+    ];
     const [state, setState] = useState<ThinkingState>('thinking');
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-          {order.map((nextState) => (
+          {options.map((option) => (
             <Button
-              key={nextState}
+              key={option.state}
               size="sm"
-              variant={state === nextState ? 'primary' : 'secondary'}
-              onClick={() => setState(nextState)}
+              variant={state === option.state ? 'primary' : 'secondary'}
+              onClick={() => setState(option.state)}
             >
-              {nextState}
+              {option.label}
             </Button>
           ))}
         </div>
