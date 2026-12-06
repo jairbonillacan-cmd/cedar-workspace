@@ -1,12 +1,12 @@
-import { z } from "zod";
-import { IdSchema, IsoDateTimeSchema } from "./common";
+import { z } from 'zod';
+import { IdSchema, IsoDateTimeSchema } from './common';
 
 export const PeriodYmSchema = z
   .string()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Period must use YYYY-MM format");
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Period must use YYYY-MM format');
 export type PeriodYm = z.infer<typeof PeriodYmSchema>;
 
-export const PlanCodeSchema = z.enum(["beta_free", "pro"]);
+export const PlanCodeSchema = z.enum(['beta_free', 'pro']);
 export type PlanCode = z.infer<typeof PlanCodeSchema>;
 
 export const PlanDefinitionSchema = z.object({
@@ -20,14 +20,14 @@ export type PlanDefinition = z.infer<typeof PlanDefinitionSchema>;
 
 export const PLAN_DEFAULTS: Readonly<Record<PlanCode, PlanDefinition>> = {
   beta_free: {
-    code: "beta_free",
+    code: 'beta_free',
     monthlyCredits: 100,
     maxStorageMb: 150,
     maxCalendars: 1,
     maxVoiceSecondsPerNote: 300,
   },
   pro: {
-    code: "pro",
+    code: 'pro',
     monthlyCredits: 2000,
     maxStorageMb: 5120,
     maxCalendars: 5,
@@ -36,19 +36,19 @@ export const PLAN_DEFAULTS: Readonly<Record<PlanCode, PlanDefinition>> = {
 };
 
 export const CreditActionTypeSchema = z.enum([
-  "text_extract",
-  "reconcile",
-  "voice_stt",
-  "image_vision",
-  "pdf_digital",
-  "pdf_scanned",
-  "refund",
-  "monthly_grant",
-  "topup",
+  'text_extract',
+  'reconcile',
+  'voice_stt',
+  'image_vision',
+  'pdf_digital',
+  'pdf_scanned',
+  'refund',
+  'monthly_grant',
+  'topup',
 ]);
 export type CreditActionType = z.infer<typeof CreditActionTypeSchema>;
 
-export const CreditLedgerStatusSchema = z.enum(["reserved", "settled", "refunded"]);
+export const CreditLedgerStatusSchema = z.enum(['reserved', 'settled', 'refunded']);
 export type CreditLedgerStatus = z.infer<typeof CreditLedgerStatusSchema>;
 
 export const CreditBalanceSchema = z.object({
@@ -109,15 +109,15 @@ export const CREDIT_WEIGHTS = {
   MAX_PDF_PAGES: 15,
 } as const;
 
-export const CreditCalculationInputSchema = z.discriminatedUnion("actionType", [
+export const CreditCalculationInputSchema = z.discriminatedUnion('actionType', [
   z.object({
-    actionType: z.literal("text_extract"),
+    actionType: z.literal('text_extract'),
   }),
   z.object({
-    actionType: z.literal("reconcile"),
+    actionType: z.literal('reconcile'),
   }),
   z.object({
-    actionType: z.literal("voice_stt"),
+    actionType: z.literal('voice_stt'),
     voiceSeconds: z
       .number()
       .finite()
@@ -128,7 +128,7 @@ export const CreditCalculationInputSchema = z.discriminatedUnion("actionType", [
       ),
   }),
   z.object({
-    actionType: z.literal("image_vision"),
+    actionType: z.literal('image_vision'),
     imageCount: z
       .number()
       .int()
@@ -139,11 +139,11 @@ export const CreditCalculationInputSchema = z.discriminatedUnion("actionType", [
       ),
   }),
   z.object({
-    actionType: z.literal("pdf_digital"),
+    actionType: z.literal('pdf_digital'),
     pageCount: z.number().int().min(1).max(CREDIT_WEIGHTS.MAX_PDF_PAGES).optional(),
   }),
   z.object({
-    actionType: z.literal("pdf_scanned"),
+    actionType: z.literal('pdf_scanned'),
     pageCount: z
       .number()
       .int()
@@ -160,11 +160,11 @@ export function calculateRequiredCredits(input: CreditCalculationInput): number 
   const parsed = CreditCalculationInputSchema.parse(input);
 
   switch (parsed.actionType) {
-    case "text_extract":
+    case 'text_extract':
       return CREDIT_WEIGHTS.TEXT_EXTRACT;
-    case "reconcile":
+    case 'reconcile':
       return CREDIT_WEIGHTS.RECONCILE;
-    case "voice_stt": {
+    case 'voice_stt': {
       const minutes = Math.ceil(parsed.voiceSeconds / 60);
       const clampedMinutes = Math.min(
         CREDIT_WEIGHTS.MAX_VOICE_CREDITS,
@@ -172,11 +172,11 @@ export function calculateRequiredCredits(input: CreditCalculationInput): number 
       );
       return clampedMinutes * CREDIT_WEIGHTS.VOICE_PER_MINUTE;
     }
-    case "image_vision":
+    case 'image_vision':
       return parsed.imageCount * CREDIT_WEIGHTS.IMAGE_VISION;
-    case "pdf_digital":
+    case 'pdf_digital':
       return CREDIT_WEIGHTS.PDF_DIGITAL;
-    case "pdf_scanned":
+    case 'pdf_scanned':
       return (
         Math.ceil(parsed.pageCount / CREDIT_WEIGHTS.PDF_SCANNED_PAGE_CHUNK) *
         CREDIT_WEIGHTS.PDF_SCANNED_PER_5_PAGES
@@ -191,7 +191,7 @@ export interface RemainingCredits {
 }
 
 export function getRemainingCredits(
-  balance: Pick<CreditBalance, "monthlyAllowance" | "monthlyUsed" | "topupBalance">,
+  balance: Pick<CreditBalance, 'monthlyAllowance' | 'monthlyUsed' | 'topupBalance'>,
 ): RemainingCredits {
   const monthlyRemaining = Math.max(0, balance.monthlyAllowance - balance.monthlyUsed);
   const topupBalance = Math.max(0, balance.topupBalance);

@@ -1,16 +1,16 @@
-import { z } from "zod";
-import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from "./common";
+import { z } from 'zod';
+import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from './common';
 
 export const SyncEntityTypeSchema = z.enum([
-  "note",
-  "task",
-  "subtask",
-  "calendar_event",
-  "in_mind",
+  'note',
+  'task',
+  'subtask',
+  'calendar_event',
+  'in_mind',
 ]);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
 
-export const SyncOpSchema = z.enum(["upsert", "delete"]);
+export const SyncOpSchema = z.enum(['upsert', 'delete']);
 export type SyncOp = z.infer<typeof SyncOpSchema>;
 
 export const SyncMutationSchema = z
@@ -24,11 +24,11 @@ export const SyncMutationSchema = z
     clientUpdatedAt: IsoDateTimeSchema,
   })
   .superRefine((data, ctx) => {
-    if (data.op === "upsert" && data.payload === undefined) {
+    if (data.op === 'upsert' && data.payload === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["payload"],
-        message: "payload is required for upsert mutations",
+        path: ['payload'],
+        message: 'payload is required for upsert mutations',
       });
     }
   });
@@ -41,11 +41,11 @@ export const SyncPushRequestSchema = z.object({
 export type SyncPushRequest = z.infer<typeof SyncPushRequestSchema>;
 
 export const SyncPushItemStatusSchema = z.enum([
-  "applied",
-  "duplicate",
-  "conflict_resolved",
-  "quota_blocked",
-  "rejected",
+  'applied',
+  'duplicate',
+  'conflict_resolved',
+  'quota_blocked',
+  'rejected',
 ]);
 export type SyncPushItemStatus = z.infer<typeof SyncPushItemStatusSchema>;
 
@@ -91,7 +91,7 @@ export const SyncPullResponseSchema = z.object({
 export type SyncPullResponse = z.infer<typeof SyncPullResponseSchema>;
 
 export const SyncHintEventSchema = z.object({
-  type: z.literal("SYNC_HINT"),
+  type: z.literal('SYNC_HINT'),
   seq: z.number().int().nonnegative(),
   entityType: SyncEntityTypeSchema.optional(),
   entityId: IdSchema.optional(),

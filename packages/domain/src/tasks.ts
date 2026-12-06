@@ -1,10 +1,10 @@
-import { z } from "zod";
-import { IdSchema, IsoDateTimeSchema } from "./common";
+import { z } from 'zod';
+import { IdSchema, IsoDateTimeSchema } from './common';
 
-export const TaskStatusSchema = z.enum(["proposed", "todo", "in_progress", "done", "dismissed"]);
+export const TaskStatusSchema = z.enum(['proposed', 'todo', 'in_progress', 'done', 'dismissed']);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
-export const TaskPrioritySchema = z.enum(["low", "medium", "high"]);
+export const TaskPrioritySchema = z.enum(['low', 'medium', 'high']);
 export type TaskPriority = z.infer<typeof TaskPrioritySchema>;
 
 export const SubtaskSchema = z.object({

@@ -59,34 +59,22 @@ const SECRET_RULES = [
   {
     id: 'secret-openai',
     label: 'OpenAI API key',
-    regex: new RegExp(
-      `(?<![A-Za-z0-9_-])${['sk', 'proj', ''].join('-')}[A-Za-z0-9_-]{4,}`,
-      'g',
-    ),
+    regex: new RegExp(`(?<![A-Za-z0-9_-])${['sk', 'proj', ''].join('-')}[A-Za-z0-9_-]{4,}`, 'g'),
   },
   {
     id: 'secret-anthropic',
     label: 'Anthropic API key',
-    regex: new RegExp(
-      `(?<![A-Za-z0-9_-])${['sk', 'ant', ''].join('-')}[A-Za-z0-9_-]{4,}`,
-      'g',
-    ),
+    regex: new RegExp(`(?<![A-Za-z0-9_-])${['sk', 'ant', ''].join('-')}[A-Za-z0-9_-]{4,}`, 'g'),
   },
   {
     id: 'secret-google-oauth',
     label: 'Google OAuth client secret',
-    regex: new RegExp(
-      `(?<![A-Za-z0-9_-])${['GOC', 'SPX', '-'].join('')}[A-Za-z0-9_-]{4,}`,
-      'g',
-    ),
+    regex: new RegExp(`(?<![A-Za-z0-9_-])${['GOC', 'SPX', '-'].join('')}[A-Za-z0-9_-]{4,}`, 'g'),
   },
   {
     id: 'secret-google-api',
     label: 'Google API key',
-    regex: new RegExp(
-      `(?<![A-Za-z0-9_-])${['AI', 'za'].join('')}[0-9A-Za-z_-]{20,}`,
-      'g',
-    ),
+    regex: new RegExp(`(?<![A-Za-z0-9_-])${['AI', 'za'].join('')}[0-9A-Za-z_-]{20,}`, 'g'),
   },
   {
     id: 'secret-private-key',

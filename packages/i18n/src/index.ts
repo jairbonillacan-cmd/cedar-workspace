@@ -4,17 +4,17 @@ export {
   formatRelativeDate,
   formatShortDateTime,
   formatStorageBytes,
-} from "./format";
-export { en } from "./locales/en";
-export type { DeepStringRecord, TranslationDictionary } from "./locales/es";
-export { es } from "./locales/es";
+} from './format';
+export { en } from './locales/en';
+export type { DeepStringRecord, TranslationDictionary } from './locales/es';
+export { es } from './locales/es';
 export type {
   SupportedLocale,
   TranslateFn,
   TranslationKey,
   TranslationParams,
   Translator,
-} from "./translator";
+} from './translator';
 export {
   DEFAULT_LOCALE,
   SUPPORTED_LOCALES,
@@ -22,4 +22,4 @@ export {
   dictionaries,
   isSupportedLocale,
   translate,
-} from "./translator";
+} from './translator';

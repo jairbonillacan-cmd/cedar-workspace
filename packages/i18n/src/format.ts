@@ -1,6 +1,6 @@
-import { DEFAULT_LOCALE, type SupportedLocale } from "./translator";
+import { DEFAULT_LOCALE, type SupportedLocale } from './translator';
 
-const STORAGE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+const STORAGE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 const MS_PER_DAY = 86_400_000;
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -31,13 +31,13 @@ export function formatCredits(count: number, locale: SupportedLocale = DEFAULT_L
   }).format(safeCount);
   const category = new Intl.PluralRules(locale).select(safeCount);
   const unit =
-    locale === "es"
-      ? category === "one"
-        ? "crédito"
-        : "créditos"
-      : category === "one"
-        ? "credit"
-        : "credits";
+    locale === 'es'
+      ? category === 'one'
+        ? 'crédito'
+        : 'créditos'
+      : category === 'one'
+        ? 'credit'
+        : 'credits';
 
   return `${formattedNumber} ${unit}`;
 }
@@ -61,7 +61,7 @@ export function formatStorageBytes(
     unitIndex += 1;
   }
 
-  const unit = STORAGE_UNITS[unitIndex] ?? "B";
+  const unit = STORAGE_UNITS[unitIndex] ?? 'B';
   const maximumFractionDigits = unitIndex === 0 || value >= 100 ? 0 : 1;
   const formattedNumber = new Intl.NumberFormat(locale, {
     maximumFractionDigits,
@@ -75,7 +75,7 @@ export function formatDuration(seconds: number): string {
   const minutes = Math.floor(safeSeconds / 60);
   const remainingSeconds = safeSeconds % 60;
 
-  return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
+  return `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
 }
 
 export function formatRelativeDate(
@@ -85,24 +85,24 @@ export function formatRelativeDate(
 ): string {
   const date = parseDateInput(isoDate);
   if (Number.isNaN(date.getTime()) || Number.isNaN(now.getTime())) {
-    return "";
+    return '';
   }
 
   const diffDays = Math.round((toLocalDayUtcMs(date) - toLocalDayUtcMs(now)) / MS_PER_DAY);
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const absDays = Math.abs(diffDays);
 
   if (absDays < 7) {
-    return formatter.format(diffDays, "day");
+    return formatter.format(diffDays, 'day');
   }
   if (absDays < 30) {
-    return formatter.format(Math.round(diffDays / 7), "week");
+    return formatter.format(Math.round(diffDays / 7), 'week');
   }
   if (absDays < 365) {
-    return formatter.format(Math.round(diffDays / 30), "month");
+    return formatter.format(Math.round(diffDays / 30), 'month');
   }
 
-  return formatter.format(Math.round(diffDays / 365), "year");
+  return formatter.format(Math.round(diffDays / 365), 'year');
 }
 
 export function formatShortDateTime(
@@ -112,14 +112,14 @@ export function formatShortDateTime(
 ): string {
   const date = isoDate instanceof Date ? isoDate : new Date(isoDate);
   if (Number.isNaN(date.getTime())) {
-    return "";
+    return '';
   }
 
   const options: Intl.DateTimeFormatOptions = {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
     ...(timeZone !== undefined ? { timeZone } : {}),
   };
 

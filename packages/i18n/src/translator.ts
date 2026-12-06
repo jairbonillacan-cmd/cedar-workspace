@@ -1,10 +1,10 @@
-import { en } from "./locales/en";
-import { type TranslationDictionary, es } from "./locales/es";
+import { en } from './locales/en';
+import { type TranslationDictionary, es } from './locales/es';
 
-export type SupportedLocale = "es" | "en";
+export type SupportedLocale = 'es' | 'en';
 
-export const SUPPORTED_LOCALES: readonly SupportedLocale[] = ["es", "en"] as const;
-export const DEFAULT_LOCALE: SupportedLocale = "es";
+export const SUPPORTED_LOCALES: readonly SupportedLocale[] = ['es', 'en'] as const;
+export const DEFAULT_LOCALE: SupportedLocale = 'es';
 
 export const dictionaries: Readonly<Record<SupportedLocale, TranslationDictionary>> = {
   es,
@@ -31,21 +31,21 @@ export interface Translator {
 const INTERPOLATION_PATTERN = /\{([a-zA-Z0-9_]+)\}/g;
 
 export function isSupportedLocale(value: string): value is SupportedLocale {
-  return value === "es" || value === "en";
+  return value === 'es' || value === 'en';
 }
 
 function resolveTemplate(dictionary: TranslationDictionary, key: TranslationKey): string {
-  const segments = key.split(".");
+  const segments = key.split('.');
   let current: unknown = dictionary;
 
   for (const segment of segments) {
-    if (typeof current !== "object" || current === null) {
+    if (typeof current !== 'object' || current === null) {
       return key;
     }
     current = (current as Record<string, unknown>)[segment];
   }
 
-  return typeof current === "string" ? current : key;
+  return typeof current === 'string' ? current : key;
 }
 
 function interpolate(template: string, params?: TranslationParams): string {

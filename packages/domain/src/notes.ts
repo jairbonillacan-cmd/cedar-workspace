@@ -1,23 +1,23 @@
-import { z } from "zod";
-import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from "./common";
+import { z } from 'zod';
+import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from './common';
 
-export const NoteCaptureTypeSchema = z.enum(["text", "voice", "image", "pdf", "mixed"]);
+export const NoteCaptureTypeSchema = z.enum(['text', 'voice', 'image', 'pdf', 'mixed']);
 export type NoteCaptureType = z.infer<typeof NoteCaptureTypeSchema>;
 
 export const NoteAiStatusSchema = z.enum([
-  "none",
-  "queued",
-  "processing",
-  "ready",
-  "failed",
-  "quota_blocked",
+  'none',
+  'queued',
+  'processing',
+  'ready',
+  'failed',
+  'quota_blocked',
 ]);
 export type NoteAiStatus = z.infer<typeof NoteAiStatusSchema>;
 
-export const AttachmentKindSchema = z.enum(["audio", "image", "pdf"]);
+export const AttachmentKindSchema = z.enum(['audio', 'image', 'pdf']);
 export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
 
-export const AttachmentUploadStatusSchema = z.enum(["pending", "uploaded", "processed", "failed"]);
+export const AttachmentUploadStatusSchema = z.enum(['pending', 'uploaded', 'processed', 'failed']);
 export type AttachmentUploadStatus = z.infer<typeof AttachmentUploadStatusSchema>;
 
 export const ATTACHMENT_LIMITS = {
@@ -33,38 +33,38 @@ export const ATTACHMENT_LIMITS = {
 
 export const ALLOWED_MIME_TYPES = {
   audio: [
-    "audio/webm",
-    "audio/webm;codecs=opus",
-    "audio/ogg",
-    "audio/ogg;codecs=opus",
-    "audio/mp4",
-    "audio/aac",
-    "audio/mpeg",
-    "audio/wav",
-    "audio/x-m4a",
+    'audio/webm',
+    'audio/webm;codecs=opus',
+    'audio/ogg',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+    'audio/aac',
+    'audio/mpeg',
+    'audio/wav',
+    'audio/x-m4a',
   ],
-  image: ["image/png", "image/jpeg", "image/webp"],
-  pdf: ["application/pdf"],
+  image: ['image/png', 'image/jpeg', 'image/webp'],
+  pdf: ['application/pdf'],
 } as const;
 
 export function getMaxAttachmentBytes(kind: AttachmentKind): number {
   switch (kind) {
-    case "audio":
+    case 'audio':
       return ATTACHMENT_LIMITS.MAX_AUDIO_BYTES;
-    case "image":
+    case 'image':
       return ATTACHMENT_LIMITS.MAX_IMAGE_BYTES;
-    case "pdf":
+    case 'pdf':
       return ATTACHMENT_LIMITS.MAX_PDF_BYTES;
   }
 }
 
 export function isAllowedMimeType(kind: AttachmentKind, mimeType: string): boolean {
-  const normalized = mimeType.trim().toLowerCase().replace(/\s+/g, "");
+  const normalized = mimeType.trim().toLowerCase().replace(/\s+/g, '');
   const allowedList: readonly string[] = ALLOWED_MIME_TYPES[kind];
   if (allowedList.includes(normalized)) {
     return true;
   }
-  const baseMime = normalized.split(";")[0];
+  const baseMime = normalized.split(';')[0];
   return baseMime !== undefined && allowedList.includes(baseMime);
 }
 
@@ -114,7 +114,7 @@ export const PresignAttachmentInputSchema = z
     if (!isAllowedMimeType(data.kind, data.mimeType)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["mimeType"],
+        path: ['mimeType'],
         message: `MIME type '${data.mimeType}' is not allowed for attachment kind '${data.kind}'`,
       });
     }
@@ -123,7 +123,7 @@ export const PresignAttachmentInputSchema = z
     if (data.sizeBytes > maxBytes) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["sizeBytes"],
+        path: ['sizeBytes'],
         message: `Attachment size exceeds limit of ${maxBytes} bytes for kind '${data.kind}'`,
       });
     }
@@ -134,7 +134,7 @@ export const PresignAttachmentResponseSchema = z.object({
   attachmentId: IdSchema,
   r2Key: z.string().min(1),
   uploadUrl: z.string().url(),
-  method: z.literal("PUT"),
+  method: z.literal('PUT'),
   headers: z.record(z.string(), z.string()),
   expiresAt: IsoDateTimeSchema,
 });

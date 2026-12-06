@@ -1,23 +1,23 @@
-import { z } from "zod";
-import { IdSchema, IsoDateTimeSchema } from "./common";
+import { z } from 'zod';
+import { IdSchema, IsoDateTimeSchema } from './common';
 
-export const CalendarProviderIdSchema = z.enum(["google", "apple", "outlook"]);
+export const CalendarProviderIdSchema = z.enum(['google', 'apple', 'outlook']);
 export type CalendarProviderId = z.infer<typeof CalendarProviderIdSchema>;
 
 export const CalendarEventStatusSchema = z.enum([
-  "proposed",
-  "confirmed",
-  "cancelled",
-  "dismissed",
+  'proposed',
+  'confirmed',
+  'cancelled',
+  'dismissed',
 ]);
 export type CalendarEventStatus = z.infer<typeof CalendarEventStatusSchema>;
 
 export const CalendarSyncStatusSchema = z.enum([
-  "local_only",
-  "pending",
-  "synced",
-  "conflict",
-  "failed",
+  'local_only',
+  'pending',
+  'synced',
+  'conflict',
+  'failed',
 ]);
 export type CalendarSyncStatus = z.infer<typeof CalendarSyncStatusSchema>;
 
@@ -50,13 +50,13 @@ export const CalendarEventSchema = z.object({
 export type CalendarEvent = z.infer<typeof CalendarEventSchema>;
 
 export const InMindStatusSchema = z.enum([
-  "proposed",
-  "active",
-  "snoozed",
-  "scheduled",
-  "done",
-  "archived",
-  "dismissed",
+  'proposed',
+  'active',
+  'snoozed',
+  'scheduled',
+  'done',
+  'archived',
+  'dismissed',
 ]);
 export type InMindStatus = z.infer<typeof InMindStatusSchema>;
 
@@ -84,10 +84,10 @@ export const FreeBusySlotSchema = z
   .object({
     startAt: IsoDateTimeSchema,
     endAt: IsoDateTimeSchema,
-    source: z.enum(["internal", "external"]).optional(),
+    source: z.enum(['internal', 'external']).optional(),
   })
   .refine((slot) => new Date(slot.endAt).getTime() > new Date(slot.startAt).getTime(), {
-    message: "endAt must be strictly after startAt",
-    path: ["endAt"],
+    message: 'endAt must be strictly after startAt',
+    path: ['endAt'],
   });
 export type FreeBusySlot = z.infer<typeof FreeBusySlotSchema>;
