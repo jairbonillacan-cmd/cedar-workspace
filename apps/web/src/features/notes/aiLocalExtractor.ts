@@ -104,6 +104,22 @@ export function isAiQuotaError(error: unknown): error is AiQuotaError {
   );
 }
 
+export class AiRemoteError extends Error {
+  readonly code: ApiErrorCode;
+  readonly status: number;
+
+  constructor(code: ApiErrorCode, status: number, message: string) {
+    super(message);
+    this.name = 'AiRemoteError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function isAiRemoteError(error: unknown): error is AiRemoteError {
+  return error instanceof AiRemoteError;
+}
+
 const AI_ACTIVITY_STORAGE_PREFIX = 'cedar-ai-activity-v1';
 const AI_ACTIVITY_SYNC_EVENT = 'cedar-ai-activity-updated';
 const MAX_LOCAL_ACTIVITY_ENTRIES = 50;
@@ -1212,11 +1228,91 @@ function extractErrorMeta(payload: unknown): { code?: string; message?: string }
   };
 }
 
+const KNOWN_API_ERROR_CODES: ReadonlySet<ApiErrorCode> = new Set([
+  'VALIDATION_ERROR',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'CONFLICT',
+  'INSUFFICIENT_CREDITS',
+  'STORAGE_QUOTA_EXCEEDED',
+  'ATTACHMENT_LIMIT_EXCEEDED',
+  'TURNSTILE_FAILED',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+]);
+
+function resolveApiErrorCode(rawCode: string | undefined, status: number): ApiErrorCode {
+  if (rawCode && KNOWN_API_ERROR_CODES.has(rawCode as ApiErrorCode)) {
+    return rawCode as ApiErrorCode;
+  }
+  switch (status) {
+    case 400:
+      return 'VALIDATION_ERROR';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 402:
+      return 'INSUFFICIENT_CREDITS';
+    case 403:
+      return 'FORBIDDEN';
+    case 404:
+      return 'NOT_FOUND';
+    case 409:
+      return 'CONFLICT';
+    case 429:
+      return 'RATE_LIMITED';
+    default:
+      return 'INTERNAL_ERROR';
+  }
+}
+
+function formatRemoteAiErrorMessage(
+  code: ApiErrorCode,
+  status: number,
+  serverMessage: string | undefined,
+  locale: SupportedLocale,
+): string {
+  if (status === 0) {
+    return locale === 'en'
+      ? 'Could not reach the AI server. Check your connection and retry.'
+      : 'No se pudo conectar con el servidor de IA. Verifica tu conexión e intenta de nuevo.';
+  }
+  if (code === 'UNAUTHORIZED' || status === 401) {
+    return locale === 'en'
+      ? 'Your session expired. Sign in again to run AI analysis.'
+      : 'Tu sesión expiró. Vuelve a iniciar sesión para analizar con IA.';
+  }
+  if (code === 'NOT_FOUND' || status === 404) {
+    return locale === 'en'
+      ? 'This note is still syncing to the server. Try re-analyzing in a moment.'
+      : 'La nota aún se está sincronizando con el servidor. Intenta re-analizar en un momento.';
+  }
+  if (code === 'RATE_LIMITED' || status === 429) {
+    return locale === 'en'
+      ? 'Too many AI requests right now. Wait a few seconds and retry.'
+      : 'Demasiadas solicitudes de IA. Espera unos segundos e intenta de nuevo.';
+  }
+  if (code === 'FORBIDDEN' || status === 403) {
+    return locale === 'en'
+      ? 'AI request was rejected by the server. Reload and try again.'
+      : 'El servidor rechazó la solicitud de IA. Recarga e intenta de nuevo.';
+  }
+  const cleanServerMessage = serverMessage?.trim() ?? '';
+  if (cleanServerMessage.length > 0 && status >= 400 && status < 500) {
+    return cleanServerMessage;
+  }
+  return locale === 'en'
+    ? 'AI analysis failed on the server. Please try again.'
+    : 'No se pudo completar el análisis con IA en el servidor. Intenta de nuevo.';
+}
+
 /**
  * Extracts structured proposals for a note.
- * Calls the authenticated remote `/v1/ai/extract` endpoint when online and signed in,
- * throws `AiQuotaError` on HTTP 402 `INSUFFICIENT_CREDITS`, and falls back gracefully
- * to `extractLocalHeuristic` when offline, unauthenticated, or when remote is unavailable.
+ * Calls the authenticated remote `/v1/ai/extract` endpoint when online and signed in
+ * (supporting single-origin deployments where `apiBaseUrl` is `""`), throws `AiQuotaError`
+ * on HTTP 402 `INSUFFICIENT_CREDITS` and `AiRemoteError` on remote failures so server issues
+ * are never masked behind `local-heuristic`. Reserves `extractLocalHeuristic` strictly for
+ * offline or guest (unauthenticated) usage.
  */
 export async function extractProposalsForNote(
   input: ExtractProposalsInput,
@@ -1226,9 +1322,18 @@ export async function extractProposalsForNote(
   const fetchFn = input.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   const trimmedBaseUrl = input.apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
 
-  if (input.isAuthenticated && input.isOnline && trimmedBaseUrl.length > 0 && fetchFn) {
+  if (input.isAuthenticated && input.isOnline) {
+    if (!fetchFn) {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        0,
+        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
+      );
+    }
+
+    let response: Response;
     try {
-      const response = await fetchFn(`${trimmedBaseUrl}/v1/ai/extract`, {
+      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/extract`, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -1241,55 +1346,82 @@ export async function extractProposalsForNote(
           ...(input.forceReanalyze ? { forceReanalyze: true } : {}),
         }),
       });
-
-      const payload: unknown = await response.json().catch(() => null);
-
-      if (response.status === 402) {
-        const meta = extractErrorMeta(payload);
-        if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
-          throw new AiQuotaError(
-            meta.message ??
-              (locale === 'en'
-                ? 'No AI credits available for this extraction'
-                : 'No quedan créditos de IA disponibles para esta extracción'),
-          );
-        }
-      }
-
-      if (response.ok && isRecord(payload)) {
-        const rawOutput = 'output' in payload ? payload.output : payload;
-        const parsed = AiExtractionOutputSchema.safeParse(rawOutput);
-        if (parsed.success) {
-          const extractionMeta = isRecord(payload.extraction) ? payload.extraction : null;
-          const modelId =
-            extractionMeta && typeof extractionMeta.modelId === 'string'
-              ? extractionMeta.modelId
-              : 'remote-ai';
-          const creditsCharged =
-            extractionMeta && typeof extractionMeta.creditsCharged === 'number'
-              ? extractionMeta.creditsCharged
-              : 1;
-          const creditsRemaining =
-            typeof payload.creditsRemaining === 'number' ? payload.creditsRemaining : null;
-          const actionType: CreditActionType =
-            payload.actionType === 'reconcile' ? 'reconcile' : 'text_extract';
-
-          return {
-            output: parsed.data,
-            source: 'remote',
-            modelId,
-            creditsCharged,
-            creditsRemaining,
-            actionType,
-          };
-        }
-      }
-    } catch (error) {
-      if (isAiQuotaError(error)) {
-        throw error;
-      }
-      // Network or server error: fall back cleanly to deterministic local extraction.
+    } catch {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        0,
+        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
+      );
     }
+
+    const payload: unknown = await response.json().catch(() => null);
+
+    if (response.status === 402) {
+      const meta = extractErrorMeta(payload);
+      if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
+        throw new AiQuotaError(
+          meta.message ??
+            (locale === 'en'
+              ? 'No AI credits available for this extraction'
+              : 'No quedan créditos de IA disponibles para esta extracción'),
+        );
+      }
+    }
+
+    if (!response.ok) {
+      const meta = extractErrorMeta(payload);
+      const errorCode = resolveApiErrorCode(meta.code, response.status);
+      throw new AiRemoteError(
+        errorCode,
+        response.status,
+        formatRemoteAiErrorMessage(errorCode, response.status, meta.message, locale),
+      );
+    }
+
+    if (!isRecord(payload)) {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        response.status,
+        locale === 'en'
+          ? 'The AI server returned an invalid response. Please try again.'
+          : 'El servidor de IA devolvió una respuesta inválida. Intenta de nuevo.',
+      );
+    }
+
+    const rawOutput = 'output' in payload ? payload.output : payload;
+    const parsed = AiExtractionOutputSchema.safeParse(rawOutput);
+    if (!parsed.success) {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        response.status,
+        locale === 'en'
+          ? 'The AI response could not be validated. Please try again.'
+          : 'No se pudo validar la respuesta de IA. Intenta de nuevo.',
+      );
+    }
+
+    const extractionMeta = isRecord(payload.extraction) ? payload.extraction : null;
+    const modelId =
+      extractionMeta && typeof extractionMeta.modelId === 'string'
+        ? extractionMeta.modelId
+        : 'remote-ai';
+    const creditsCharged =
+      extractionMeta && typeof extractionMeta.creditsCharged === 'number'
+        ? extractionMeta.creditsCharged
+        : 1;
+    const creditsRemaining =
+      typeof payload.creditsRemaining === 'number' ? payload.creditsRemaining : null;
+    const actionType: CreditActionType =
+      payload.actionType === 'reconcile' ? 'reconcile' : 'text_extract';
+
+    return {
+      output: parsed.data,
+      source: 'remote',
+      modelId,
+      creditsCharged,
+      creditsRemaining,
+      actionType,
+    };
   }
 
   const combinedMarkdown = buildCombinedNoteMarkdown(input.note);
@@ -1405,8 +1537,10 @@ function clarifySelectedText(selectedText: string): string {
 
 /**
  * Executes a surgical quick action (`make_task`, `extract_subtasks`, `summarize`, `clarify`)
- * on a selected text passage. Uses remote `/v1/ai/quick-action` when authenticated & online,
- * throwing `AiQuotaError` on 402, or runs deterministically locally.
+ * on a selected text passage. Uses remote `/v1/ai/quick-action` when authenticated & online
+ * (supporting single-origin deployments where `apiBaseUrl` is `""`), throwing `AiQuotaError`
+ * on 402 and `AiRemoteError` on remote failures. Runs deterministically locally only when
+ * unauthenticated (guest) or offline.
  */
 export async function runSelectionQuickAction(
   input: RunSelectionQuickActionInput,
@@ -1417,9 +1551,18 @@ export async function runSelectionQuickAction(
   const fetchFn = input.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   const trimmedBaseUrl = input.apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
 
-  if (input.isAuthenticated && input.isOnline && trimmedBaseUrl.length > 0 && fetchFn) {
+  if (input.isAuthenticated && input.isOnline) {
+    if (!fetchFn) {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        0,
+        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
+      );
+    }
+
+    let response: Response;
     try {
-      const response = await fetchFn(`${trimmedBaseUrl}/v1/ai/quick-action`, {
+      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/quick-action`, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -1432,54 +1575,72 @@ export async function runSelectionQuickAction(
           locale,
         }),
       });
-
-      const payload: unknown = await response.json().catch(() => null);
-
-      if (response.status === 402) {
-        const meta = extractErrorMeta(payload);
-        if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
-          throw new AiQuotaError(meta.message);
-        }
-      }
-
-      if (response.ok && isRecord(payload)) {
-        const resultBody = isRecord(payload.output)
-          ? payload.output
-          : isRecord(payload.result)
-            ? payload.result
-            : payload;
-        const modelId = typeof payload.modelId === 'string' ? payload.modelId : 'remote-ai';
-        const creditsCharged =
-          typeof payload.creditsCharged === 'number' ? payload.creditsCharged : 1;
-        const rawText =
-          typeof resultBody.clarifiedText === 'string'
-            ? resultBody.clarifiedText
-            : typeof resultBody.text === 'string'
-              ? resultBody.text
-              : typeof resultBody.summary === 'string'
-                ? resultBody.summary
-                : undefined;
-
-        return {
-          action: input.action,
-          source: 'remote',
-          modelId,
-          creditsCharged,
-          sourceQuote: sourceQuote || input.selectedText.trim().slice(0, 500),
-          task: isRecord(resultBody.task) ? (resultBody.task as ProposedTask) : undefined,
-          subtasks: Array.isArray(resultBody.subtasks)
-            ? resultBody.subtasks.filter((s): s is string => typeof s === 'string')
-            : undefined,
-          summary: typeof resultBody.summary === 'string' ? resultBody.summary : undefined,
-          text: rawText,
-        };
-      }
-    } catch (error) {
-      if (isAiQuotaError(error)) {
-        throw error;
-      }
-      // Fall back gracefully to local deterministic action.
+    } catch {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        0,
+        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
+      );
     }
+
+    const payload: unknown = await response.json().catch(() => null);
+
+    if (response.status === 402) {
+      const meta = extractErrorMeta(payload);
+      if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
+        throw new AiQuotaError(meta.message);
+      }
+    }
+
+    if (!response.ok) {
+      const meta = extractErrorMeta(payload);
+      const errorCode = resolveApiErrorCode(meta.code, response.status);
+      throw new AiRemoteError(
+        errorCode,
+        response.status,
+        formatRemoteAiErrorMessage(errorCode, response.status, meta.message, locale),
+      );
+    }
+
+    if (!isRecord(payload)) {
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        response.status,
+        locale === 'en'
+          ? 'The AI server returned an invalid response. Please try again.'
+          : 'El servidor de IA devolvió una respuesta inválida. Intenta de nuevo.',
+      );
+    }
+
+    const resultBody = isRecord(payload.output)
+      ? payload.output
+      : isRecord(payload.result)
+        ? payload.result
+        : payload;
+    const modelId = typeof payload.modelId === 'string' ? payload.modelId : 'remote-ai';
+    const creditsCharged = typeof payload.creditsCharged === 'number' ? payload.creditsCharged : 1;
+    const rawText =
+      typeof resultBody.clarifiedText === 'string'
+        ? resultBody.clarifiedText
+        : typeof resultBody.text === 'string'
+          ? resultBody.text
+          : typeof resultBody.summary === 'string'
+            ? resultBody.summary
+            : undefined;
+
+    return {
+      action: input.action,
+      source: 'remote',
+      modelId,
+      creditsCharged,
+      sourceQuote: sourceQuote || input.selectedText.trim().slice(0, 500),
+      task: isRecord(resultBody.task) ? (resultBody.task as ProposedTask) : undefined,
+      subtasks: Array.isArray(resultBody.subtasks)
+        ? resultBody.subtasks.filter((s): s is string => typeof s === 'string')
+        : undefined,
+      summary: typeof resultBody.summary === 'string' ? resultBody.summary : undefined,
+      text: rawText,
+    };
   }
 
   const safeQuote = sourceQuote || input.selectedText.trim().slice(0, 500) || 'Nota';

@@ -461,6 +461,7 @@ export function NotesWorkspace({
             onCreateNote={handleCreateNote}
             onUpdateNote={workspace.updateNote}
             onFlushNoteSave={workspace.flushNoteSave}
+            onSyncNow={workspace.syncNow}
             onDeleteNote={(id) => void handleDeleteNote(id)}
             onAttachVoice={handleAttachVoice}
             onAttachImages={handleAttachImages}
@@ -475,6 +476,8 @@ export function NotesWorkspace({
           <TasksSidePanel
             activeNote={workspace.selectedNote}
             isOnline={workspace.isOnline}
+            onFlushNoteSave={workspace.flushNoteSave}
+            onSyncNow={workspace.syncNow}
             onHoverSourceQuote={setHighlightedQuote}
             onNotify={handleWorkspaceNotice}
           />

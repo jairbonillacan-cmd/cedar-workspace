@@ -63,11 +63,13 @@ export type { AiActivityDisplayEntry, AiActivityPanelProps } from './AiActivityP
 export {
   AI_ACTIVITY_EVENTS,
   AiQuotaError,
+  AiRemoteError,
   appendLocalAiActivity,
   buildAiActivityStorageKey,
   extractLocalHeuristic,
   extractProposalsForNote,
   isAiQuotaError,
+  isAiRemoteError,
   readLocalAiActivity,
   runSelectionQuickAction,
 } from './aiLocalExtractor';

@@ -66,6 +66,7 @@ import {
   type SelectionQuickActionType,
   appendLocalAiActivity,
   isAiQuotaError,
+  isAiRemoteError,
   runSelectionQuickAction,
 } from './aiLocalExtractor';
 import {
@@ -106,6 +107,7 @@ export interface NoteEditorProps {
     options?: { readonly immediate?: boolean },
   ) => void;
   readonly onFlushNoteSave: (noteId?: string) => Promise<void>;
+  readonly onSyncNow?: () => Promise<SyncSnapshot>;
   readonly onDeleteNote: (noteId: string) => void;
   readonly onAttachVoice: (noteId: string, recording: VoiceRecordingResult) => Promise<void>;
   readonly onAttachImages: (noteId: string, files: readonly File[] | FileList) => Promise<void>;
@@ -377,6 +379,7 @@ export function NoteEditor({
   onCreateNote,
   onUpdateNote,
   onFlushNoteSave,
+  onSyncNow,
   onDeleteNote,
   onAttachVoice,
   onAttachImages,
@@ -514,6 +517,8 @@ export function NoteEditor({
 
   const onFlushNoteSaveRef = useRef(onFlushNoteSave);
   onFlushNoteSaveRef.current = onFlushNoteSave;
+  const onSyncNowRef = useRef(onSyncNow);
+  onSyncNowRef.current = onSyncNow;
 
   const initialHtmlRef = useRef<string | null>(null);
   if (initialHtmlRef.current === null) {
@@ -1082,6 +1087,18 @@ export function NoteEditor({
       setPendingQuickAction(action);
       try {
         const targetNoteId = noteIdRef.current ?? ensureNoteId();
+        if (isAuthenticated && isOnline) {
+          await onFlushNoteSaveRef.current(targetNoteId);
+          const firstSyncSnapshot = await onSyncNowRef.current?.();
+          if (
+            firstSyncSnapshot &&
+            firstSyncSnapshot.pendingMutationsCount > 0 &&
+            firstSyncSnapshot.state !== 'offline' &&
+            firstSyncSnapshot.state !== 'error'
+          ) {
+            await onSyncNowRef.current?.();
+          }
+        }
         const result = await runSelectionQuickAction({
           action,
           selectedText: cleanSelection,
@@ -1238,6 +1255,28 @@ export function NoteEditor({
               : 'Sin créditos de IA disponibles — tu nota se guardó';
           setSelectionStatusMessage(message);
           onNotify?.({ tone: 'warning', title: message });
+        } else {
+          const errorCode = isAiRemoteError(error) ? error.code : 'INTERNAL_ERROR';
+          const message = isAiRemoteError(error)
+            ? error.message
+            : locale === 'en'
+              ? 'AI action failed on the server. Please try again.'
+              : 'No se pudo completar la acción de IA en el servidor. Intenta de nuevo.';
+          appendLocalAiActivity(userId, {
+            noteId: noteIdRef.current ?? 'local',
+            userId,
+            actionType: 'text_extract',
+            status: 'failed',
+            creditsCharged: 0,
+            modelId: null,
+            itemsCreated: 0,
+            summary: message,
+            errorCode,
+            mode: 'remote',
+            quickAction: action,
+          });
+          setSelectionStatusMessage(message);
+          onNotify?.({ tone: 'danger', title: message });
         }
       } finally {
         setPendingQuickAction(null);

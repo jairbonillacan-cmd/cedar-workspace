@@ -1,10 +1,12 @@
+import { createCedarApiClient } from '@cedar/api-client';
 import {
   type AiExtractionOutput,
   AiExtractionOutputSchema,
   type CreditSummary,
   type Note,
 } from '@cedar/domain';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { InMemorySyncStorage, type SyncSnapshot } from '@cedar/sync-core';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AiActivityDisplayEntry,
@@ -12,16 +14,24 @@ import {
 } from '../src/features/notes/AiActivityPanel';
 import { AiProposalTray } from '../src/features/notes/AiProposalTray';
 import { AiSelectionBar } from '../src/features/notes/AiSelectionBar';
+import { AI_EXTRACT_DEBOUNCE_MS, TasksSidePanel } from '../src/features/notes/TasksSidePanel';
 import {
   AiQuotaError,
+  AiRemoteError,
   appendLocalAiActivity,
   extractLocalHeuristic,
   extractProposalsForNote,
   isAiQuotaError,
+  isAiRemoteError,
   readLocalAiActivity,
   runSelectionQuickAction,
 } from '../src/features/notes/aiLocalExtractor';
 import type { WorkspaceTaskItem } from '../src/features/notes/useWorkspaceTasks';
+import { AuthProvider } from '../src/lib/auth-context';
+import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
+import { I18nProvider } from '../src/lib/i18n';
+import { RouterProvider } from '../src/lib/router';
+import { ThemeProvider } from '../src/lib/theme';
 
 const FIXED_NOW = new Date('2026-12-07T09:00:00.000Z');
 
@@ -304,6 +314,132 @@ describe('aiLocalExtractor', () => {
     });
   });
 
+  it('calls same-origin /v1/ai/extract when apiBaseUrl is empty string (single-origin production)', async () => {
+    const note = createSampleNote();
+    const remoteOutput: AiExtractionOutput = {
+      suggestedTitle: 'Planificación semanal',
+      summary: '1 tarea detectada',
+      detectedLanguage: 'es',
+      tags: [],
+      tasks: [
+        {
+          type: 'task',
+          title: 'Enviar presupuesto al cliente',
+          description: null,
+          priority: 'high',
+          dueAt: '2026-12-07T15:00:00.000Z',
+          estimatedMinutes: 30,
+          sourceQuote: 'Enviar presupuesto al cliente hoy a las 15:00',
+          confidence: 0.96,
+          reconciliationAction: 'create',
+        },
+      ],
+      events: [],
+      inMindItems: [],
+    };
+
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        output: remoteOutput,
+        extraction: {
+          modelId: 'deepseek/deepseek-v4.1-flash',
+          creditsCharged: 1,
+        },
+        creditsRemaining: 99,
+        actionType: 'text_extract',
+      }),
+    );
+
+    const result = await extractProposalsForNote({
+      note,
+      existingTasks: [],
+      apiBaseUrl: '',
+      isAuthenticated: true,
+      isOnline: true,
+      locale: 'es',
+      fetchImpl: fetchSpy,
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/v1/ai/extract',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+      }),
+    );
+    expect(result.source).toBe('remote');
+    expect(result.modelId).toBe('deepseek/deepseek-v4.1-flash');
+  });
+
+  it('propagates AiRemoteError instead of silently falling back to local-heuristic when authenticated and online', async () => {
+    const note = createSampleNote();
+
+    // Server 500 error
+    const serverErrorFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Upstream failure' } }, 500),
+      );
+    await expect(
+      extractProposalsForNote({
+        note,
+        apiBaseUrl: '',
+        isAuthenticated: true,
+        isOnline: true,
+        locale: 'es',
+        fetchImpl: serverErrorFetch,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(AiRemoteError);
+      expect(isAiRemoteError(error)).toBe(true);
+      expect((error as AiRemoteError).status).toBe(500);
+      return true;
+    });
+
+    // Server 404 (unsynced note)
+    const notFoundFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        jsonResponse({ error: { code: 'NOT_FOUND', message: 'Note not found' } }, 404),
+      );
+    await expect(
+      extractProposalsForNote({
+        note,
+        apiBaseUrl: '',
+        isAuthenticated: true,
+        isOnline: true,
+        locale: 'es',
+        fetchImpl: notFoundFetch,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(AiRemoteError);
+      expect((error as AiRemoteError).code).toBe('NOT_FOUND');
+      expect((error as AiRemoteError).message).toContain('sincronizando');
+      return true;
+    });
+
+    // Network failure
+    const networkFailFetch = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed fetch'));
+    await expect(
+      extractProposalsForNote({
+        note,
+        apiBaseUrl: '',
+        isAuthenticated: true,
+        isOnline: true,
+        locale: 'es',
+        fetchImpl: networkFailFetch,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(AiRemoteError);
+      expect((error as AiRemoteError).status).toBe(0);
+      return true;
+    });
+  });
+
+  it('uses a 2000ms automatic extraction debounce to avoid burning credits while typing', () => {
+    expect(AI_EXTRACT_DEBOUNCE_MS).toBe(2000);
+  });
+
   it('runs surgical quick actions locally for make_task, extract_subtasks, summarize, and clarify', async () => {
     const taskRes = await runSelectionQuickAction({
       action: 'make_task',
@@ -385,6 +521,75 @@ describe('aiLocalExtractor', () => {
         fetchImpl: fetchSpy,
       }),
     ).rejects.toBeInstanceOf(AiQuotaError);
+  });
+
+  it('calls same-origin /v1/ai/quick-action when apiBaseUrl is empty string and throws AiRemoteError on server failure', async () => {
+    const fetchSpy = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          action: 'make_task',
+          output: {
+            action: 'make_task',
+            summary: 'Enviar contrato',
+            clarifiedText: null,
+            task: {
+              type: 'task',
+              title: 'Enviar contrato al cliente',
+              description: null,
+              priority: 'high',
+              dueAt: null,
+              estimatedMinutes: 15,
+              sourceQuote: 'Enviar contrato al cliente',
+              confidence: 0.94,
+              reconciliationAction: 'create',
+            },
+            subtasks: [],
+          },
+          modelId: 'deepseek/deepseek-v4.1-flash',
+          creditsCharged: 1,
+          creditsRemaining: 79,
+          extraction: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Upstream failure' } }, 502),
+      );
+
+    const sameOriginRes = await runSelectionQuickAction({
+      action: 'make_task',
+      selectedText: 'Enviar contrato al cliente',
+      noteId: 'note-1',
+      apiBaseUrl: '',
+      isAuthenticated: true,
+      isOnline: true,
+      locale: 'es',
+      fetchImpl: fetchSpy,
+    });
+
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      '/v1/ai/quick-action',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+      }),
+    );
+    expect(sameOriginRes.source).toBe('remote');
+    expect(sameOriginRes.modelId).toBe('deepseek/deepseek-v4.1-flash');
+
+    await expect(
+      runSelectionQuickAction({
+        action: 'make_task',
+        selectedText: 'Enviar contrato al cliente',
+        noteId: 'note-1',
+        apiBaseUrl: '',
+        isAuthenticated: true,
+        isOnline: true,
+        locale: 'es',
+        fetchImpl: fetchSpy,
+      }),
+    ).rejects.toBeInstanceOf(AiRemoteError);
   });
 
   it('persists and deduplicates local AI activity in localStorage safely under StrictMode double writes', () => {
@@ -577,6 +782,26 @@ describe('AiProposalTray', () => {
     expect(banner).toHaveTextContent(
       'Sin créditos de IA disponibles. Tu nota se guardó sin cambios.',
     );
+  });
+
+  it('displays accessible error banner with Retry action when remote AI fails', () => {
+    const onReanalyze = vi.fn();
+    render(
+      <AiProposalTray
+        extraction={null}
+        errorMessage="No se pudo completar el análisis con IA en el servidor. Intenta de nuevo."
+        locale="es"
+        onReanalyze={onReanalyze}
+      />,
+    );
+
+    const banner = screen.getByTestId('ai-error-banner');
+    expect(banner).toHaveAttribute('role', 'alert');
+    expect(banner).toHaveTextContent(
+      'No se pudo completar el análisis con IA en el servidor. Intenta de nuevo.',
+    );
+    fireEvent.click(within(banner).getByRole('button', { name: 'Reintentar' }));
+    expect(onReanalyze).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -801,5 +1026,189 @@ describe('AiActivityPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear history' }));
     expect(onClearLocalHistory).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TasksSidePanel remote sync & single-origin AI extraction', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('flushes note save and syncs to D1 before calling same-origin /v1/ai/extract, and surfaces remote errors without local fallback', async () => {
+    const events: string[] = [];
+    const note = createSampleNote({
+      id: 'note-sync-before-ai',
+      userId: 'user-auth-1',
+      aiEnabled: false,
+    });
+
+    const authSessionPayload = {
+      user: {
+        id: 'user-auth-1',
+        name: 'Ada Lovelace',
+        email: 'ada@example.com',
+        emailVerified: true,
+        image: null,
+        locale: 'es',
+        timezone: 'America/Mexico_City',
+        themeMode: 'light',
+        paletteId: 'graphite',
+        reduceMotion: false,
+        defaultAiEnabled: false,
+        createdAt: FIXED_NOW.toISOString(),
+        updatedAt: FIXED_NOW.toISOString(),
+      },
+      session: {
+        id: 'sess-1',
+        userId: 'user-auth-1',
+        expiresAt: '2027-01-01T00:00:00.000Z',
+        createdAt: FIXED_NOW.toISOString(),
+        updatedAt: FIXED_NOW.toISOString(),
+      },
+    };
+
+    const apiClient = createCedarApiClient({
+      baseUrl: '',
+      fetchImpl: async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/auth/get-session')) {
+          return jsonResponse(authSessionPayload);
+        }
+        if (url.includes('/v1/credits/summary')) {
+          return jsonResponse(createSampleCredits());
+        }
+        if (
+          url.includes('/v1/tasks') ||
+          url.includes('/v1/calendar') ||
+          url.includes('/v1/in-mind')
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse(null);
+      },
+    });
+    const syncEngine = createWebSyncEngine(apiClient, new InMemorySyncStorage(), {
+      syncHintDebounceMs: 0,
+    });
+
+    const onFlushNoteSave = vi.fn(async (noteId?: string) => {
+      events.push(`flush:${noteId ?? ''}`);
+    });
+    let syncCallCount = 0;
+    const onSyncNow = vi.fn(async (): Promise<SyncSnapshot> => {
+      syncCallCount += 1;
+      events.push(`sync:${syncCallCount}`);
+      return {
+        state: 'idle',
+        cursor: syncCallCount,
+        pendingMutationsCount: syncCallCount === 1 ? 1 : 0,
+        pendingAttachmentsCount: 0,
+        lastSyncedAt: FIXED_NOW.toISOString(),
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      };
+    });
+
+    let extractCallCount = 0;
+    const globalFetchSpy = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/v1/ai/extract') {
+        extractCallCount += 1;
+        events.push(`extract:${extractCallCount}`);
+        if (extractCallCount === 1) {
+          return jsonResponse({
+            output: {
+              suggestedTitle: 'Planificación semanal',
+              summary: '1 tarea',
+              detectedLanguage: 'es',
+              tags: [],
+              tasks: [
+                {
+                  type: 'task',
+                  title: 'Enviar presupuesto al cliente',
+                  description: null,
+                  priority: 'high',
+                  dueAt: '2026-12-07T15:00:00.000Z',
+                  estimatedMinutes: 30,
+                  sourceQuote: 'Enviar presupuesto al cliente hoy a las 15:00 (urgente) #finanzas',
+                  confidence: 0.95,
+                  reconciliationAction: 'create',
+                },
+              ],
+              events: [],
+              inMindItems: [],
+            },
+            extraction: {
+              modelId: 'deepseek/deepseek-v4.1-flash',
+              creditsCharged: 1,
+            },
+            creditsRemaining: 81,
+            actionType: 'text_extract',
+          });
+        }
+        return jsonResponse(
+          { error: { code: 'INTERNAL_ERROR', message: 'OpenRouter timeout' } },
+          502,
+        );
+      }
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal('fetch', globalFetchSpy);
+
+    const renderPanel = (activeNote: Note) => (
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes">
+                <TasksSidePanel
+                  activeNote={activeNote}
+                  isOnline={true}
+                  onFlushNoteSave={onFlushNoteSave}
+                  onSyncNow={onSyncNow}
+                />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+
+    const { rerender } = render(renderPanel(note));
+
+    // Wait for AuthProvider to resolve authenticated user
+    await waitFor(() => {
+      expect(screen.getByText('82')).toBeInTheDocument();
+    });
+
+    // Enable AI -> triggers immediate flush + sync (including follow-up drain) -> same-origin /v1/ai/extract
+    rerender(renderPanel({ ...note, aiEnabled: true }));
+
+    const tray = await screen.findByTestId('ai-proposal-tray');
+    expect(within(tray).getByDisplayValue('Enviar presupuesto al cliente')).toBeInTheDocument();
+    expect(events).toEqual(['flush:note-sync-before-ai', 'sync:1', 'sync:2', 'extract:1']);
+
+    // Activity log must record the real OpenRouter model, NOT local-heuristic
+    const activity = readLocalAiActivity('user-auth-1');
+    expect(activity[0]?.modelId).toBe('deepseek/deepseek-v4.1-flash');
+    expect(activity[0]?.mode).toBe('remote');
+
+    // Re-analyze fails with 502 -> must surface ai-error-banner instead of falling back to local-heuristic
+    fireEvent.click(within(tray).getByRole('button', { name: 'Re-analizar' }));
+
+    const errorBanner = await screen.findByTestId('ai-error-banner');
+    expect(errorBanner).toHaveAttribute('role', 'alert');
+    expect(errorBanner).toHaveTextContent('No se pudo completar el análisis con IA en el servidor');
+    const latestActivity = readLocalAiActivity('user-auth-1');
+    expect(latestActivity[0]?.status).toBe('failed');
+    expect(latestActivity[0]?.modelId).toBeNull();
   });
 });

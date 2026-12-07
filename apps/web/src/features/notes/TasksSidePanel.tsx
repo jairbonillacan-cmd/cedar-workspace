@@ -6,6 +6,7 @@ import type {
   ProposedInMind,
   ProposedTask,
 } from '@cedar/domain';
+import type { SyncSnapshot } from '@cedar/sync-core';
 import { Button, Checkbox, IconButton, Input, cn } from '@cedar/ui';
 import {
   Archive,
@@ -59,6 +60,7 @@ import {
   buildAiActivityStorageKey,
   extractProposalsForNote,
   isAiQuotaError,
+  isAiRemoteError,
   readLocalAiActivity,
 } from './aiLocalExtractor';
 import { useInMindItems } from './useInMindItems';
@@ -118,7 +120,7 @@ function extractNoteQuoteCandidate(note: Note | null): string | null {
   return firstLine.length > 96 ? `${firstLine.slice(0, 93)}…` : firstLine;
 }
 
-const AI_EXTRACT_DEBOUNCE_MS = 450;
+export const AI_EXTRACT_DEBOUNCE_MS = 2000;
 
 type PanelDockMode = TaskDockMode | 'ai-activity';
 
@@ -186,6 +188,8 @@ export type TasksPanelNotice = UndoableTaskNotice;
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
   readonly isOnline?: boolean;
+  readonly onFlushNoteSave?: (noteId?: string) => Promise<void>;
+  readonly onSyncNow?: () => Promise<SyncSnapshot>;
   readonly onHoverSourceQuote?: (quote: string | null) => void;
   readonly onNotify?: (notice: TasksPanelNotice) => void;
   readonly className?: string;
@@ -204,6 +208,8 @@ interface TaskGroupBucket {
 export function TasksSidePanel({
   activeNote,
   isOnline,
+  onFlushNoteSave,
+  onSyncNow,
   onHoverSourceQuote,
   onNotify,
   className,
@@ -265,6 +271,7 @@ export function TasksSidePanel({
   const [extraction, setExtraction] = useState<AiExtractionOutput | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [quotaError, setQuotaError] = useState<ApiErrorCode | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [trayResolvedAll, setTrayResolvedAll] = useState(false);
   const [aiActivityEntries, setAiActivityEntries] = useState<LocalAiActivityEntry[]>(() =>
     readLocalAiActivity(userId),
@@ -289,6 +296,10 @@ export function TasksSidePanel({
   isOnlineRef.current = resolvedIsOnline;
   const apiBaseUrlRef = useRef(apiClient.baseUrl);
   apiBaseUrlRef.current = apiClient.baseUrl;
+  const onFlushNoteSaveRef = useRef(onFlushNoteSave);
+  onFlushNoteSaveRef.current = onFlushNoteSave;
+  const onSyncNowRef = useRef(onSyncNow);
+  onSyncNowRef.current = onSyncNow;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -335,6 +346,7 @@ export function TasksSidePanel({
           setExtraction(null);
           setIsAnalyzing(false);
           setQuotaError(null);
+          setAiError(null);
           setTrayResolvedAll(false);
         }
         return;
@@ -343,10 +355,28 @@ export function TasksSidePanel({
       if (mountedRef.current && extractionSeqRef.current === seq) {
         setIsAnalyzing(true);
         setQuotaError(null);
+        setAiError(null);
         setTrayResolvedAll(false);
       }
 
       try {
+        if (isAuthenticatedRef.current && isOnlineRef.current) {
+          await onFlushNoteSaveRef.current?.(note.id);
+          const firstSyncSnapshot = await onSyncNowRef.current?.();
+          if (
+            firstSyncSnapshot &&
+            firstSyncSnapshot.pendingMutationsCount > 0 &&
+            firstSyncSnapshot.state !== 'offline' &&
+            firstSyncSnapshot.state !== 'error'
+          ) {
+            await onSyncNowRef.current?.();
+          }
+
+          if (!mountedRef.current || extractionSeqRef.current !== seq) {
+            return;
+          }
+        }
+
         const result = await extractProposalsForNote({
           note,
           existingTasks: tasksRef.current,
@@ -363,6 +393,7 @@ export function TasksSidePanel({
 
         setExtraction(result.output);
         setQuotaError(null);
+        setAiError(null);
         setIsAnalyzing(false);
 
         const actionableCount =
@@ -394,6 +425,7 @@ export function TasksSidePanel({
         setIsAnalyzing(false);
         if (isAiQuotaError(error)) {
           setQuotaError('INSUFFICIENT_CREDITS');
+          setAiError(null);
           appendLocalAiActivity(userIdRef.current, {
             noteId: note.id,
             userId: userIdRef.current,
@@ -406,17 +438,39 @@ export function TasksSidePanel({
             errorCode: 'INSUFFICIENT_CREDITS',
             mode: 'remote',
           });
+          return;
         }
+
+        const errorCode: ApiErrorCode = isAiRemoteError(error) ? error.code : 'INTERNAL_ERROR';
+        const message = isAiRemoteError(error)
+          ? error.message
+          : localeRef.current === 'en'
+            ? 'AI analysis failed on the server. Please try again.'
+            : 'No se pudo completar el análisis con IA en el servidor. Intenta de nuevo.';
+        setQuotaError(null);
+        setAiError(message);
+        appendLocalAiActivity(userIdRef.current, {
+          noteId: note.id,
+          userId: userIdRef.current,
+          actionType: 'text_extract',
+          status: 'failed',
+          creditsCharged: 0,
+          modelId: null,
+          itemsCreated: 0,
+          summary: message,
+          errorCode,
+          mode: 'remote',
+        });
       }
     },
     [refreshCredits],
   );
 
-  // Trigger AI proposal extraction when aiEnabled turns ON or debounced ~450ms as note content changes
+  // Trigger AI proposal extraction when aiEnabled turns ON or debounced 2000ms as note content changes
   const activeNoteId = activeNote?.id ?? null;
   const activeNoteAiEnabled = activeNote?.aiEnabled ?? false;
-  const activeNoteAiStatus = activeNote?.aiStatus ?? 'none';
-  const activeNoteAiErrorCode = activeNote?.aiErrorCode ?? null;
+  const isNoteQuotaBlocked =
+    activeNote?.aiStatus === 'quota_blocked' || activeNote?.aiErrorCode === 'INSUFFICIENT_CREDITS';
   const activeNoteTitle = activeNote?.title ?? null;
   const activeNoteBody = activeNote?.body ?? '';
   const activeNoteTranscript = activeNote?.transcript ?? null;
@@ -430,18 +484,17 @@ export function TasksSidePanel({
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError(null);
+      setAiError(null);
       setTrayResolvedAll(false);
       return undefined;
     }
 
-    if (
-      activeNoteAiStatus === 'quota_blocked' ||
-      activeNoteAiErrorCode === 'INSUFFICIENT_CREDITS'
-    ) {
+    if (isNoteQuotaBlocked) {
       extractionSeqRef.current += 1;
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError('INSUFFICIENT_CREDITS');
+      setAiError(null);
       return undefined;
     }
 
@@ -458,6 +511,7 @@ export function TasksSidePanel({
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError(null);
+      setAiError(null);
       return undefined;
     }
 
@@ -476,12 +530,11 @@ export function TasksSidePanel({
     };
   }, [
     activeNoteAiEnabled,
-    activeNoteAiErrorCode,
-    activeNoteAiStatus,
     activeNoteBody,
     activeNoteId,
     activeNoteTitle,
     activeNoteTranscript,
+    isNoteQuotaBlocked,
     runExtractionForNote,
   ]);
 
@@ -1225,6 +1278,7 @@ export function TasksSidePanel({
                     isAnalyzing={isAnalyzing}
                     thinkingState={isAnalyzing ? 'thinking' : 'idle'}
                     quotaError={quotaError}
+                    errorMessage={aiError}
                     aiEnabled={activeNote.aiEnabled}
                     locale={locale}
                     onAcceptTask={handleAcceptProposedTask}
@@ -1238,6 +1292,7 @@ export function TasksSidePanel({
 
                   {!isAnalyzing &&
                   quotaError !== 'INSUFFICIENT_CREDITS' &&
+                  aiError === null &&
                   hasNoteExtractableContent(activeNote) &&
                   (trayResolvedAll ||
                     (extraction !== null &&

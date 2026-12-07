@@ -149,6 +149,70 @@
     text-wrap: pretty;
   }
 
+  .cedar-ai-tray__error-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
+    background-color: var(--status-danger-soft);
+    color: color-mix(in srgb, var(--status-danger) 85%, var(--text-primary));
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+  }
+
+  .cedar-ai-tray__error-icon {
+    flex-shrink: 0;
+    margin-block-start: 0.125rem;
+  }
+
+  .cedar-ai-tray__error-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    flex: 1;
+  }
+
+  .cedar-ai-tray__error-text {
+    min-inline-size: 0;
+    text-wrap: pretty;
+  }
+
+  .cedar-ai-tray__error-retry {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-block-size: 1.625rem;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--status-danger) 32%, transparent);
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+  }
+
+  .cedar-ai-tray__error-retry:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .cedar-ai-tray__error-retry:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   .cedar-ai-tray__groups {
     display: flex;
     flex-direction: column;
@@ -672,6 +736,11 @@
       background-color: var(--bg-surface-hover);
       color: var(--text-primary);
     }
+
+    .cedar-ai-tray__error-retry:hover:not(:disabled) {
+      background-color: var(--bg-surface-hover);
+      border-color: color-mix(in srgb, var(--status-danger) 48%, transparent);
+    }
   }
 
   /* ── Coarse pointer touch targets (>= 44px) ──────────────────── */
@@ -692,7 +761,9 @@
     .cedar-ai-selection-bar,
     .cedar-ai-activity,
     .cedar-ai-activity__meter,
-    .cedar-ai-tray__quota-banner {
+    .cedar-ai-tray__quota-banner,
+    .cedar-ai-tray__error-banner,
+    .cedar-ai-tray__error-retry {
       border: 1px solid CanvasText;
     }
 
@@ -711,6 +782,7 @@
 [data-reduce-motion="true"] .cedar-ai-tray,
 [data-reduce-motion="true"] .cedar-ai-tray__accept-all,
 [data-reduce-motion="true"] .cedar-ai-tray__icon-btn,
+[data-reduce-motion="true"] .cedar-ai-tray__error-retry,
 [data-reduce-motion="true"] .cedar-ai-proposal,
 [data-reduce-motion="true"] .cedar-ai-proposal__title-input,
 [data-reduce-motion="true"] .cedar-ai-proposal__action,
@@ -728,6 +800,7 @@
   .cedar-ai-tray,
   .cedar-ai-tray__accept-all,
   .cedar-ai-tray__icon-btn,
+  .cedar-ai-tray__error-retry,
   .cedar-ai-proposal,
   .cedar-ai-proposal__title-input,
   .cedar-ai-proposal__action,

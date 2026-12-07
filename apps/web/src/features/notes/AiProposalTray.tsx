@@ -50,6 +50,7 @@ export interface AiProposalTrayProps {
   readonly isAnalyzing?: boolean;
   readonly thinkingState?: ThinkingState;
   readonly quotaError?: ApiErrorCode | null;
+  readonly errorMessage?: string | null;
   readonly aiEnabled?: boolean;
   readonly locale?: SupportedLocale;
   readonly now?: Date;
@@ -172,6 +173,7 @@ export function AiProposalTray({
   isAnalyzing = false,
   thinkingState,
   quotaError = null,
+  errorMessage = null,
   aiEnabled = false,
   locale = 'es',
   now,
@@ -231,6 +233,7 @@ export function AiProposalTray({
             analyzingLabel: 'Analyzing note…',
             reconcilingLabel: 'Reconciling changes…',
             quotaNotice: 'No AI credits available. Your note was saved without AI processing.',
+            retryLabel: 'Retry',
             conflictLabel: 'Schedule conflict',
             nudgeDays: (days: number) =>
               days === 1 ? 'Remind in 1 day' : `Remind in ${days} days`,
@@ -256,6 +259,7 @@ export function AiProposalTray({
             analyzingLabel: 'Analizando nota…',
             reconcilingLabel: 'Reconciliando cambios…',
             quotaNotice: 'Sin créditos de IA disponibles. Tu nota se guardó sin cambios.',
+            retryLabel: 'Reintentar',
             conflictLabel: 'Conflicto de horario',
             nudgeDays: (days: number) =>
               days === 1 ? 'Recordar en 1 día' : `Recordar en ${days} días`,
@@ -512,12 +516,18 @@ export function AiProposalTray({
   ]);
 
   const isQuotaBlocked = quotaError === 'INSUFFICIENT_CREDITS';
+  const trimmedErrorMessage = errorMessage?.trim() ?? '';
+  const hasRemoteError = !isQuotaBlocked && trimmedErrorMessage.length > 0;
   const activeThinkingState: ThinkingState = thinkingState ?? (isAnalyzing ? 'thinking' : 'idle');
   const showThinking =
     isAnalyzing || activeThinkingState === 'thinking' || activeThinkingState === 'reconciling';
 
   const shouldRender =
-    showThinking || isQuotaBlocked || totalActionableCount > 0 || (aiEnabled && noopTaskCount > 0);
+    showThinking ||
+    isQuotaBlocked ||
+    hasRemoteError ||
+    totalActionableCount > 0 ||
+    (aiEnabled && noopTaskCount > 0);
 
   if (!shouldRender) {
     return null;
@@ -599,6 +609,31 @@ export function AiProposalTray({
           />
           <span className="cedar-ai-tray__quota-text">{copy.quotaNotice}</span>
         </output>
+      ) : null}
+
+      {hasRemoteError ? (
+        <div role="alert" className="cedar-ai-tray__error-banner" data-testid="ai-error-banner">
+          <AlertCircle
+            size={15}
+            strokeWidth={1.5}
+            aria-hidden="true"
+            className="cedar-ai-tray__error-icon"
+          />
+          <div className="cedar-ai-tray__error-body">
+            <span className="cedar-ai-tray__error-text">{trimmedErrorMessage}</span>
+            {onReanalyze ? (
+              <button
+                type="button"
+                disabled={showThinking}
+                className="cedar-ai-tray__error-retry cedar-pressable"
+                onClick={onReanalyze}
+              >
+                <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.retryLabel}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
 
       {totalActionableCount > 0 ? (
