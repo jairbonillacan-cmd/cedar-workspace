@@ -19,6 +19,8 @@ import { I18nProvider } from '../src/lib/i18n';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import {
   EDITOR_WIDTH_STORAGE_KEY,
+  NAV_STYLE_STORAGE_KEY,
+  PALETTE_STORAGE_KEY,
   REDUCE_MOTION_STORAGE_KEY,
   TASK_DENSITY_STORAGE_KEY,
   TEXT_SCALE_STORAGE_KEY,
@@ -609,9 +611,9 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     const mainLandmark = screen.getByRole('main');
     expect(mainLandmark).toHaveAttribute('id', 'main-content');
 
-    // Shell defaults to editorial typographic navigation style
+    // Shell defaults to floating orb rail navigation style ("tasks")
     const shellRoot = container.querySelector('.cedar-shell');
-    expect(shellRoot).toHaveAttribute('data-nav-style', 'editorial');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'tasks');
 
     // Desktop floating icon rail navigation & active aria-current="page"
     const primaryNav = screen.getByRole('navigation', { name: 'Navegación principal' });
@@ -659,9 +661,23 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
       expect(screen.getByRole('heading', { name: 'Apariencia' })).toBeInTheDocument();
     });
 
-    // Functional workspace appearance controls (no color palette orbs, no nav style switcher)
-    expect(screen.queryByRole('button', { name: 'Esmeralda' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Flotante' })).not.toBeInTheDocument();
+    // Living color palette orbs & navigation style picker + functional workspace controls
+    const emeraldOrb = screen.getByRole('button', { name: 'Esmeralda' });
+    fireEvent.click(emeraldOrb);
+    expect(emeraldOrb).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.palette).toBe('emerald');
+    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+
+    const editorialNavBtn = screen.getByRole('button', { name: 'Clásica' });
+    fireEvent.click(editorialNavBtn);
+    expect(editorialNavBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.navStyle).toBe('editorial');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('editorial');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'editorial');
+
+    const orbsNavBtn = screen.getByRole('button', { name: 'Orbes' });
+    fireEvent.click(orbsNavBtn);
+    expect(document.documentElement.dataset.navStyle).toBe('tasks');
 
     const largeTextBtn = screen.getByRole('button', { name: 'Amplio' });
     fireEvent.click(largeTextBtn);
@@ -675,7 +691,8 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     expect(document.documentElement.dataset.editorWidth).toBe('reading');
     expect(window.localStorage.getItem(EDITOR_WIDTH_STORAGE_KEY)).toBe('reading');
 
-    const compactDensityBtn = screen.getByRole('button', { name: 'Compacta' });
+    const taskDensityGroup = screen.getByRole('group', { name: 'Densidad de tareas' });
+    const compactDensityBtn = within(taskDensityGroup).getByRole('button', { name: 'Compacta' });
     fireEvent.click(compactDensityBtn);
     expect(compactDensityBtn).toHaveAttribute('aria-pressed', 'true');
     expect(document.documentElement.dataset.taskDensity).toBe('compact');

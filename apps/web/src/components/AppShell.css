@@ -41,7 +41,7 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* ── Desktop sidebar (hidden on mobile < 768px) ──────────────── */
+  /* ── Desktop rail (hidden on mobile < 768px) ─────────────────── */
   .cedar-shell__rail {
     display: none;
   }
@@ -51,10 +51,10 @@
     flex: 1 1 auto;
     min-width: 0;
     width: 100%;
-    padding-block-start: max(var(--space-4), env(safe-area-inset-top, 0px));
-    padding-block-end: calc(6rem + env(safe-area-inset-bottom, 0px));
-    padding-inline-start: max(var(--space-4), env(safe-area-inset-left, 0px));
-    padding-inline-end: max(var(--space-4), env(safe-area-inset-right, 0px));
+    padding-block-start: max(var(--space-3), env(safe-area-inset-top, 0px));
+    padding-block-end: calc(6.25rem + env(safe-area-inset-bottom, 0px));
+    padding-inline-start: max(var(--space-3), env(safe-area-inset-left, 0px));
+    padding-inline-end: max(var(--space-3), env(safe-area-inset-right, 0px));
     outline: none;
   }
 
@@ -62,28 +62,28 @@
   .cedar-shell__sync-pill {
     position: fixed;
     inset-inline-end: var(--space-5);
-    inset-block-end: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+    inset-block-end: calc(5.5rem + env(safe-area-inset-bottom, 0px));
     z-index: var(--z-sticky);
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    padding: 0.25rem 0.375rem;
+    padding: 0.25rem 0.5rem;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-pill);
     background-color: transparent;
     color: var(--text-muted);
     font-family: var(--font-sans);
     font-size: 0.75rem;
     line-height: 1rem;
     font-weight: var(--font-weight-regular);
-    opacity: 0.54;
+    opacity: 0.45;
     cursor: pointer;
     transition: opacity var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
   }
 
   .cedar-shell__sync-pill[data-sync-tone="danger"],
   .cedar-shell__sync-pill[data-sync-tone="offline"] {
-    opacity: 0.85;
+    opacity: 0.88;
   }
 
   @media (max-width: 767px) {
@@ -136,7 +136,7 @@
     color: var(--text-secondary);
   }
 
-  /* ── Mobile floating pill dock + options button (< 768px) ────── */
+  /* ── Mobile floating frosted pill dock + solid options orb (< 768px) ── */
   .cedar-shell__mobile-dock-wrap {
     position: fixed;
     inset-inline: 0;
@@ -146,7 +146,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-2);
+    gap: 0.5rem;
     max-width: 100%;
     padding-inline-start: max(var(--space-3), env(safe-area-inset-left, 0px));
     padding-inline-end: max(var(--space-3), env(safe-area-inset-right, 0px));
@@ -156,12 +156,14 @@
     pointer-events: auto;
     display: inline-flex;
     align-items: center;
-    gap: var(--space-1);
-    height: 3.5rem;
-    padding: 0.375rem;
+    gap: 0.25rem;
+    height: 3.75rem;
+    padding: 0.3125rem;
     border-radius: var(--radius-pill);
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
+    background-color: color-mix(in srgb, var(--bg-surface-low) 84%, transparent);
+    backdrop-filter: blur(16px) saturate(1.6);
+    -webkit-backdrop-filter: blur(16px) saturate(1.6);
+    border: 1px solid var(--border-pane);
     box-shadow: var(--shadow-pill);
   }
 
@@ -169,16 +171,15 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: var(--tap-target-min);
-    height: var(--tap-target-min);
-    padding-inline: var(--space-3);
+    min-width: 2.875rem;
+    height: 3.125rem;
+    padding-inline: 0.75rem;
     border-radius: var(--radius-pill);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-decoration: none;
     transition:
-      background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
-      var(--ease-out), padding var(--dur-spring) var(--ease-spring-soft), min-width
-      var(--dur-spring) var(--ease-spring-soft), transform var(--dur-spring)
+      background-color 220ms var(--ease-out), color 180ms var(--ease-out), padding 300ms
+      var(--ease-nav-morph), min-width 300ms var(--ease-nav-morph), transform 280ms
       var(--ease-spring-soft);
   }
 
@@ -188,10 +189,10 @@
   }
 
   .cedar-shell__dock-link[aria-current="page"] {
-    min-width: 3.75rem;
-    padding-inline: var(--space-5);
-    background-color: var(--bg-surface-high);
-    color: var(--text-primary);
+    min-width: 4.5rem;
+    padding-inline: 1.375rem;
+    background-color: var(--accent);
+    color: var(--on-accent);
   }
 
   .cedar-shell__dock-icon {
@@ -208,12 +209,14 @@
   }
 
   .cedar-shell__mobile-notifications-btn {
-    width: 3.5rem;
-    height: 3.5rem;
+    width: 3rem;
+    height: 3rem;
     border-radius: var(--radius-full);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface);
-    color: var(--text-secondary);
+    border: 1px solid var(--border-pane);
+    background-color: color-mix(in srgb, var(--bg-surface-low) 86%, transparent);
+    backdrop-filter: blur(16px) saturate(1.5);
+    -webkit-backdrop-filter: blur(16px) saturate(1.5);
+    color: var(--text-muted);
     box-shadow: var(--shadow-pill);
   }
 
@@ -222,15 +225,15 @@
   }
 
   .cedar-shell__mobile-notifications-btn .cedar-notifications-trigger__dot {
-    inset-block-start: 0.875rem;
-    inset-inline-end: 0.875rem;
-    box-shadow: 0 0 0 2px var(--bg-surface);
+    inset-block-start: 0.6875rem;
+    inset-inline-end: 0.6875rem;
+    box-shadow: 0 0 0 2px var(--bg-surface-low);
   }
 
   .cedar-shell__mobile-notifications-btn[data-state="open"],
   .cedar-shell__mobile-notifications-btn[aria-expanded="true"] {
-    border-radius: var(--radius-control);
-    background-color: var(--bg-surface-high);
+    border-radius: 0.875rem;
+    background-color: var(--bg-surface-highest);
     color: var(--text-primary);
   }
 
@@ -239,8 +242,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 3.5rem;
-    height: 3.5rem;
+    width: 3.625rem;
+    height: 3.625rem;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -251,7 +254,7 @@
   }
 
   .cedar-shell__mobile-options-btn[data-active="true"] {
-    border-radius: var(--radius-control, 0.875rem);
+    border-radius: 0.875rem;
   }
 
   .cedar-shell__mobile-options-btn:focus-visible {
@@ -261,35 +264,201 @@
 
   @media (max-width: 374px) {
     .cedar-shell__mobile-dock {
-      height: 3rem;
+      height: 3.25rem;
       padding: var(--space-1);
     }
 
+    .cedar-shell__dock-link {
+      min-width: 2.5rem;
+      height: 2.75rem;
+      padding-inline: 0.5rem;
+    }
+
     .cedar-shell__dock-link[aria-current="page"] {
-      min-width: 3.25rem;
+      min-width: 3.5rem;
       padding-inline: var(--space-4);
     }
 
-    .cedar-shell__mobile-notifications-btn,
-    .cedar-shell__mobile-options-btn {
-      width: 3rem;
-      height: 3rem;
+    .cedar-shell__mobile-notifications-btn {
+      width: 2.75rem;
+      height: 2.75rem;
     }
 
-    .cedar-shell__mobile-notifications-btn .cedar-notifications-trigger__dot {
-      inset-block-start: 0.6875rem;
-      inset-inline-end: 0.6875rem;
+    .cedar-shell__mobile-options-btn {
+      width: 3.125rem;
+      height: 3.125rem;
     }
   }
 
-  /* ── Desktop Editorial Layout (>= 768px) ─────────────────────── */
+  /* ── Desktop Layout (>= 768px) ───────────────────────────────── */
   @media (min-width: 768px) {
     .cedar-shell {
       flex-direction: row;
     }
 
-    /* Seamless borderless obsidian/paper editorial column */
-    .cedar-shell__rail {
+    .cedar-shell__mobile-dock-wrap {
+      display: none;
+    }
+
+    .cedar-shell__sync-pill {
+      inset-inline-end: var(--space-5);
+      inset-block-end: 0.75rem;
+    }
+
+    .cedar-shell__main {
+      padding: 0;
+      height: 100dvh;
+      overflow-y: auto;
+    }
+
+    /* ── Floating Orb Icon Rail ("tasks" default & "compact") ─── */
+    .cedar-shell[data-nav-style="tasks"] .cedar-shell__rail,
+    .cedar-shell[data-nav-style="compact"] .cedar-shell__rail {
+      position: sticky;
+      inset-block-start: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 5rem;
+      height: 100dvh;
+      flex-shrink: 0;
+      padding: 1rem 0.5rem 1rem 1rem;
+      background-color: transparent;
+      border-inline-end: 0;
+      z-index: var(--z-sticky);
+    }
+
+    .cedar-shell[data-nav-style="compact"] .cedar-shell__rail {
+      width: 4rem;
+      padding: 0.875rem 0.375rem 0.875rem 0.75rem;
+    }
+
+    .cedar-shell__orb-top {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .cedar-shell__orb-nav {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.25rem;
+    }
+
+    .cedar-shell__orb-footer {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .cedar-shell__utility-actions--orb {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.375rem;
+      margin-inline-start: 0;
+    }
+
+    .cedar-shell__orb-brand,
+    .cedar-shell__orb-link,
+    .cedar-shell__orb-options {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 3.5rem;
+      height: 3.5rem;
+      padding: 0;
+      border: 0;
+      border-radius: 1.75rem;
+      background-color: var(--bg-surface-low);
+      color: var(--text-muted);
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .cedar-shell[data-nav-style="compact"] .cedar-shell__orb-brand,
+    .cedar-shell[data-nav-style="compact"] .cedar-shell__orb-link,
+    .cedar-shell[data-nav-style="compact"] .cedar-shell__orb-options {
+      width: 2.75rem;
+      height: 2.75rem;
+      border-radius: 1.375rem;
+    }
+
+    .cedar-shell__orb-brand {
+      color: var(--text-primary);
+      margin-block-end: 0.375rem;
+    }
+
+    .cedar-shell__orb-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Signature circle (28px) -> squircle (12px) elastic overshoot active morph */
+    .cedar-shell__orb-link[aria-current="page"],
+    .cedar-shell__orb-options[data-active="true"] {
+      border-radius: 0.75rem;
+      background-color: var(--bg-surface-highest);
+      color: var(--action-primary);
+    }
+
+    .cedar-shell__orb-link[aria-current="page"] .cedar-shell__orb-icon {
+      animation: cedar-icon-activate 160ms var(--ease-out);
+    }
+
+    .cedar-shell__orb-utility {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.625rem;
+      height: 2.625rem;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-full);
+      background-color: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .cedar-shell__orb-notifications {
+      width: 2.625rem;
+      height: 2.625rem;
+      border-radius: var(--radius-full);
+    }
+
+    .cedar-shell__orb-notifications .cedar-notifications-trigger__icon {
+      opacity: 0.76;
+    }
+
+    .cedar-shell__orb-notifications[data-state="open"],
+    .cedar-shell__orb-notifications[aria-expanded="true"] {
+      border-radius: 0.75rem;
+      background-color: var(--bg-surface-highest);
+      color: var(--action-primary);
+    }
+
+    .cedar-shell__orb-notifications .cedar-notifications-trigger__dot {
+      inset-block-start: 0.5625rem;
+      inset-inline-end: 0.5625rem;
+      box-shadow: 0 0 0 2px var(--bg-canvas);
+    }
+
+    .cedar-shell__orb-brand:focus-visible,
+    .cedar-shell__orb-link:focus-visible,
+    .cedar-shell__orb-utility:focus-visible,
+    .cedar-shell__orb-options:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: var(--focus-ring-offset);
+    }
+
+    /* ── Editorial Typographic Sidebar ("editorial" / Clásica) ── */
+    .cedar-shell[data-nav-style="editorial"] .cedar-shell__rail {
       position: sticky;
       inset-block-start: 0;
       display: flex;
@@ -305,7 +474,7 @@
       transition: width 260ms var(--ease-smooth-out), padding 260ms var(--ease-smooth-out);
     }
 
-    .cedar-shell[data-sidebar-collapsed="true"] .cedar-shell__rail {
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__rail {
       width: 3.5rem;
       padding-inline: var(--space-2);
       align-items: center;
@@ -363,7 +532,7 @@
       outline-offset: var(--focus-ring-offset);
     }
 
-    /* Fixed-height magnetic editorial nav list (zero vertical jump!) */
+    /* Fixed-height magnetic editorial nav list (zero vertical jump) */
     .cedar-shell__nav {
       display: flex;
       flex-direction: column;
@@ -398,7 +567,6 @@
       transition: transform 260ms var(--ease-smooth-out), opacity 200ms var(--ease-out);
     }
 
-    /* Real spring with a soft overshoot where linear() easing is available */
     @supports (transition-timing-function: linear(0, 1)) {
       .cedar-shell__nav-link {
         transition: transform var(--dur-spring-bounce) var(--ease-spring-bounce), opacity 220ms
@@ -417,9 +585,6 @@
       transform: scale(1.06);
     }
 
-    /* The active weight eases in: a SemiBold copy of the label (pseudo-element,
-       so the text isn't duplicated for tests or assistive tech) crossfades over
-       the Medium text, reading as the weight thickening rather than snapping. */
     .cedar-shell__nav-label {
       position: relative;
       display: block;
@@ -434,9 +599,6 @@
       inset-block-start: 0;
       inset-inline-start: 0;
       font-weight: var(--font-weight-semibold);
-      /* DM Sans 600 runs ~0.014em/glyph wider than 500 (measured on every nav
-         label, es + en); tighten it so both layers' glyphs line up — no ghosting
-         mid-crossfade. */
       letter-spacing: calc(-0.025em - 0.014em);
       color: var(--text-primary);
       opacity: 0;
@@ -463,7 +625,6 @@
       }
     }
 
-    /* Bare quiet text trigger for Opciones — zero box, zero bottom bar */
     .cedar-shell__rail-footer {
       margin-top: auto;
       display: flex;
@@ -512,25 +673,27 @@
     .cedar-shell__options-label {
       display: inline;
     }
-
-    .cedar-shell__mobile-dock-wrap {
-      display: none;
-    }
-
-    .cedar-shell__sync-pill {
-      inset-inline-end: var(--space-5);
-      inset-block-end: 0.875rem;
-    }
-
-    .cedar-shell__main {
-      padding: 0;
-      height: 100dvh;
-      overflow-y: auto;
-    }
   }
 
-  /* ── Pointer-scoped hover states + magnetic editorial wave ──── */
+  /* ── Pointer-scoped hover states ─────────────────────────────── */
   @media (hover: hover) and (pointer: fine) {
+    .cedar-shell__orb-brand:hover,
+    .cedar-shell__orb-link:hover:not([aria-current="page"]),
+    .cedar-shell__orb-options:hover:not([data-active="true"]) {
+      background-color: var(--bg-surface-subtle);
+      color: var(--action-primary);
+      border-radius: 1.25rem;
+    }
+
+    .cedar-shell__orb-utility:hover {
+      background-color: var(--bg-surface-low);
+      color: var(--text-primary);
+    }
+
+    .cedar-shell__orb-notifications:hover .cedar-notifications-trigger__icon {
+      opacity: 1;
+    }
+
     .cedar-shell__collapse-btn:hover,
     .cedar-shell__search-btn:hover,
     .cedar-shell__brand:hover {
@@ -538,13 +701,11 @@
       background-color: var(--bg-surface-subtle);
     }
 
-    /* Hovered editorial link glides up smoothly with zero layout jump */
     .cedar-shell__nav-link:hover {
       opacity: 1;
       transform: scale(1.1) translateX(3px);
     }
 
-    /* Immediate siblings wake gently in a subtle magnetic wave */
     .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
     .cedar-shell__nav-link:hover + .cedar-shell__nav-link:not([aria-current="page"]) {
       opacity: 0.56;
@@ -561,12 +722,12 @@
     }
 
     .cedar-shell__dock-link:hover:not([aria-current="page"]) {
-      background-color: var(--bg-surface-low);
+      background-color: var(--bg-surface-subtle);
       color: var(--text-primary);
     }
 
     .cedar-shell__mobile-notifications-btn:hover {
-      background-color: var(--bg-surface-low);
+      background-color: var(--bg-surface-subtle);
       color: var(--text-primary);
     }
 
@@ -579,6 +740,10 @@
   @media (prefers-reduced-motion: reduce) {
     .cedar-shell__skip-link,
     .cedar-shell__rail,
+    .cedar-shell__orb-brand,
+    .cedar-shell__orb-link,
+    .cedar-shell__orb-utility,
+    .cedar-shell__orb-options,
     .cedar-shell__collapse-btn,
     .cedar-shell__search-btn,
     .cedar-shell__brand,
@@ -587,7 +752,12 @@
     .cedar-shell__sync-pill,
     .cedar-shell__dock-link,
     .cedar-shell__mobile-notifications-btn {
-      transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
+      transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease, background-color
+        var(--dur-micro) ease;
+    }
+
+    .cedar-shell__orb-link[aria-current="page"] .cedar-shell__orb-icon {
+      animation: none;
     }
 
     .cedar-shell__nav-link:hover,
@@ -604,6 +774,10 @@
 
   [data-reduce-motion="true"] .cedar-shell__skip-link,
   [data-reduce-motion="true"] .cedar-shell__rail,
+  [data-reduce-motion="true"] .cedar-shell__orb-brand,
+  [data-reduce-motion="true"] .cedar-shell__orb-link,
+  [data-reduce-motion="true"] .cedar-shell__orb-utility,
+  [data-reduce-motion="true"] .cedar-shell__orb-options,
   [data-reduce-motion="true"] .cedar-shell__collapse-btn,
   [data-reduce-motion="true"] .cedar-shell__search-btn,
   [data-reduce-motion="true"] .cedar-shell__brand,
@@ -612,7 +786,12 @@
   [data-reduce-motion="true"] .cedar-shell__sync-pill,
   [data-reduce-motion="true"] .cedar-shell__dock-link,
   [data-reduce-motion="true"] .cedar-shell__mobile-notifications-btn {
-    transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
+    transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease, background-color
+      var(--dur-micro) ease;
+  }
+
+  [data-reduce-motion="true"] .cedar-shell__orb-link[aria-current="page"] .cedar-shell__orb-icon {
+    animation: none;
   }
 
   [data-reduce-motion="true"] .cedar-shell__nav-link:hover,
@@ -631,6 +810,10 @@
 
   /* ── Forced colors / high contrast ────────────────────────────── */
   @media (forced-colors: active) {
+    .cedar-shell__orb-brand,
+    .cedar-shell__orb-link,
+    .cedar-shell__orb-utility,
+    .cedar-shell__orb-options,
     .cedar-shell__collapse-btn,
     .cedar-shell__search-btn,
     .cedar-shell__nav-link,
@@ -639,6 +822,12 @@
     .cedar-shell__mobile-notifications-btn,
     .cedar-shell__mobile-options-btn {
       opacity: 1;
+      border: 1px solid CanvasText;
+    }
+
+    .cedar-shell__orb-link[aria-current="page"],
+    .cedar-shell__dock-link[aria-current="page"] {
+      border-color: Highlight;
     }
 
     .cedar-shell__nav-link[aria-current="page"] {
@@ -650,6 +839,6 @@
 /* ── Mobile bottom dock clearance for ToastStack (< 768px) ────── */
 @media (max-width: 767px) {
   .cedar-toast-viewport {
-    bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+    bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   }
 }

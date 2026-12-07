@@ -377,15 +377,9 @@ export function TaskSideDock({
           className="cedar-dock-panel"
         >
           <header className="cedar-dock-panel__header">
-            <h2 className="cedar-dock-panel__title">{copy.createHeading}</h2>
-            <button
-              type="button"
-              aria-label={copy.close}
-              className="cedar-dock-panel__close cedar-pressable"
-              onClick={onClose}
-            >
-              <X size={16} strokeWidth={1.6} aria-hidden="true" />
-            </button>
+            <h2 className="cedar-dock-panel__title cedar-dock-panel__title--display">
+              {copy.createHeading}
+            </h2>
           </header>
 
           <form className="cedar-dock-panel__form" onSubmit={handleSubmit}>
@@ -604,6 +598,14 @@ export function TaskSideDock({
               ) : null}
 
               <div className="cedar-dock-submit-row">
+                <button
+                  type="button"
+                  aria-label={copy.close}
+                  className="cedar-dock-close-orb cedar-pressable"
+                  onClick={onClose}
+                >
+                  <X size={18} strokeWidth={1.7} aria-hidden="true" />
+                </button>
                 <button
                   type="submit"
                   disabled={!title.trim()}

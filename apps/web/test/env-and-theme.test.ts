@@ -9,9 +9,12 @@ import { Link, RouterProvider, buildPath, matchAppRoute, useRouter } from '../sr
 import {
   DEFAULT_EDITOR_WIDTH,
   DEFAULT_NAV_STYLE,
+  DEFAULT_PALETTE,
   DEFAULT_TASK_DENSITY,
   DEFAULT_TEXT_SCALE,
   EDITOR_WIDTH_STORAGE_KEY,
+  NAV_STYLE_STORAGE_KEY,
+  PALETTE_STORAGE_KEY,
   REDUCE_MOTION_STORAGE_KEY,
   TASK_DENSITY_STORAGE_KEY,
   TEXT_SCALE_STORAGE_KEY,
@@ -20,6 +23,7 @@ import {
   ThemeProvider,
   readStoredEditorWidth,
   readStoredNavStyle,
+  readStoredPalette,
   readStoredReduceMotion,
   readStoredTaskDensity,
   readStoredTextScale,
@@ -81,7 +85,10 @@ function ThemeHarness() {
     mode,
     resolvedTheme,
     setMode,
+    palette,
+    setPalette,
     navStyle,
+    setNavStyle,
     textScale,
     setTextScale,
     editorWidth,
@@ -96,6 +103,7 @@ function ThemeHarness() {
     null,
     createElement('span', { 'data-testid': 'theme-mode' }, mode),
     createElement('span', { 'data-testid': 'theme-resolved' }, resolvedTheme),
+    createElement('span', { 'data-testid': 'theme-palette' }, palette),
     createElement('span', { 'data-testid': 'theme-nav-style' }, navStyle),
     createElement('span', { 'data-testid': 'theme-text-scale' }, textScale),
     createElement('span', { 'data-testid': 'theme-editor-width' }, editorWidth),
@@ -104,6 +112,21 @@ function ThemeHarness() {
     createElement('button', { type: 'button', onClick: () => setMode('dark') }, 'set-dark'),
     createElement('button', { type: 'button', onClick: () => setMode('light') }, 'set-light'),
     createElement('button', { type: 'button', onClick: () => setMode('system') }, 'set-system'),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setPalette('emerald') },
+      'set-palette-emerald',
+    ),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setNavStyle('editorial') },
+      'set-nav-editorial',
+    ),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setNavStyle('compact') },
+      'set-nav-compact',
+    ),
     createElement(
       'button',
       { type: 'button', onClick: () => setTextScale('large') },
@@ -231,11 +254,11 @@ describe('ThemeProvider and useTheme', () => {
     vi.restoreAllMocks();
   });
 
-  it('syncs data-theme, theme-color (#faf9f7 light / #111112 dark), color-scheme, and localStorage across theme modes', () => {
+  it('syncs data-theme, theme-color (#fbf9fc light / #000000 OLED dark), color-scheme, and localStorage across theme modes', () => {
     installMatchMediaMock(false);
 
-    expect(THEME_COLORS.light).toBe('#faf9f7');
-    expect(THEME_COLORS.dark).toBe('#111112');
+    expect(THEME_COLORS.light).toBe('#fbf9fc');
+    expect(THEME_COLORS.dark).toBe('#000000');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
@@ -273,21 +296,39 @@ describe('ThemeProvider and useTheme', () => {
     );
   });
 
-  it('persists functional workspace preferences (textScale, editorWidth, taskDensity, reduceMotion) and locks editorial navStyle', () => {
+  it('persists palette, navStyle (tasks default), and functional workspace preferences (textScale, editorWidth, taskDensity, reduceMotion)', () => {
     installMatchMediaMock(false);
 
-    expect(DEFAULT_NAV_STYLE).toBe('editorial');
+    expect(DEFAULT_PALETTE).toBe('oled');
+    expect(DEFAULT_NAV_STYLE).toBe('tasks');
     expect(DEFAULT_TEXT_SCALE).toBe('normal');
     expect(DEFAULT_EDITOR_WIDTH).toBe('full');
     expect(DEFAULT_TASK_DENSITY).toBe('comfortable');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
-    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('editorial');
-    expect(document.documentElement.dataset.navStyle).toBe('editorial');
+    expect(screen.getByTestId('theme-palette')).toHaveTextContent('oled');
+    expect(document.documentElement.dataset.palette).toBe('oled');
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('tasks');
+    expect(document.documentElement.dataset.navStyle).toBe('tasks');
     expect(document.documentElement.dataset.textScale).toBe('normal');
     expect(document.documentElement.dataset.editorWidth).toBe('full');
     expect(document.documentElement.dataset.taskDensity).toBe('comfortable');
+
+    fireEvent.click(screen.getByText('set-palette-emerald'));
+    expect(screen.getByTestId('theme-palette')).toHaveTextContent('emerald');
+    expect(document.documentElement.dataset.palette).toBe('emerald');
+    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+
+    fireEvent.click(screen.getByText('set-nav-editorial'));
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('editorial');
+    expect(document.documentElement.dataset.navStyle).toBe('editorial');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('editorial');
+
+    fireEvent.click(screen.getByText('set-nav-compact'));
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('compact');
+    expect(document.documentElement.dataset.navStyle).toBe('compact');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('compact');
 
     fireEvent.click(screen.getByText('set-text-large'));
     expect(screen.getByTestId('theme-text-scale')).toHaveTextContent('large');
@@ -311,6 +352,9 @@ describe('ThemeProvider and useTheme', () => {
 
     act(() => {
       window.dispatchEvent(
+        new StorageEvent('storage', { key: NAV_STYLE_STORAGE_KEY, newValue: 'tasks' }),
+      );
+      window.dispatchEvent(
         new StorageEvent('storage', { key: TEXT_SCALE_STORAGE_KEY, newValue: 'compact' }),
       );
       window.dispatchEvent(
@@ -318,6 +362,8 @@ describe('ThemeProvider and useTheme', () => {
       );
     });
 
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('tasks');
+    expect(document.documentElement.dataset.navStyle).toBe('tasks');
     expect(screen.getByTestId('theme-text-scale')).toHaveTextContent('compact');
     expect(document.documentElement.dataset.textScale).toBe('compact');
     expect(screen.getByTestId('theme-editor-width')).toHaveTextContent('full');
@@ -373,7 +419,8 @@ describe('ThemeProvider and useTheme', () => {
       },
     };
     expect(readStoredThemeMode(brokenStorage)).toBe('system');
-    expect(readStoredNavStyle(brokenStorage)).toBe('editorial');
+    expect(readStoredPalette(brokenStorage)).toBe('oled');
+    expect(readStoredNavStyle(brokenStorage)).toBe('tasks');
     expect(readStoredTextScale(brokenStorage)).toBe('normal');
     expect(readStoredEditorWidth(brokenStorage)).toBe('full');
     expect(readStoredTaskDensity(brokenStorage)).toBe('comfortable');

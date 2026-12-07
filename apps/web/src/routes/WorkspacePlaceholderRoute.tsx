@@ -20,6 +20,7 @@ import {
   Layers,
   Lightbulb,
   List,
+  ListChecks,
   ListFilter,
   Plus,
   Tag,
@@ -503,6 +504,12 @@ function TasksRouteView(): ReactNode {
         const bDue = b.dueLabel ? 0 : 1;
         if (aDue !== bDue) {
           return aDue - bDue;
+        }
+      } else {
+        const aDone = a.status === 'done' ? 1 : 0;
+        const bDone = b.status === 'done' ? 1 : 0;
+        if (aDone !== bDone) {
+          return aDone - bDone;
         }
       }
       return b.createdAt.localeCompare(a.createdAt);
@@ -1084,6 +1091,9 @@ function TasksRouteView(): ReactNode {
             <div className="cedar-tasks-list-clean" data-testid="tasks-list-view">
               {tasks.length === 0 ? (
                 <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                  <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                    <ListChecks size={38} strokeWidth={1.5} />
+                  </span>
                   <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
                   <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
                   <button
@@ -1091,12 +1101,14 @@ function TasksRouteView(): ReactNode {
                     className="cedar-quiet-empty__cta cedar-pressable"
                     onClick={() => setActiveDock('create')}
                   >
-                    <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
                     <span>{copy.createFirstTask}</span>
                   </button>
                 </div>
               ) : filteredTasks.length === 0 ? (
                 <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                  <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                    <ListFilter size={34} strokeWidth={1.5} />
+                  </span>
                   <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
                   <button
                     type="button"

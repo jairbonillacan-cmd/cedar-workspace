@@ -145,6 +145,9 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
+  const isEditorial = navStyle === 'editorial';
+  const isCompactRail = navStyle === 'compact';
+
   const togglePalette = useCallback(() => {
     setActiveOverlay(null);
     setPaletteOpen((open) => !open);
@@ -249,7 +252,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     <div
       className={cn('cedar-shell', className)}
       data-nav-style={navStyle}
-      data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+      data-sidebar-collapsed={isEditorial && sidebarCollapsed ? 'true' : undefined}
     >
       <a href="#main-content" className="cedar-shell__skip-link">
         {copy.skipToContent}
@@ -261,84 +264,147 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           : syncPresentation.label}
       </output>
 
-      {/* ── Desktop Editorial Typographic Sidebar (>= 768px) ────── */}
+      {/* ── Desktop Sidebar / Floating Orb Rail (>= 768px) ─────── */}
       <aside className="cedar-shell__rail" data-nav-style={navStyle}>
-        <div className="cedar-shell__rail-top">
-          <div className="cedar-shell__rail-utility">
-            <button
-              type="button"
-              className="cedar-shell__collapse-btn"
-              aria-label={copy.toggleSidebar}
-              aria-expanded={!sidebarCollapsed}
-              onClick={() => setSidebarCollapsed((curr) => !curr)}
-            >
-              <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
+        {isEditorial ? (
+          <div className="cedar-shell__rail-top">
+            <div className="cedar-shell__rail-utility">
+              <button
+                type="button"
+                className="cedar-shell__collapse-btn"
+                aria-label={copy.toggleSidebar}
+                aria-expanded={!sidebarCollapsed}
+                onClick={() => setSidebarCollapsed((curr) => !curr)}
+              >
+                <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+
+              {!sidebarCollapsed ? (
+                <>
+                  <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
+                    <CedarMark size={18} />
+                  </Link>
+
+                  <div className="cedar-shell__utility-actions">
+                    <button
+                      type="button"
+                      className="cedar-shell__search-btn"
+                      aria-label={copy.searchLabel}
+                      aria-haspopup="dialog"
+                      aria-expanded={paletteOpen}
+                      onClick={() => {
+                        setActiveOverlay(null);
+                        setPaletteOpen(true);
+                      }}
+                    >
+                      <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+
+                    <NotificationsPopover
+                      inbox={notificationsInbox}
+                      open={activeOverlay === 'desktop-notifications'}
+                      onOpenChange={handleDesktopNotificationsChange}
+                      side="bottom"
+                      align="start"
+                      sideOffset={10}
+                      triggerClassName="cedar-shell__notifications-btn"
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
 
             {!sidebarCollapsed ? (
-              <>
-                <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
-                  <CedarMark size={18} />
-                </Link>
-
-                <div className="cedar-shell__utility-actions">
-                  <button
-                    type="button"
-                    className="cedar-shell__search-btn"
-                    aria-label={copy.searchLabel}
-                    aria-haspopup="dialog"
-                    aria-expanded={paletteOpen}
-                    onClick={() => {
-                      setActiveOverlay(null);
-                      setPaletteOpen(true);
-                    }}
-                  >
-                    <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-
-                  <NotificationsPopover
-                    inbox={notificationsInbox}
-                    open={activeOverlay === 'desktop-notifications'}
-                    onOpenChange={handleDesktopNotificationsChange}
-                    side="bottom"
-                    align="start"
-                    sideOffset={10}
-                    triggerClassName="cedar-shell__notifications-btn"
-                  />
-                </div>
-              </>
+              <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
+                {PRIMARY_NAV_ITEMS.map((item) => {
+                  const label = t(item.labelKey);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      aria-label={label}
+                      className="cedar-shell__nav-link"
+                    >
+                      <span className="cedar-shell__nav-label" data-label={label}>
+                        {label}
+                      </span>
+                    </Link>
+                  );
+                })}
+              </nav>
             ) : null}
           </div>
+        ) : (
+          /* ── Floating Orb Icon Rail ("tasks" default & "compact") ── */
+          <div className="cedar-shell__orb-top">
+            <Link
+              to="/notes"
+              className="cedar-shell__orb-brand cedar-morph-pill cedar-pressable"
+              aria-label={resolvedAppName}
+            >
+              <CedarMark size={isCompactRail ? 18 : 22} />
+            </Link>
 
-          {!sidebarCollapsed ? (
-            <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
+            <nav aria-label={copy.primaryNavLabel} className="cedar-shell__orb-nav">
               {PRIMARY_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
                 const label = t(item.labelKey);
                 return (
                   <Link
                     key={item.to}
                     to={item.to}
                     aria-label={label}
-                    className="cedar-shell__nav-link"
+                    className="cedar-shell__orb-link cedar-morph-pill cedar-pressable"
                   >
-                    <span className="cedar-shell__nav-label" data-label={label}>
-                      {label}
+                    <span className="cedar-shell__orb-icon" aria-hidden="true">
+                      <Icon size={isCompactRail ? 18 : 20} strokeWidth={1.65} />
                     </span>
+                    <span className="sr-only">{label}</span>
                   </Link>
                 );
               })}
             </nav>
-          ) : null}
-        </div>
+          </div>
+        )}
 
-        {!sidebarCollapsed ? (
-          <div className="cedar-shell__rail-footer">
+        {/* Single persistent footer mount so switching navStyle inside AppearancePopover never remounts it */}
+        {!(isEditorial && sidebarCollapsed) ? (
+          <div className={isEditorial ? 'cedar-shell__rail-footer' : 'cedar-shell__orb-footer'}>
+            {!isEditorial ? (
+              <div className="cedar-shell__utility-actions cedar-shell__utility-actions--orb">
+                <button
+                  type="button"
+                  className="cedar-shell__orb-utility cedar-morph-pill cedar-pressable"
+                  aria-label={copy.searchLabel}
+                  aria-haspopup="dialog"
+                  aria-expanded={paletteOpen}
+                  onClick={() => {
+                    setActiveOverlay(null);
+                    setPaletteOpen(true);
+                  }}
+                >
+                  <Search size={17} strokeWidth={1.65} aria-hidden="true" />
+                </button>
+
+                <NotificationsPopover
+                  inbox={notificationsInbox}
+                  open={activeOverlay === 'desktop-notifications'}
+                  onOpenChange={handleDesktopNotificationsChange}
+                  side="top"
+                  align="start"
+                  sideOffset={12}
+                  iconSize={17}
+                  triggerClassName="cedar-shell__orb-utility cedar-shell__orb-notifications cedar-morph-pill cedar-pressable"
+                />
+              </div>
+            ) : null}
+
             <AppearancePopover
               open={activeOverlay === 'desktop-appearance'}
               onOpenChange={handleDesktopAppearanceChange}
               side="top"
               align="start"
-              sideOffset={10}
+              sideOffset={isEditorial ? 10 : 12}
               morphId={DESKTOP_OPTIONS_MORPH_ID}
               onBack={() => setActiveOverlay('desktop-options')}
               anchor={
@@ -348,38 +414,58 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     onOpenChange={handleDesktopOptionsChange}
                     side="top"
                     align="start"
-                    sideOffset={10}
+                    sideOffset={isEditorial ? 10 : 12}
                     morphId={DESKTOP_OPTIONS_MORPH_ID}
-                    titleMorphId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
+                    titleMorphId={isEditorial ? DESKTOP_OPTIONS_TITLE_MORPH_ID : undefined}
                     onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
                     trigger={
-                      <button
-                        type="button"
-                        className="cedar-shell__options-btn"
-                        aria-label={copy.optionsLabel}
-                        data-active={isDesktopOptionsActive ? 'true' : undefined}
-                      >
-                        {isDesktopOptionsActive ? null : (
-                          <MorphGhost layoutId={DESKTOP_OPTIONS_MORPH_ID} />
-                        )}
-                        {isDesktopOptionsActive ? (
-                          // Keeps the button's footprint while the label lives in the menu title.
-                          <span
-                            className="cedar-shell__options-label"
-                            style={{ visibility: 'hidden' }}
-                          >
-                            {copy.optionsLabel}
-                          </span>
-                        ) : (
-                          <motion.span
-                            layoutId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
-                            className="cedar-shell__options-label"
-                            transition={MORPH_SURFACE_TRANSITION}
-                          >
-                            {copy.optionsLabel}
-                          </motion.span>
-                        )}
-                      </button>
+                      isEditorial ? (
+                        <button
+                          type="button"
+                          className="cedar-shell__options-btn"
+                          aria-label={copy.optionsLabel}
+                          data-active={isDesktopOptionsActive ? 'true' : undefined}
+                        >
+                          {isDesktopOptionsActive ? null : (
+                            <MorphGhost layoutId={DESKTOP_OPTIONS_MORPH_ID} />
+                          )}
+                          {isDesktopOptionsActive ? (
+                            <span
+                              className="cedar-shell__options-label"
+                              style={{ visibility: 'hidden' }}
+                            >
+                              {copy.optionsLabel}
+                            </span>
+                          ) : (
+                            <motion.span
+                              layoutId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
+                              className="cedar-shell__options-label"
+                              transition={MORPH_SURFACE_TRANSITION}
+                            >
+                              {copy.optionsLabel}
+                            </motion.span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cedar-shell__orb-options cedar-morph-pill cedar-pressable"
+                          aria-label={copy.optionsLabel}
+                          data-active={isDesktopOptionsActive ? 'true' : undefined}
+                        >
+                          {isDesktopOptionsActive ? null : (
+                            <MorphGhost
+                              layoutId={DESKTOP_OPTIONS_MORPH_ID}
+                              radius={isCompactRail ? 22 : 28}
+                            />
+                          )}
+                          <Grip
+                            size={isCompactRail ? 18 : 20}
+                            strokeWidth={1.65}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )
                     }
                   />
                 </div>
@@ -433,7 +519,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 className="cedar-shell__dock-link cedar-morph-pill cedar-pressable"
               >
                 <span className="cedar-shell__dock-icon" aria-hidden="true">
-                  <Icon size={20} strokeWidth={1.5} aria-hidden="true" />
+                  <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
                 </span>
                 <span className="sr-only">{label}</span>
               </Link>
@@ -478,9 +564,9 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     data-active={isMobileOptionsActive ? 'true' : undefined}
                   >
                     {isMobileOptionsActive ? null : (
-                      <MorphGhost layoutId={MOBILE_OPTIONS_MORPH_ID} radius={28} />
+                      <MorphGhost layoutId={MOBILE_OPTIONS_MORPH_ID} radius={29} />
                     )}
-                    <Grip size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <Grip size={20} strokeWidth={1.7} aria-hidden="true" />
                   </button>
                 }
               />

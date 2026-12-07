@@ -24,7 +24,7 @@
     .cedar-cal-layout {
       height: 100dvh;
       min-block-size: 100dvh;
-      padding: var(--space-3) var(--space-5) 2.375rem var(--space-3);
+      padding: 1rem 1rem 2.25rem 0.5rem;
       overflow: hidden;
     }
   }
@@ -38,33 +38,33 @@
     height: 100%;
   }
 
-  /* ── Architectural Top Bar (matches /tasks hairline bar) ──────── */
+  /* ── Frameless Top Bar (matches /notes & /tasks) ─────────────── */
   .cedar-cal-topbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    min-block-size: 2.5rem;
-    padding-block-end: var(--space-2);
-    margin-block-end: var(--space-3);
-    border-block-end: 1px solid var(--border-subtle);
+    min-block-size: 3rem;
+    padding: 0 0.125rem 0.75rem 0.25rem;
+    margin-block-end: 0;
+    border-block-end: 0;
     flex-shrink: 0;
   }
 
   .cedar-cal-topbar__heading {
     display: inline-flex;
     align-items: baseline;
-    gap: var(--space-3);
+    gap: 0.625rem;
     min-inline-size: 0;
   }
 
   .cedar-cal-topbar__title {
     margin: 0;
-    font-size: 1.0625rem;
-    line-height: 1.5rem;
+    font-size: 1.375rem;
+    line-height: 1.75rem;
     font-weight: var(--font-weight-medium);
-    letter-spacing: -0.015em;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
   }
 
@@ -137,17 +137,17 @@
     outline-offset: 1px;
   }
 
-  /* ── High-Contrast Circular + Action Button ──────────────────── */
+  /* ── High-Contrast 40x40 Squircle + Action Button ────────────── */
   .cedar-cal-add-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2rem;
-    min-block-size: 2rem;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: 0.75rem;
     background-color: var(--action-primary);
     color: var(--on-action-primary);
     cursor: pointer;
@@ -163,16 +163,16 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* ── Quiet Google Calendar Sync Button & Reauth Banner ───────── */
+  /* ── Quiet Google Calendar Sync Button ───────────────────────── */
   .cedar-cal-sync-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2rem;
-    min-block-size: 2rem;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
     padding: 0;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-pill);
+    border: 0;
+    border-radius: 0.75rem;
     background-color: var(--bg-surface-low);
     color: var(--text-secondary);
     cursor: pointer;
@@ -225,15 +225,17 @@
     min-inline-size: 0;
   }
 
-  /* ── Main Scrollable Schedule Surface ────────────────────────── */
+  /* ── Main Scrollable 32px-Radius Schedule Surface ────────────── */
   .cedar-cal-surface {
     flex: 1 1 auto;
     min-block-size: 0;
     min-inline-size: 0;
     overflow: auto;
-    border-radius: var(--radius-card);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface-low);
+    border-radius: var(--radius-pane, 2rem);
+    border: 1px solid var(--border-pane);
+    background-color: var(--bg-canvas);
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
   .cedar-cal-grid-wrap {
@@ -466,13 +468,14 @@
     z-index: 5;
   }
 
-  /* Saved Calendar Event Block (solid matte tint + crisp leading bar) */
+  /* Saved Calendar Event Block (calm matte tint + crisp leading bar) */
   .cedar-cal-block--event {
     min-block-size: 2.125rem;
-    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
-    border-inline-start: 2.5px solid var(--accent);
-    background-color: var(--accent-soft);
+    border: 1px solid var(--border-pane);
+    border-inline-start: 2.5px solid var(--action-primary);
+    background-color: var(--bg-surface-low);
     color: var(--text-primary);
+    border-radius: 0.625rem;
   }
 
   .cedar-cal-block--event[data-tone="neutral"] {
@@ -824,8 +827,8 @@
   }
 
   .cedar-cal-layout__dock[data-open="true"] {
-    inline-size: 22.5rem;
-    margin-inline-start: var(--space-5);
+    inline-size: 25rem;
+    margin-inline-start: 1rem;
     opacity: 1;
     transform: translateX(0);
     pointer-events: auto;
@@ -850,18 +853,19 @@
     }
 
     .cedar-cal-layout__dock[data-open="true"] {
-      inline-size: min(22.5rem, calc(100vw - var(--space-6)));
+      inline-size: min(25rem, calc(100vw - var(--space-6)));
       margin-inline-start: 0;
     }
   }
 
   .cedar-cal-dock {
-    inline-size: 22.5rem;
-    min-inline-size: 22.5rem;
+    inline-size: 25rem;
+    min-inline-size: 25rem;
     height: 100%;
-    border-radius: 1.125rem;
-    background-color: var(--bg-surface-low);
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-modal, 2rem);
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+    box-shadow: var(--shadow-modal);
     display: flex;
     flex-direction: column;
     overflow: hidden;

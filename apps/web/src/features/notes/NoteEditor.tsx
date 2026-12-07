@@ -25,7 +25,6 @@ import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
   Bold,
-  CalendarClock,
   ChevronDown,
   FileText,
   Heading1,
@@ -1828,31 +1827,18 @@ export function NoteEditor({
             ) : null}
 
             {note?.aiEnabled ? (
-              <aside
-                className="cedar-notes-editor__ai-strip cedar-flow-in"
-                aria-label={t('notes.planWithAi')}
-              >
-                {note.aiStatus === 'processing' ? (
+              note.aiStatus === 'processing' ? (
+                <div
+                  className="cedar-notes-editor__ai-processing cedar-flow-in"
+                  aria-label={t('notes.planWithAi')}
+                >
                   <ThinkingStatus state="thinking" label={`${t('ai.analyzing')}…`} />
-                ) : (
-                  <div className="cedar-notes-editor__ai-strip-content">
-                    <CalendarClock
-                      size={16}
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                      className="cedar-notes-editor__ai-strip-icon"
-                    />
-                    <div className="cedar-notes-editor__ai-strip-copy">
-                      <span className="cedar-notes-editor__ai-strip-title">
-                        {copy.aiStripLabel}
-                      </span>
-                      <span className="cedar-notes-editor__ai-strip-desc">
-                        {copy.aiStripActiveDesc}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </aside>
+                </div>
+              ) : (
+                <output className="sr-only" aria-live="polite">
+                  {copy.aiStripLabel}
+                </output>
+              )
             ) : null}
           </div>
         )}

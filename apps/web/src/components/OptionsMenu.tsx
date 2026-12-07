@@ -151,7 +151,7 @@ export function OptionsMenu({
         <motion.div
           layoutId={morphId}
           className={cn('cedar-morph-surface cedar-options-menu', className)}
-          style={{ borderRadius: 18 }}
+          style={{ borderRadius: 28 }}
           {...morphSurfaceMotion}
         >
           <motion.div

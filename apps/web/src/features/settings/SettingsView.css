@@ -30,19 +30,19 @@
   .cedar-settings__shell {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-5);
-    padding: var(--space-4);
-    border-radius: 1.5rem;
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface);
-    box-shadow: var(--shadow-soft);
+    gap: 1.5rem;
+    padding: var(--space-3);
+    border-radius: var(--radius-pane, 2rem);
+    border: 0;
+    background-color: transparent;
+    box-shadow: none;
   }
 
   @media (min-width: 768px) {
     .cedar-settings__shell {
-      grid-template-columns: 13.5rem minmax(0, 1fr);
-      gap: var(--space-8);
-      padding: var(--space-8);
+      grid-template-columns: 14rem minmax(0, 1fr);
+      gap: 2rem;
+      padding: var(--space-4) var(--space-2);
       align-items: start;
     }
   }
@@ -127,34 +127,35 @@
     justify-content: space-between;
     gap: var(--space-3);
     min-block-size: 2.25rem;
-    padding-block-end: var(--space-3);
-    border-block-end: 1px solid var(--border-subtle);
+    padding-block-end: 0.5rem;
+    border-block-end: 0;
     min-width: 0;
   }
 
   .cedar-settings__panel-title {
     margin: 0;
-    font-size: 1.0625rem;
-    line-height: 1.5rem;
+    font-size: 1.375rem;
+    line-height: 1.75rem;
     font-weight: var(--font-weight-medium);
-    letter-spacing: -0.015em;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
   }
 
-  /* ── Matte editorial account hero card (zero neon / radial glow) ─ */
+  /* ── Sculpted 28px-radius Account Hero Card with subtle palette ambient drift ── */
   .cedar-settings__account-hero {
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
-    padding: var(--space-6);
-    border-radius: var(--radius-card);
-    border: 1px solid var(--border-subtle);
+    padding: 1.75rem;
+    border-radius: var(--radius-surface, 1.75rem);
+    border: 1px solid var(--border-pane);
     background-color: var(--bg-surface-low);
   }
 
   .cedar-settings__account-hero.cedar-ambient-card::before {
-    display: none;
-    animation: none;
+    display: block;
+    opacity: 0.65;
+    animation: cedar-ambient-drift 20s var(--ease-in-out) infinite;
   }
 
   @media (min-width: 640px) {
@@ -196,10 +197,20 @@
     .cedar-settings__account-hero--spotlight::after {
       transition: none;
     }
+
+    .cedar-settings__account-hero.cedar-ambient-card::before {
+      animation: none;
+      transform: none;
+    }
   }
 
   [data-reduce-motion="true"] .cedar-settings__account-hero--spotlight::after {
     transition: none;
+  }
+
+  [data-reduce-motion="true"] .cedar-settings__account-hero.cedar-ambient-card::before {
+    animation: none;
+    transform: none;
   }
 
   @media (forced-colors: active) {
@@ -295,14 +306,14 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* ── Surface-low editorial cards (crisp hairline framing) ─────── */
+  /* ── Sculpted 28px-radius preference cards ──────────────────── */
   .cedar-settings__surface-card {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-5);
-    border-radius: var(--radius-card);
-    border: 1px solid var(--border-subtle);
+    padding: 1.5rem;
+    border-radius: var(--radius-surface, 1.75rem);
+    border: 1px solid var(--border-pane);
     background-color: var(--bg-surface-low);
     min-width: 0;
   }
@@ -843,8 +854,8 @@
   /* ── Dark matte surface step hierarchy (semantic tokens) ──────── */
   :root[data-theme="dark"] .cedar-settings__shell,
   [data-theme="dark"] .cedar-settings__shell {
-    background-color: var(--bg-surface-low);
-    border-color: var(--border-subtle);
+    background-color: transparent;
+    border-color: transparent;
     box-shadow: none;
   }
 
@@ -854,8 +865,8 @@
   [data-theme="dark"] .cedar-settings__surface-card,
   :root[data-theme="dark"] .cedar-settings__tabs,
   [data-theme="dark"] .cedar-settings__tabs {
-    background-color: var(--bg-surface);
-    border-color: var(--border-subtle);
+    background-color: var(--bg-surface-low);
+    border-color: var(--border-pane);
   }
 
   :root[data-theme="dark"] .cedar-settings__account-avatar,
@@ -891,16 +902,16 @@
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) .cedar-settings__shell {
-      background-color: var(--bg-surface-low);
-      border-color: var(--border-subtle);
+      background-color: transparent;
+      border-color: transparent;
       box-shadow: none;
     }
 
     :root:not([data-theme="light"]) .cedar-settings__account-hero,
     :root:not([data-theme="light"]) .cedar-settings__surface-card,
     :root:not([data-theme="light"]) .cedar-settings__tabs {
-      background-color: var(--bg-surface);
-      border-color: var(--border-subtle);
+      background-color: var(--bg-surface-low);
+      border-color: var(--border-pane);
     }
 
     :root:not([data-theme="light"]) .cedar-settings__account-avatar {

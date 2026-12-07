@@ -16,6 +16,7 @@ import {
   Clock,
   Flag,
   Lightbulb,
+  ListChecks,
   ListFilter,
   Plus,
   Quote,
@@ -266,6 +267,8 @@ export function TasksSidePanel({
   const [collapsedTaskIds, setCollapsedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [addingSubtaskForId, setAddingSubtaskForId] = useState<string | null>(null);
   const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+  const [settlingTaskIds, setSettlingTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const settleTimersRef = useRef<Map<string, number>>(new Map());
 
   // Live non-chat AI proposal state & local activity log
   const [extraction, setExtraction] = useState<AiExtractionOutput | null>(null);
@@ -303,10 +306,61 @@ export function TasksSidePanel({
 
   useEffect(() => {
     mountedRef.current = true;
+    const timers = settleTimersRef.current;
     return () => {
       mountedRef.current = false;
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
     };
   }, []);
+
+  const handleToggleTaskDoneWithMotion = useCallback(
+    (task: WorkspaceTaskItem) => {
+      const willComplete = task.status !== 'done';
+      toggleTaskDone(task.id);
+      if (typeof window === 'undefined') {
+        return;
+      }
+      const existing = settleTimersRef.current.get(task.id);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        settleTimersRef.current.delete(task.id);
+      }
+      if (willComplete) {
+        setSettlingTaskIds((prev) => {
+          const next = new Set(prev);
+          next.add(task.id);
+          return next;
+        });
+        const timer = window.setTimeout(() => {
+          settleTimersRef.current.delete(task.id);
+          if (mountedRef.current) {
+            setSettlingTaskIds((prev) => {
+              if (!prev.has(task.id)) {
+                return prev;
+              }
+              const next = new Set(prev);
+              next.delete(task.id);
+              return next;
+            });
+          }
+        }, 680);
+        settleTimersRef.current.set(task.id, timer);
+      } else {
+        setSettlingTaskIds((prev) => {
+          if (!prev.has(task.id)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
+    },
+    [toggleTaskDone],
+  );
 
   // Keep local AI activity log synchronized across NoteEditor quick actions & browser tabs
   useEffect(() => {
@@ -806,6 +860,12 @@ export function TasksSidePanel({
         if (aDue !== bDue) {
           return aDue - bDue;
         }
+      } else {
+        const aDone = a.status === 'done' ? 1 : 0;
+        const bDone = b.status === 'done' ? 1 : 0;
+        if (aDone !== bDone) {
+          return aDone - bDone;
+        }
       }
       return b.createdAt.localeCompare(a.createdAt);
     });
@@ -918,6 +978,8 @@ export function TasksSidePanel({
       (isLinkedToCurrentNote && Boolean(task.sourceQuote)) ||
       hasSubtasks;
 
+    const isJustSettling = settlingTaskIds.has(task.id);
+
     return (
       <motion.li
         key={task.id}
@@ -926,7 +988,11 @@ export function TasksSidePanel({
         data-task-morph-id={task.id}
         data-task-status={task.status}
         data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
-        className={cn('cedar-task-row cedar-flow-in', isDone && 'cedar-task-row--done')}
+        className={cn(
+          'cedar-task-row cedar-flow-in',
+          isDone && 'cedar-task-row--done',
+          isJustSettling && 'cedar-task-settling',
+        )}
         onMouseEnter={() => {
           if (isLinkedToCurrentNote && task.sourceQuote) {
             onHoverSourceQuote?.(task.sourceQuote);
@@ -953,7 +1019,7 @@ export function TasksSidePanel({
             <Checkbox
               checked={isDone}
               strikethroughOnChecked
-              onCheckedChange={() => toggleTaskDone(task.id)}
+              onCheckedChange={() => handleToggleTaskDoneWithMotion(task)}
               aria-label={task.title}
               className="cedar-task-card__checkbox-only"
             />
@@ -1119,270 +1185,290 @@ export function TasksSidePanel({
       aria-label={t('nav.tasks')}
       data-testid="tasks-side-panel"
     >
-      <AnimatePresence mode="popLayout" initial={false}>
-        {activeDock !== null ? (
-          <motion.div
-            key={`dock-${activeDock}`}
-            layoutId={dockMorphId(activeDock)}
-            className="cedar-dock-morph"
-            style={{ borderRadius: 18 }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={MORPH_SURFACE_TRANSITION}
-          >
-            {/* layout child is scale-corrected, so the card is revealed rather than squashed.
-                The content waits for the shape to mostly settle, then comes into focus — no
-                half-clipped text while the surface is still growing out of its trigger. */}
-            <motion.div
-              layout
-              className="cedar-dock-morph__content"
-              initial={{ opacity: 0, filter: 'blur(4px)' }}
-              animate={{
-                opacity: 1,
-                filter: 'blur(0px)',
-                transition: { delay: 0.14, duration: 0.22, ease: [0.22, 1, 0.36, 1] },
-              }}
-              exit={{ opacity: 0, transition: { duration: 0.08 } }}
+      <div className="cedar-tasks-panel__view">
+        <header className="cedar-tasks-panel__header">
+          <div className="cedar-tasks-panel__heading-group">
+            <h2 className="cedar-tasks-panel__title">{t('nav.tasks')}</h2>
+            {counts.open > 0 ? (
+              <span className="cedar-tasks-panel__count cedar-tabular" aria-label={copy.pending}>
+                {counts.open}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="cedar-tasks-panel__actions">
+            <button
+              type="button"
+              aria-label={copy.archivedLabel}
+              aria-expanded={activeDock === 'archived'}
+              data-active={activeDock === 'archived' ? 'true' : undefined}
+              className="cedar-tasks-panel__icon-action cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'archived' ? null : 'archived'))}
             >
-              {activeDock === 'ai-activity' ? (
-                <AiActivityPanel
-                  entries={aiActivityEntries}
-                  credits={credits}
-                  locale={locale}
-                  onClose={() => setActiveDock(null)}
-                  onViewCreditDetails={
-                    router
-                      ? () => {
-                          setActiveDock(null);
-                          router.push('/settings', { query: { tab: 'credits' } });
-                        }
-                      : undefined
-                  }
-                  onClearLocalHistory={handleClearAiActivity}
-                  className="cedar-dock-card--inline"
-                />
-              ) : (
-                <TaskSideDock
-                  mode={activeDock}
-                  locale={locale}
-                  onClose={() => setActiveDock(null)}
-                  onCreateTask={addTask}
-                  activeNoteId={activeNote?.id ?? null}
-                  activeNoteQuote={noteQuoteCandidate}
-                  groupBy={groupBy}
-                  onGroupByChange={setGroupBy}
-                  sortBy={sortBy}
-                  onSortByChange={setSortBy}
-                  filterStatus={filterStatus}
-                  onFilterStatusChange={setFilterStatus}
-                  showCompleted={showCompleted}
-                  onShowCompletedChange={setShowCompleted}
-                  hasCustomFilters={hasCustomFilters}
-                  onResetFilters={resetFilters}
-                  counts={counts}
-                  archivedTasks={archivedTasks}
-                  onRestoreTask={restoreTask}
-                  onDeleteTask={deleteTask}
-                  className="cedar-dock-card--inline"
-                />
+              {activeDock === 'archived' ? null : (
+                <MorphGhost layoutId={dockMorphId('archived')} radius={12} />
               )}
-            </motion.div>
-          </motion.div>
-        ) : (
-          <motion.div
-            key="task-list"
-            className="cedar-tasks-panel__view"
-            initial={{ opacity: 0, filter: 'blur(6px)' }}
-            animate={{ opacity: 1, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.14 } }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <header className="cedar-tasks-panel__header">
-              <div className="cedar-tasks-panel__heading-group">
-                <h2 className="cedar-tasks-panel__title">{t('nav.tasks')}</h2>
-                {counts.open > 0 ? (
-                  <span
-                    className="cedar-tasks-panel__count cedar-tabular"
-                    aria-label={copy.pending}
-                  >
-                    {counts.open}
-                  </span>
+              <Archive size={17} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              aria-label={copy.filterTasks}
+              aria-expanded={activeDock === 'filters'}
+              data-active={activeDock === 'filters' || hasCustomFilters ? 'true' : undefined}
+              className="cedar-tasks-panel__icon-action cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'filters' ? null : 'filters'))}
+            >
+              {activeDock === 'filters' ? null : (
+                <MorphGhost layoutId={dockMorphId('filters')} radius={12} />
+              )}
+              <ListFilter size={17} strokeWidth={1.6} aria-hidden="true" />
+              {hasCustomFilters ? (
+                <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              aria-label={t('ai.activityTitle')}
+              aria-expanded={activeDock === 'ai-activity'}
+              data-active={activeDock === 'ai-activity' ? 'true' : undefined}
+              className={cn(
+                'cedar-tasks-panel__ai-btn cedar-pressable',
+                activeNote?.aiEnabled && 'cedar-tasks-panel__ai-btn--active',
+              )}
+              onClick={() =>
+                setActiveDock((curr) => (curr === 'ai-activity' ? null : 'ai-activity'))
+              }
+            >
+              {activeDock === 'ai-activity' ? null : (
+                <MorphGhost layoutId={dockMorphId('ai-activity')} radius={12} />
+              )}
+              <Sparkles size={16} strokeWidth={1.6} aria-hidden="true" />
+              {credits !== null ? (
+                <span className="cedar-tasks-panel__ai-credits cedar-tabular">
+                  {credits.totalRemaining}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              aria-label={copy.newTask}
+              aria-expanded={activeDock === 'create'}
+              className="cedar-tasks-panel__add-btn cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'create' ? null : 'create'))}
+            >
+              {activeDock === 'create' ? null : (
+                <MorphGhost layoutId={dockMorphId('create')} radius={12} />
+              )}
+              <Plus size={18} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <div className="cedar-tasks-panel__frame">
+          <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
+            {activeNote?.aiEnabled ? (
+              <>
+                <AiProposalTray
+                  extraction={extraction}
+                  isAnalyzing={isAnalyzing}
+                  thinkingState={isAnalyzing ? 'thinking' : 'idle'}
+                  quotaError={quotaError}
+                  errorMessage={aiError}
+                  aiEnabled={activeNote.aiEnabled}
+                  locale={locale}
+                  onAcceptTask={handleAcceptProposedTask}
+                  onAcceptEvent={handleAcceptProposedEvent}
+                  onAcceptInMind={handleAcceptProposedInMind}
+                  onAcceptAll={handleAcceptAllProposals}
+                  onDismissAll={handleDismissAllProposals}
+                  onReanalyze={handleReanalyze}
+                  onHoverSourceQuote={onHoverSourceQuote}
+                />
+
+                {!isAnalyzing &&
+                quotaError !== 'INSUFFICIENT_CREDITS' &&
+                aiError === null &&
+                hasNoteExtractableContent(activeNote) &&
+                (trayResolvedAll ||
+                  (extraction !== null &&
+                    extraction.tasks.length === 0 &&
+                    extraction.events.length === 0 &&
+                    extraction.inMindItems.length === 0)) ? (
+                  <div className="cedar-tasks-panel__ai-reanalyze-row">
+                    <span className="cedar-tasks-panel__ai-reanalyze-label">{copy.aiReady}</span>
+                    <button
+                      type="button"
+                      className="cedar-tasks-panel__ai-reanalyze-btn cedar-pressable"
+                      onClick={handleReanalyze}
+                    >
+                      <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{copy.reanalyze}</span>
+                    </button>
+                  </div>
                 ) : null}
-              </div>
+              </>
+            ) : null}
 
-              <div className="cedar-tasks-panel__actions">
+            {tasks.length === 0 ? (
+              <div className="cedar-quiet-empty cedar-flow-in">
+                <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                  <ListChecks size={36} strokeWidth={1.5} />
+                </span>
+                <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
+                <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
                 <button
                   type="button"
-                  aria-label={copy.archivedLabel}
-                  aria-expanded={false}
-                  className="cedar-tasks-panel__icon-action cedar-pressable"
-                  onClick={() => setActiveDock('archived')}
-                >
-                  <MorphGhost layoutId={dockMorphId('archived')} radius={8} />
-                  <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={copy.filterTasks}
-                  aria-expanded={false}
-                  data-active={hasCustomFilters ? 'true' : undefined}
-                  className="cedar-tasks-panel__icon-action cedar-pressable"
-                  onClick={() => setActiveDock('filters')}
-                >
-                  <MorphGhost layoutId={dockMorphId('filters')} radius={8} />
-                  <ListFilter size={16} strokeWidth={1.55} aria-hidden="true" />
-                  {hasCustomFilters ? (
-                    <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
-                  ) : null}
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={t('ai.activityTitle')}
-                  aria-expanded={false}
-                  className={cn(
-                    'cedar-tasks-panel__ai-btn cedar-pressable',
-                    activeNote?.aiEnabled && 'cedar-tasks-panel__ai-btn--active',
-                  )}
-                  onClick={() => setActiveDock('ai-activity')}
-                >
-                  <MorphGhost layoutId={dockMorphId('ai-activity')} radius={12} />
-                  <Sparkles size={15} strokeWidth={1.5} aria-hidden="true" />
-                  {credits !== null ? (
-                    <span className="cedar-tasks-panel__ai-credits cedar-tabular">
-                      {credits.totalRemaining}
-                    </span>
-                  ) : null}
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={copy.newTask}
-                  aria-expanded={false}
-                  className="cedar-tasks-panel__add-btn cedar-pressable"
+                  className="cedar-quiet-empty__cta cedar-pressable"
                   onClick={() => setActiveDock('create')}
                 >
-                  <MorphGhost layoutId={dockMorphId('create')} radius={16} />
-                  <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{copy.createFirstTask}</span>
                 </button>
               </div>
-            </header>
+            ) : visibleTasks.length === 0 ? (
+              <div className="cedar-quiet-empty cedar-flow-in">
+                <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                  <ListFilter size={32} strokeWidth={1.5} />
+                </span>
+                <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
+                <button
+                  type="button"
+                  className="cedar-quiet-empty__cta cedar-pressable"
+                  onClick={resetFilters}
+                >
+                  {copy.clearFilter}
+                </button>
+              </div>
+            ) : (
+              <div className="cedar-tasks-panel__groups">
+                {groupedTasks.map((group) => (
+                  <div key={group.key} className="cedar-tasks-panel__group">
+                    {group.label ? (
+                      <div className="cedar-tasks-panel__group-heading">
+                        <span>{group.label}</span>
+                        <span className="cedar-tabular">{group.items.length}</span>
+                      </div>
+                    ) : null}
+                    <ul
+                      className="cedar-tasks-list"
+                      aria-label={
+                        group.label ? `${t('nav.tasks')} — ${group.label}` : t('nav.tasks')
+                      }
+                    >
+                      <AnimatePresence initial={false}>
+                        {group.items.map((task, idx) => renderTaskRow(task, idx))}
+                      </AnimatePresence>
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-            <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
-              {activeNote?.aiEnabled ? (
-                <>
-                  <AiProposalTray
-                    extraction={extraction}
-                    isAnalyzing={isAnalyzing}
-                    thinkingState={isAnalyzing ? 'thinking' : 'idle'}
-                    quotaError={quotaError}
-                    errorMessage={aiError}
-                    aiEnabled={activeNote.aiEnabled}
-                    locale={locale}
-                    onAcceptTask={handleAcceptProposedTask}
-                    onAcceptEvent={handleAcceptProposedEvent}
-                    onAcceptInMind={handleAcceptProposedInMind}
-                    onAcceptAll={handleAcceptAllProposals}
-                    onDismissAll={handleDismissAllProposals}
-                    onReanalyze={handleReanalyze}
-                    onHoverSourceQuote={onHoverSourceQuote}
-                  />
+          {inMindItems.length > 0 ? (
+            <button
+              type="button"
+              className="cedar-tasks-panel__in-mind-link cedar-pressable"
+              data-testid="tasks-panel-in-mind-link"
+              onClick={() => router?.push('/tasks', { query: { view: 'in_mind' } })}
+            >
+              <span className="cedar-tasks-panel__in-mind-lead">
+                <Lightbulb size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.inMind}</span>
+              </span>
+              <span className="cedar-tasks-panel__in-mind-meta">
+                <span className="cedar-tabular">{inMindItems.length}</span>
+                <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+              </span>
+            </button>
+          ) : null}
+        </div>
+      </div>
 
-                  {!isAnalyzing &&
-                  quotaError !== 'INSUFFICIENT_CREDITS' &&
-                  aiError === null &&
-                  hasNoteExtractableContent(activeNote) &&
-                  (trayResolvedAll ||
-                    (extraction !== null &&
-                      extraction.tasks.length === 0 &&
-                      extraction.events.length === 0 &&
-                      extraction.inMindItems.length === 0)) ? (
-                    <div className="cedar-tasks-panel__ai-reanalyze-row">
-                      <span className="cedar-tasks-panel__ai-reanalyze-label">{copy.aiReady}</span>
-                      <button
-                        type="button"
-                        className="cedar-tasks-panel__ai-reanalyze-btn cedar-pressable"
-                        onClick={handleReanalyze}
-                      >
-                        <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
-                        <span>{copy.reanalyze}</span>
-                      </button>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-
-              {tasks.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-flow-in">
-                  <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
-                  <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
-                  <button
-                    type="button"
-                    className="cedar-quiet-empty__cta cedar-pressable"
-                    onClick={() => setActiveDock('create')}
-                  >
-                    <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
-                    <span>{copy.createFirstTask}</span>
-                  </button>
-                </div>
-              ) : visibleTasks.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-flow-in">
-                  <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
-                  <button
-                    type="button"
-                    className="cedar-quiet-empty__cta cedar-pressable"
-                    onClick={resetFilters}
-                  >
-                    {copy.clearFilter}
-                  </button>
-                </div>
-              ) : (
-                <div className="cedar-tasks-panel__groups">
-                  {groupedTasks.map((group) => (
-                    <div key={group.key} className="cedar-tasks-panel__group">
-                      {group.label ? (
-                        <div className="cedar-tasks-panel__group-heading">
-                          <span>{group.label}</span>
-                          <span className="cedar-tabular">{group.items.length}</span>
-                        </div>
-                      ) : null}
-                      <ul
-                        className="cedar-tasks-list"
-                        aria-label={
-                          group.label ? `${t('nav.tasks')} — ${group.label}` : t('nav.tasks')
-                        }
-                      >
-                        <AnimatePresence initial={false}>
-                          {group.items.map((task, idx) => renderTaskRow(task, idx))}
-                        </AnimatePresence>
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {inMindItems.length > 0 ? (
-              <button
-                type="button"
-                className="cedar-tasks-panel__in-mind-link cedar-pressable"
-                data-testid="tasks-panel-in-mind-link"
-                onClick={() => router?.push('/tasks', { query: { view: 'in_mind' } })}
+      {/* ── Floating 32px-radius Morphing Overlay (Create / Filters / Archived / AI Activity) ── */}
+      <AnimatePresence>
+        {activeDock !== null ? (
+          <>
+            <motion.div
+              key="dock-scrim"
+              aria-hidden="true"
+              className="cedar-dock-scrim"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setActiveDock(null)}
+            />
+            <motion.div
+              key={`dock-${activeDock}`}
+              layoutId={dockMorphId(activeDock)}
+              className="cedar-dock-morph cedar-dock-morph--floating"
+              style={{ borderRadius: 32 }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={MORPH_SURFACE_TRANSITION}
+            >
+              <motion.div
+                layout="position"
+                className="cedar-dock-morph__content"
+                initial={{ opacity: 0, filter: 'blur(12px)', scale: 0.97 }}
+                animate={{
+                  opacity: 1,
+                  filter: 'blur(0px)',
+                  scale: 1,
+                  transition: { delay: 0.06, duration: 0.3, ease: [0.23, 1, 0.32, 1] },
+                }}
+                exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.12 } }}
               >
-                <span className="cedar-tasks-panel__in-mind-lead">
-                  <Lightbulb size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{copy.inMind}</span>
-                </span>
-                <span className="cedar-tasks-panel__in-mind-meta">
-                  <span className="cedar-tabular">{inMindItems.length}</span>
-                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
-                </span>
-              </button>
-            ) : null}
-          </motion.div>
-        )}
+                {activeDock === 'ai-activity' ? (
+                  <AiActivityPanel
+                    entries={aiActivityEntries}
+                    credits={credits}
+                    locale={locale}
+                    onClose={() => setActiveDock(null)}
+                    onViewCreditDetails={
+                      router
+                        ? () => {
+                            setActiveDock(null);
+                            router.push('/settings', { query: { tab: 'credits' } });
+                          }
+                        : undefined
+                    }
+                    onClearLocalHistory={handleClearAiActivity}
+                    className="cedar-dock-card--inline"
+                  />
+                ) : (
+                  <TaskSideDock
+                    mode={activeDock}
+                    locale={locale}
+                    onClose={() => setActiveDock(null)}
+                    onCreateTask={addTask}
+                    activeNoteId={activeNote?.id ?? null}
+                    activeNoteQuote={noteQuoteCandidate}
+                    groupBy={groupBy}
+                    onGroupByChange={setGroupBy}
+                    sortBy={sortBy}
+                    onSortByChange={setSortBy}
+                    filterStatus={filterStatus}
+                    onFilterStatusChange={setFilterStatus}
+                    showCompleted={showCompleted}
+                    onShowCompletedChange={setShowCompleted}
+                    hasCustomFilters={hasCustomFilters}
+                    onResetFilters={resetFilters}
+                    counts={counts}
+                    archivedTasks={archivedTasks}
+                    onRestoreTask={restoreTask}
+                    onDeleteTask={deleteTask}
+                    className="cedar-dock-card--inline"
+                  />
+                )}
+              </motion.div>
+            </motion.div>
+          </>
+        ) : null}
       </AnimatePresence>
 
       {/* ── Draggable, Resizable Floating Task Inspector (auto-unmounts on route change) ── */}

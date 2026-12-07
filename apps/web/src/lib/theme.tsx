@@ -25,9 +25,9 @@ export const CEDAR_PALETTES = [
 export type CedarPalette = (typeof CEDAR_PALETTES)[number];
 export const DEFAULT_PALETTE: CedarPalette = 'oled';
 
-export const NAV_STYLES = ['editorial'] as const;
+export const NAV_STYLES = ['tasks', 'editorial', 'compact'] as const;
 export type NavStyle = (typeof NAV_STYLES)[number];
-export const DEFAULT_NAV_STYLE: NavStyle = 'editorial';
+export const DEFAULT_NAV_STYLE: NavStyle = 'tasks';
 
 export const TEXT_SCALES = ['compact', 'normal', 'large'] as const;
 export type TextScale = (typeof TEXT_SCALES)[number];
@@ -50,12 +50,13 @@ export const TASK_DENSITY_STORAGE_KEY = 'cedar-task-density';
 export const REDUCE_MOTION_STORAGE_KEY = 'cedar-reduce-motion';
 
 export const THEME_COLORS: Readonly<Record<ResolvedTheme, string>> = Object.freeze({
-  light: '#faf9f7',
-  dark: '#111112',
+  light: '#fbf9fc',
+  dark: '#000000',
 });
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 const PALETTE_SET: ReadonlySet<string> = new Set(CEDAR_PALETTES);
+const NAV_STYLE_SET: ReadonlySet<string> = new Set(NAV_STYLES);
 const TEXT_SCALE_SET: ReadonlySet<string> = new Set(TEXT_SCALES);
 const EDITOR_WIDTH_SET: ReadonlySet<string> = new Set(EDITOR_WIDTHS);
 const TASK_DENSITY_SET: ReadonlySet<string> = new Set(TASK_DENSITIES);
@@ -69,7 +70,7 @@ export function isCedarPalette(value: unknown): value is CedarPalette {
 }
 
 export function isNavStyle(value: unknown): value is NavStyle {
-  return value === 'editorial';
+  return typeof value === 'string' && NAV_STYLE_SET.has(value);
 }
 
 export function isTextScale(value: unknown): value is TextScale {
@@ -135,8 +136,14 @@ export function writeStoredPalette(
   }
 }
 
-export function readStoredNavStyle(_storage?: Pick<Storage, 'getItem'> | null): NavStyle {
-  return DEFAULT_NAV_STYLE;
+export function readStoredNavStyle(storage?: Pick<Storage, 'getItem'> | null): NavStyle {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(NAV_STYLE_STORAGE_KEY);
+    return isNavStyle(raw) ? raw : DEFAULT_NAV_STYLE;
+  } catch {
+    return DEFAULT_NAV_STYLE;
+  }
 }
 
 export function writeStoredNavStyle(
@@ -484,6 +491,8 @@ export function ThemeProvider({
         setModeState(isThemeMode(event.newValue) ? event.newValue : 'system');
       } else if (event.key === PALETTE_STORAGE_KEY) {
         setPaletteState(isCedarPalette(event.newValue) ? event.newValue : DEFAULT_PALETTE);
+      } else if (event.key === NAV_STYLE_STORAGE_KEY) {
+        setNavStyleState(isNavStyle(event.newValue) ? event.newValue : DEFAULT_NAV_STYLE);
       } else if (event.key === TEXT_SCALE_STORAGE_KEY) {
         setTextScaleState(isTextScale(event.newValue) ? event.newValue : DEFAULT_TEXT_SCALE);
       } else if (event.key === EDITOR_WIDTH_STORAGE_KEY) {

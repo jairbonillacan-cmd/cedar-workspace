@@ -1,18 +1,23 @@
 @layer components {
   .cedar-appearance {
-    width: min(20.5rem, calc(100vw - var(--space-8)));
-    padding: var(--space-4);
-    border-radius: 1.25rem;
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
+    width: min(23.5rem, calc(100vw - var(--space-6)));
+    max-height: min(92dvh, 48rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.125rem;
+    border-radius: 1.75rem;
+    border: 1px solid var(--border-pane);
+    background-color: var(--bg-canvas);
     color: var(--text-primary);
     box-shadow: var(--shadow-modal);
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
   .cedar-appearance__body {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: 0.875rem;
   }
 
   .cedar-appearance__header {
@@ -25,7 +30,7 @@
   .cedar-appearance__title-group {
     display: inline-flex;
     align-items: center;
-    gap: var(--space-2);
+    gap: 0.5rem;
     min-width: 0;
   }
 
@@ -33,19 +38,16 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.75rem;
-    height: 1.75rem;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-surface-subtle);
-    color: var(--text-secondary);
+    color: var(--text-primary);
     flex-shrink: 0;
   }
 
   .cedar-appearance__title {
     margin: 0;
-    font-size: var(--text-base);
-    line-height: var(--leading-base);
+    font-size: 1.25rem;
+    line-height: 1.2;
     font-weight: var(--font-weight-semibold);
+    letter-spacing: var(--tracking-tight);
     color: var(--text-primary);
   }
 
@@ -53,12 +55,12 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.875rem;
-    height: 1.875rem;
+    width: 2rem;
+    height: 2rem;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
-    background-color: transparent;
+    border-radius: var(--radius-full);
+    background-color: var(--bg-surface-low);
     color: var(--text-secondary);
     cursor: pointer;
     transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
@@ -70,10 +72,171 @@
     outline-offset: var(--focus-ring-offset);
   }
 
+  /* ── Living 3D Palette Orb Grid (4 cols × 2 rows) ───────────── */
+  .cedar-appearance__orb-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0.125rem 0;
+    border: 0;
+  }
+
+  .cedar-color-orb {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle at 32% 28%,
+      var(--orb-a, var(--bg-surface-highest)),
+      var(--orb-b, var(--bg-surface-low)) 76%
+    );
+    box-shadow: 0 0 0 3px inset color-mix(in srgb, var(--text-primary) 12%, transparent);
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 200ms ease, box-shadow 450ms ease, border-radius 500ms
+      var(--ease-orb-morph), filter 300ms ease;
+  }
+
+  /* Liquid light specular highlight & soft ambient sheen */
+  .cedar-color-orb::before {
+    content: "";
+    position: absolute;
+    width: 52%;
+    height: 52%;
+    left: 48%;
+    bottom: 48%;
+    border-radius: 2rem;
+    background-color: var(--orb-sheen-soft);
+    filter: blur(8px);
+    pointer-events: none;
+    transition:
+      left 3.5s var(--ease-orb-sheen), bottom 3.5s var(--ease-orb-sheen), background-color
+      4.5s var(--ease-orb-sheen), width 3.5s var(--ease-orb-sheen), height 3.5s
+      var(--ease-orb-sheen);
+  }
+
+  .cedar-color-orb::after {
+    content: "";
+    position: absolute;
+    width: 60%;
+    height: 60%;
+    left: 48%;
+    top: 48%;
+    border-radius: 2rem;
+    background-color: var(--orb-glow);
+    filter: blur(14px);
+    pointer-events: none;
+    transition: left 3.5s var(--ease-orb-sheen), top 3.5s var(--ease-orb-sheen), width 3.5s
+      var(--ease-orb-sheen), height 3.5s var(--ease-orb-sheen);
+  }
+
+  .cedar-color-orb.is-active,
+  .cedar-color-orb[aria-pressed="true"] {
+    border-radius: 1rem;
+    box-shadow: 0 0 0 3px inset color-mix(in srgb, var(--text-primary) 42%, transparent);
+    filter: saturate(1.12);
+  }
+
+  .cedar-color-orb:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-color-orb--oled {
+    --orb-a: var(--palette-orb-oled-a);
+    --orb-b: var(--palette-orb-oled-b);
+  }
+
+  .cedar-color-orb--cedar {
+    --orb-a: var(--palette-orb-cedar-a);
+    --orb-b: var(--palette-orb-cedar-b);
+  }
+
+  .cedar-color-orb--graphite {
+    --orb-a: var(--palette-orb-graphite-a);
+    --orb-b: var(--palette-orb-graphite-b);
+  }
+
+  .cedar-color-orb--crimson {
+    --orb-a: var(--palette-orb-crimson-a);
+    --orb-b: var(--palette-orb-crimson-b);
+  }
+
+  .cedar-color-orb--emerald {
+    --orb-a: var(--palette-orb-emerald-a);
+    --orb-b: var(--palette-orb-emerald-b);
+  }
+
+  .cedar-color-orb--cobalt {
+    --orb-a: var(--palette-orb-cobalt-a);
+    --orb-b: var(--palette-orb-cobalt-b);
+  }
+
+  .cedar-color-orb--violet {
+    --orb-a: var(--palette-orb-violet-a);
+    --orb-b: var(--palette-orb-violet-b);
+  }
+
+  .cedar-color-orb--rose {
+    --orb-a: var(--palette-orb-rose-a);
+    --orb-b: var(--palette-orb-rose-b);
+  }
+
+  /* ── Navigation Style Elastic Picker ────────────────────────── */
+  .cedar-appearance__nav-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .cedar-nav-picker {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    border-radius: 0.75rem;
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: border-radius 280ms var(--ease-nav-morph), background-color 240ms var(--ease-out),
+      color 220ms var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+  }
+
+  .cedar-nav-picker.is-active,
+  .cedar-nav-picker[aria-pressed="true"] {
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .cedar-nav-picker:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   .cedar-appearance__section {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 0.5rem;
   }
 
   .cedar-appearance__section-label {
@@ -84,11 +247,25 @@
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     font-weight: var(--font-weight-medium);
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .cedar-appearance__theme-tabs .cedar-segmented-tabs__tab {
     padding-inline: var(--space-2);
+  }
+
+  .cedar-appearance__prefs {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid var(--border-pane);
+  }
+
+  .cedar-appearance__prefs-two {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
   }
 
   .cedar-appearance__choice-row {
@@ -112,11 +289,11 @@
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    min-height: 2.25rem;
+    min-height: 2.125rem;
     padding: var(--space-1) var(--space-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-surface-subtle);
+    border: 1px solid var(--border-pane);
+    border-radius: 0.75rem;
+    background-color: var(--bg-surface-low);
     color: var(--text-secondary);
     font-family: var(--font-sans);
     font-size: var(--text-xs);
@@ -131,7 +308,7 @@
 
   .cedar-appearance__choice[data-selected="true"],
   .cedar-appearance__choice[aria-pressed="true"] {
-    background-color: var(--bg-surface-high);
+    background-color: var(--bg-surface-highest);
     border-color: var(--border-strong);
     color: var(--text-primary);
   }
@@ -142,8 +319,8 @@
   }
 
   .cedar-appearance__toggle-row {
-    padding-block-start: var(--space-2);
-    border-block-start: 1px solid var(--border-subtle);
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid var(--border-pane);
   }
 
   .cedar-appearance__toggle {
@@ -153,8 +330,31 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-appearance__header-btn:hover {
-      background-color: var(--bg-surface-subtle);
+      background-color: var(--bg-surface-high);
       color: var(--text-primary);
+    }
+
+    .cedar-color-orb:hover:not(.is-active) {
+      border-radius: 1.5rem;
+      box-shadow: 0 0 0 3px inset color-mix(in srgb, var(--text-primary) 24%, transparent);
+      filter: saturate(1.4);
+    }
+
+    .cedar-color-orb:hover::before {
+      left: 0%;
+      background-color: var(--orb-sheen-strong);
+    }
+
+    .cedar-color-orb:hover::after {
+      width: 100%;
+      height: 100%;
+      left: 24%;
+      top: 24%;
+    }
+
+    .cedar-nav-picker:hover:not(.is-active) {
+      border-radius: 1rem;
+      background-color: var(--bg-surface-high);
     }
 
     .cedar-appearance__choice:hover:not([aria-pressed="true"]) {
@@ -176,12 +376,33 @@
 
   @media (prefers-reduced-motion: reduce) {
     .cedar-appearance__header-btn,
+    .cedar-color-orb,
+    .cedar-color-orb::before,
+    .cedar-color-orb::after,
+    .cedar-nav-picker,
     .cedar-appearance__choice {
       transition: background-color var(--dur-micro) ease, color var(--dur-micro) ease;
     }
   }
 
+  [data-reduce-motion="true"] .cedar-appearance__header-btn,
+  [data-reduce-motion="true"] .cedar-color-orb,
+  [data-reduce-motion="true"] .cedar-color-orb::before,
+  [data-reduce-motion="true"] .cedar-color-orb::after,
+  [data-reduce-motion="true"] .cedar-nav-picker,
+  [data-reduce-motion="true"] .cedar-appearance__choice {
+    transition: background-color var(--dur-micro) ease, color var(--dur-micro) ease;
+  }
+
   @media (forced-colors: active) {
+    .cedar-color-orb,
+    .cedar-nav-picker,
+    .cedar-appearance__choice {
+      border: 1px solid CanvasText;
+    }
+
+    .cedar-color-orb[aria-pressed="true"],
+    .cedar-nav-picker[aria-pressed="true"],
     .cedar-appearance__choice[aria-pressed="true"] {
       border-color: Highlight;
     }

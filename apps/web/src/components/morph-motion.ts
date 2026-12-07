@@ -54,19 +54,23 @@ export const morphSurfaceMotion = {
  * the Opciones → Apariencia morph.
  */
 export const morphStaggerParent: Variants = {
-  hidden: { filter: 'blur(6px)' },
+  hidden: { filter: 'blur(12px)', scale: 0.97 },
   shown: {
     filter: 'blur(0px)',
+    scale: 1,
     transition: {
-      filter: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
-      delayChildren: 0.06,
-      staggerChildren: 0.032,
+      filter: { duration: 0.34, ease: [0.23, 1, 0.32, 1] },
+      scale: { duration: 0.34, ease: [0.23, 1, 0.32, 1] },
+      delayChildren: 0.05,
+      staggerChildren: 0.035,
     },
   },
   gone: {
-    filter: 'blur(4px)',
+    filter: 'blur(6px)',
+    scale: 0.98,
     transition: {
-      filter: { duration: 0.14, ease: [0.4, 0, 1, 1] },
+      filter: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+      scale: { duration: 0.16, ease: [0.4, 0, 1, 1] },
       staggerChildren: 0.018,
       staggerDirection: -1,
     },
