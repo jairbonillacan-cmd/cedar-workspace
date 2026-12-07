@@ -1,9 +1,15 @@
 import {
+  type AgentAction,
+  type AgentTurnOutput,
+  AgentTurnOutputSchema,
   type AiExtractionOutput,
   AiExtractionOutputSchema,
   type AttachmentKind,
   type FreeBusySlot,
   type Locale,
+  type NoteFeedbackOutput,
+  NoteFeedbackOutputSchema,
+  type NoteFeedbackTaskUpdate,
   type ProposedEvent,
   type ProposedInMind,
   type ProposedTag,
@@ -168,9 +174,63 @@ export interface QuickActionProviderResult {
   repaired: boolean;
 }
 
+export interface NoteFeedbackRequestContext {
+  noteId: string;
+  title: string | null;
+  body: string;
+  instruction: string;
+  existingTasks: readonly ExistingTaskContext[];
+  existingEvents: readonly ExistingEventContext[];
+  existingInMindItems: readonly ExistingInMindContext[];
+  currentDateTimeIso: string;
+  timezone: string;
+  locale: Locale;
+}
+
+export interface NoteFeedbackProviderResult {
+  output: NoteFeedbackOutput;
+  modelId: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  estimatedCostUsd: number | null;
+  repaired: boolean;
+}
+
+export interface AgentHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AgentTurnRequestContext {
+  message: string;
+  history: readonly AgentHistoryMessage[];
+  activeNote: {
+    id: string;
+    title: string | null;
+    body: string;
+  } | null;
+  tasks: readonly ExistingTaskContext[];
+  events: readonly ExistingEventContext[];
+  inMindItems: readonly ExistingInMindContext[];
+  currentDateTimeIso: string;
+  timezone: string;
+  locale: Locale;
+}
+
+export interface AgentTurnProviderResult {
+  output: AgentTurnOutput;
+  modelId: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  estimatedCostUsd: number | null;
+  repaired: boolean;
+}
+
 export interface ExtractionProvider {
   extract(context: ExtractionRequestContext): Promise<ExtractionProviderResult>;
   runQuickAction(context: QuickActionRequestContext): Promise<QuickActionProviderResult>;
+  runNoteFeedback?(context: NoteFeedbackRequestContext): Promise<NoteFeedbackProviderResult>;
+  runAgentTurn?(context: AgentTurnRequestContext): Promise<AgentTurnProviderResult>;
 }
 
 export interface OpenRouterProviderOptions {
@@ -268,6 +328,53 @@ export const QUICK_ACTION_SYSTEM_PROMPT = [
   '- extract_subtasks: populate "subtasks" with 1..20 concise actionable steps (starting with actionable verbs), set task to null and clarifiedText to null.',
   '- summarize: populate "summary" with a concise faithful summary in the snippet language, set task to null, clarifiedText to null, subtasks to [].',
   '- clarify: rewrite the snippet in "clarifiedText" so it is clearer and better structured without losing meaning, set task to null, subtasks to [].',
+].join('\n');
+
+export const NOTE_FEEDBACK_SYSTEM_PROMPT = [
+  'You are Cedar, an inline note organizer responding to a short adjustment request from the user while they write a note.',
+  'Always reply in the user language (es or en) with a SINGLE valid JSON object only (no markdown fences, no commentary).',
+  '',
+  'Output JSON contract:',
+  '{',
+  '  "reply": string (1..600 chars, concise calm confirmation of what you adjusted),',
+  '  "tasksToCreate": [{ "type": "task", "title": string, "description"?: string | null, "priority": "low" | "medium" | "high", "dueAt"?: ISO-8601 | null, "subtasks"?: string[], "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" }],',
+  '  "tasksToUpdate": [{ "taskId": string (MUST match an existing task id), "title"?: string, "description"?: string | null, "priority"?: "low" | "medium" | "high", "status"?: "pending" | "in_progress" | "done", "dueAt"?: ISO-8601 | null, "tag"?: string | null, "subtasksToAdd"?: string[], "sourceQuote"?: string | null }],',
+  '  "taskIdsToArchive": string[] (existing task ids to archive when the user asks to drop/remove them),',
+  '  "eventsToCreate": [{ "type": "event", "title": string, "description"?: string | null, "startAt": ISO-8601, "endAt": ISO-8601, "allDay"?: boolean, "location"?: string | null, "conflictDetected": false, "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" }],',
+  '  "inMindToCreate": [{ "type": "in_mind", "title": string, "context"?: string | null, "suggestedNudgeDays": int (1..30), "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" }]',
+  '}',
+  '',
+  'Rules:',
+  '1. Only reference taskIds that actually exist in existingTasks.',
+  '2. Keep titles clean, concise, and actionable (3-8 words, infinitive verb in Spanish).',
+  '3. Never fabricate dates or facts. Resolve relative dates ("hoy", "mañana", "el viernes") against currentDateTimeIso and timezone.',
+  '4. Keep "reply" brief, calm, and without exclamation marks.',
+].join('\n');
+
+export const AGENT_TURN_SYSTEM_PROMPT = [
+  'You are Cedar, a calm, capable personal planning assistant with direct access to the user workspace (active note, tasks, calendar events, and in-mind ideas).',
+  'Always respond in the user language (es or en) with a SINGLE valid JSON object only (no markdown fences, no commentary).',
+  '',
+  'Output JSON contract:',
+  '{',
+  '  "reply": string (1..2000 chars, helpful concise response in sentence case without exclamation marks),',
+  '  "actions": [',
+  '    { "kind": "create_task", "task": { "type": "task", "title": string, "description"?: string | null, "priority": "low" | "medium" | "high", "dueAt"?: ISO-8601 | null, "subtasks"?: string[], "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" } }',
+  '    | { "kind": "update_task", "taskId": string, "taskTitle"?: string, "title"?: string, "description"?: string | null, "priority"?: "low" | "medium" | "high", "status"?: "pending" | "in_progress" | "done", "dueAt"?: ISO-8601 | null, "tag"?: string | null, "subtasksToAdd"?: string[] }',
+  '    | { "kind": "complete_task", "taskId": string, "taskTitle"?: string, "completed": boolean }',
+  '    | { "kind": "archive_task", "taskId": string, "taskTitle"?: string }',
+  '    | { "kind": "delete_task", "taskId": string, "taskTitle": string }',
+  '    | { "kind": "create_event", "event": { "type": "event", "title": string, "description"?: string | null, "startAt": ISO-8601, "endAt": ISO-8601, "allDay"?: boolean, "location"?: string | null, "conflictDetected": false, "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" } }',
+  '    | { "kind": "create_in_mind", "item": { "type": "in_mind", "title": string, "context"?: string | null, "suggestedNudgeDays": int (1..30), "sourceQuote": string, "confidence": number (0..1), "reconciliationAction": "create" } }',
+  '  ],',
+  '  "requiresConfirmation": boolean',
+  '}',
+  '',
+  'Rules:',
+  '1. When answering questions, prioritizing, or summarizing without changing state, return actions: [] and requiresConfirmation: false.',
+  '2. When the user asks to create, update, reschedule, complete, archive, or delete tasks/events/ideas, emit concrete actions referencing exact existing taskId values.',
+  '3. Set requiresConfirmation: true whenever actions includes any "delete_task" or bulk changes affecting 4+ tasks.',
+  '4. Always ground sourceQuote in the user message or active note text. Never invent fake taskIds.',
 ].join('\n');
 
 type ChatMessageContent =
@@ -457,7 +564,7 @@ function buildQuickActionUserMessage(context: QuickActionRequestContext): string
 
 function tryParseAndValidate<T>(
   rawText: string,
-  schema: z.ZodType<T>,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
 ): { ok: true; data: T } | { ok: false; errorSummary: string } {
   const candidate = stripJsonCodeFence(rawText);
   let parsedJson: unknown;
@@ -541,10 +648,61 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     );
   }
 
+  async runNoteFeedback(context: NoteFeedbackRequestContext): Promise<NoteFeedbackProviderResult> {
+    const userMessage = JSON.stringify(
+      {
+        noteId: context.noteId,
+        title: context.title,
+        body: context.body,
+        instruction: context.instruction,
+        existingTasks: context.existingTasks,
+        existingEvents: context.existingEvents,
+        existingInMindItems: context.existingInMindItems,
+        currentDateTimeIso: context.currentDateTimeIso,
+        dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+        timezone: context.timezone,
+        locale: context.locale,
+      },
+      null,
+      2,
+    );
+    return this.executeWithRepairRetry(
+      NOTE_FEEDBACK_SYSTEM_PROMPT,
+      userMessage,
+      NoteFeedbackOutputSchema,
+      { enabled: false },
+    );
+  }
+
+  async runAgentTurn(context: AgentTurnRequestContext): Promise<AgentTurnProviderResult> {
+    const userMessage = JSON.stringify(
+      {
+        message: context.message,
+        history: context.history.slice(-8),
+        activeNote: context.activeNote,
+        tasks: context.tasks.slice(0, 60),
+        events: context.events.slice(0, 25),
+        inMindItems: context.inMindItems.slice(0, 25),
+        currentDateTimeIso: context.currentDateTimeIso,
+        dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+        timezone: context.timezone,
+        locale: context.locale,
+      },
+      null,
+      2,
+    );
+    return this.executeWithRepairRetry(
+      AGENT_TURN_SYSTEM_PROMPT,
+      userMessage,
+      AgentTurnOutputSchema,
+      { enabled: false },
+    );
+  }
+
   private async executeWithRepairRetry<T>(
     systemPrompt: string,
     userContent: ChatMessageContent,
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     reasoning: OpenRouterReasoningConfig,
   ): Promise<{
     output: T;
@@ -1115,4 +1273,352 @@ export function heuristicQuickActionFromText(
       });
     }
   }
+}
+
+function findBestMatchingTaskByInstruction(
+  instruction: string,
+  tasks: readonly ExistingTaskContext[],
+): ExistingTaskContext | null {
+  const normInstruction = normalizeMatchKey(instruction);
+  if (normInstruction.length === 0 || tasks.length === 0) {
+    return null;
+  }
+  const instructionTokens = new Set(
+    normInstruction.split(' ').filter((token) => token.length >= 3),
+  );
+  let bestTask: ExistingTaskContext | null = null;
+  let bestScore = 0;
+
+  for (const task of tasks) {
+    const haystack = normalizeMatchKey(`${task.title} ${task.sourceQuote ?? ''}`);
+    const tokens = haystack.split(' ').filter((token) => token.length >= 3);
+    let score = 0;
+    for (const token of tokens) {
+      if (instructionTokens.has(token)) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestTask = task;
+    }
+  }
+
+  return bestScore > 0 ? bestTask : (tasks[0] ?? null);
+}
+
+export function heuristicNoteFeedback(context: NoteFeedbackRequestContext): NoteFeedbackOutput {
+  const instruction = context.instruction.trim();
+  const lower = instruction.toLowerCase();
+  const now = new Date(context.currentDateTimeIso);
+  const safeNow = Number.isNaN(now.getTime()) ? new Date() : now;
+  const tasksToCreate: ProposedTask[] = [];
+  const tasksToUpdate: NoteFeedbackTaskUpdate[] = [];
+  const taskIdsToArchive: string[] = [];
+  const eventsToCreate: ProposedEvent[] = [];
+  const inMindToCreate: ProposedInMind[] = [];
+
+  const matchedTask = findBestMatchingTaskByInstruction(instruction, context.existingTasks);
+  const wantsArchive = /\b(archiva|quita|elimina|borra|descarta|remove|archive|drop)\b/iu.test(
+    lower,
+  );
+  const wantsCreate =
+    /\b(agrega|añade|crea|nueva tarea|recordar|add|create|new task)\b/iu.test(lower) &&
+    !wantsArchive;
+  const wantsComplete = /\b(completa|hecha|termina|marca como hecha|complete|done|finish)\b/iu.test(
+    lower,
+  );
+  const wantsHigh = HIGH_PRIORITY_REGEX.test(lower);
+  const wantsLow = LOW_PRIORITY_REGEX.test(lower);
+  const { dueAt } = parseRelativeDateTime(instruction, safeNow);
+
+  if (wantsArchive && matchedTask) {
+    taskIdsToArchive.push(matchedTask.id);
+    return NoteFeedbackOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Archived "${matchedTask.title}".`
+          : `Se archivó «${matchedTask.title}».`,
+      tasksToCreate,
+      tasksToUpdate,
+      taskIdsToArchive,
+      eventsToCreate,
+      inMindToCreate,
+    });
+  }
+
+  if (matchedTask && (wantsComplete || wantsHigh || wantsLow || dueAt !== null) && !wantsCreate) {
+    const patch: NoteFeedbackTaskUpdate = {
+      taskId: matchedTask.id,
+      ...(wantsComplete ? { status: 'done' as const } : {}),
+      ...(wantsHigh ? { priority: 'high' as const } : wantsLow ? { priority: 'low' as const } : {}),
+      ...(dueAt !== null ? { dueAt } : {}),
+    };
+    tasksToUpdate.push(patch);
+    return NoteFeedbackOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Updated "${matchedTask.title}".`
+          : `Se actualizó «${matchedTask.title}».`,
+      tasksToCreate,
+      tasksToUpdate,
+      taskIdsToArchive,
+      eventsToCreate,
+      inMindToCreate,
+    });
+  }
+
+  // Otherwise extract actionable items from the instruction text directly
+  const cleanedTitle = instruction
+    .replace(
+      /^(?:agrega|añade|crea|añadir|agregar|crear|add|create)\s+(?:una\s+)?(?:tarea\s*(?:para|de)?\s*)?/iu,
+      '',
+    )
+    .trim();
+  const title = (cleanedTitle.length >= 3 ? cleanedTitle : instruction).slice(0, 200);
+  tasksToCreate.push({
+    type: 'task',
+    title,
+    description: null,
+    priority: wantsHigh ? 'high' : wantsLow ? 'low' : 'medium',
+    dueAt,
+    estimatedMinutes: null,
+    sourceQuote: clampQuote(instruction),
+    confidence: 0.82,
+    reconciliationAction: 'create',
+  });
+
+  return NoteFeedbackOutputSchema.parse({
+    reply:
+      context.locale === 'en'
+        ? `Added "${title}" to your tasks.`
+        : `Se añadió «${title}» a tus tareas.`,
+    tasksToCreate,
+    tasksToUpdate,
+    taskIdsToArchive,
+    eventsToCreate,
+    inMindToCreate,
+  });
+}
+
+export function heuristicAgentTurn(context: AgentTurnRequestContext): AgentTurnOutput {
+  const message = context.message.trim();
+  const lower = message.toLowerCase();
+  const now = new Date(context.currentDateTimeIso);
+  const safeNow = Number.isNaN(now.getTime()) ? new Date() : now;
+  const actions: AgentAction[] = [];
+
+  const matchedTask = findBestMatchingTaskByInstruction(message, context.tasks);
+  const wantsDelete = /\b(borra|elimina definitivamente|delete|remove permanently)\b/iu.test(lower);
+  const wantsArchive = /\b(archiva|archive)\b/iu.test(lower);
+  const wantsComplete = /\b(completa|marca como hecha|terminada|mark done|complete)\b/iu.test(
+    lower,
+  );
+  const wantsPriority = HIGH_PRIORITY_REGEX.test(lower) || LOW_PRIORITY_REGEX.test(lower);
+  const { dueAt, hasTime } = parseRelativeDateTime(message, safeNow);
+  const wantsCreate =
+    /\b(crea|agrega|añade|apunta|recuérdame|recuerdame|add|create|remind)\b/iu.test(lower);
+  const wantsSummary =
+    /\b(resume|resumen|pendientes|qué tengo|que tengo|prioriza|summarize|what do i have)\b/iu.test(
+      lower,
+    );
+
+  if (wantsDelete && matchedTask) {
+    actions.push({
+      kind: 'delete_task',
+      taskId: matchedTask.id,
+      taskTitle: matchedTask.title,
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Confirm if you want to permanently delete "${matchedTask.title}".`
+          : `Confirma si deseas eliminar definitivamente «${matchedTask.title}».`,
+      actions,
+      requiresConfirmation: true,
+    });
+  }
+
+  if (wantsArchive && matchedTask) {
+    actions.push({
+      kind: 'archive_task',
+      taskId: matchedTask.id,
+      taskTitle: matchedTask.title,
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Archived "${matchedTask.title}".`
+          : `Se archivó «${matchedTask.title}».`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  if (wantsComplete && matchedTask) {
+    actions.push({
+      kind: 'complete_task',
+      taskId: matchedTask.id,
+      taskTitle: matchedTask.title,
+      completed: true,
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Marked "${matchedTask.title}" as done.`
+          : `Se marcó «${matchedTask.title}» como hecha.`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  if (matchedTask && (wantsPriority || dueAt !== null) && !wantsCreate) {
+    actions.push({
+      kind: 'update_task',
+      taskId: matchedTask.id,
+      taskTitle: matchedTask.title,
+      ...(HIGH_PRIORITY_REGEX.test(lower)
+        ? { priority: 'high' as const }
+        : LOW_PRIORITY_REGEX.test(lower)
+          ? { priority: 'low' as const }
+          : {}),
+      ...(dueAt !== null ? { dueAt } : {}),
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Updated "${matchedTask.title}".`
+          : `Se actualizó «${matchedTask.title}».`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  if (wantsSummary && !wantsCreate) {
+    const pendingTasks = context.tasks.filter((task) => task.status !== 'done');
+    const highTasks = pendingTasks.filter((task) => task.priority === 'high');
+    const reply =
+      pendingTasks.length === 0
+        ? context.locale === 'en'
+          ? 'You have no open tasks right now.'
+          : 'No tienes tareas pendientes en este momento.'
+        : context.locale === 'en'
+          ? `You have ${pendingTasks.length} open tasks${highTasks.length > 0 ? ` (${highTasks.length} high priority)` : ''}: ${pendingTasks
+              .slice(0, 3)
+              .map((task) => task.title)
+              .join(', ')}.`
+          : `Tienes ${pendingTasks.length} tareas abiertas${highTasks.length > 0 ? ` (${highTasks.length} de prioridad alta)` : ''}: ${pendingTasks
+              .slice(0, 3)
+              .map((task) => task.title)
+              .join(', ')}.`;
+    return AgentTurnOutputSchema.parse({
+      reply,
+      actions: [],
+      requiresConfirmation: false,
+    });
+  }
+
+  if (hasTime && dueAt !== null && EVENT_KEYWORD_REGEX.test(message)) {
+    const startMs = new Date(dueAt).getTime();
+    const endIso = new Date(startMs + 60 * 60 * 1000).toISOString();
+    const eventTitle = message
+      .replace(/^(?:agrega|añade|crea|agenda|schedule|add|create)\s+(?:un\s+)?(?:evento\s*)?/iu, '')
+      .trim()
+      .slice(0, 200);
+    actions.push({
+      kind: 'create_event',
+      event: {
+        type: 'event',
+        title: eventTitle || message.slice(0, 200),
+        description: null,
+        startAt: dueAt,
+        endAt: endIso,
+        allDay: false,
+        location: null,
+        conflictDetected: false,
+        suggestedAlternativeSlot: null,
+        sourceQuote: clampQuote(message),
+        confidence: 0.82,
+        reconciliationAction: 'create',
+      },
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Scheduled "${eventTitle || message}".`
+          : `Se agendó «${eventTitle || message}».`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  if (IN_MIND_REGEX.test(message)) {
+    const ideaTitle = message
+      .replace(/^(?:en mente|idea|tal vez|maybe|consider)\s*[:\-–]?\s*/iu, '')
+      .trim()
+      .slice(0, 200);
+    actions.push({
+      kind: 'create_in_mind',
+      item: {
+        type: 'in_mind',
+        title: ideaTitle || message.slice(0, 200),
+        context: null,
+        suggestedNudgeDays: 3,
+        sourceQuote: clampQuote(message),
+        confidence: 0.8,
+        reconciliationAction: 'create',
+      },
+    });
+    return AgentTurnOutputSchema.parse({
+      reply:
+        context.locale === 'en'
+          ? `Saved "${ideaTitle || message}" in In mind.`
+          : `Se guardó «${ideaTitle || message}» en En mente.`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  if (wantsCreate || IMPERATIVE_START_REGEX.test(message)) {
+    const taskTitle = message
+      .replace(
+        /^(?:crea|agrega|añade|apunta|recuérdame|recuerdame|add|create|remind me to)\s+(?:una\s+)?(?:tarea\s*(?:para|de)?\s*)?/iu,
+        '',
+      )
+      .trim()
+      .slice(0, 200);
+    const title = taskTitle.length >= 2 ? taskTitle : message.slice(0, 200);
+    actions.push({
+      kind: 'create_task',
+      task: {
+        type: 'task',
+        title,
+        description: null,
+        priority: HIGH_PRIORITY_REGEX.test(lower)
+          ? 'high'
+          : LOW_PRIORITY_REGEX.test(lower)
+            ? 'low'
+            : 'medium',
+        dueAt,
+        estimatedMinutes: null,
+        sourceQuote: clampQuote(message),
+        confidence: 0.84,
+        reconciliationAction: 'create',
+      },
+    });
+    return AgentTurnOutputSchema.parse({
+      reply: context.locale === 'en' ? `Added task "${title}".` : `Se creó la tarea «${title}».`,
+      actions,
+      requiresConfirmation: false,
+    });
+  }
+
+  return AgentTurnOutputSchema.parse({
+    reply:
+      context.locale === 'en'
+        ? `I reviewed your workspace (${context.tasks.length} tasks). Tell me if you want me to create, prioritize, reschedule, or complete something.`
+        : `Revisé tu espacio (${context.tasks.length} tareas). Dime si quieres crear, priorizar, reprogramar o completar algo.`,
+    actions: [],
+    requiresConfirmation: false,
+  });
 }

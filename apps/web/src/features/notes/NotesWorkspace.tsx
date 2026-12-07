@@ -15,7 +15,9 @@ import { NoteEditor } from './NoteEditor';
 import { NoteList } from './NoteList';
 import './NotesWorkspace.css';
 import { TasksSidePanel } from './TasksSidePanel';
+import { type AiSyncMode, writeAiSyncMode } from './aiNoteScheduler';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
+import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import {
   type AttachmentActionResult,
   type CreateNoteOptions,
@@ -25,6 +27,7 @@ import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRe
 
 export interface NotesWorkspaceProps {
   readonly defaultAiEnabled?: boolean;
+  readonly defaultAiSyncMode?: AiSyncMode;
   readonly saveDebounceMs?: number;
   readonly compressImage?: (
     file: File,
@@ -97,6 +100,7 @@ function useOptionalRouter(): RouterContextValue | null {
 
 export function NotesWorkspace({
   defaultAiEnabled = false,
+  defaultAiSyncMode = 'review',
   saveDebounceMs,
   compressImage,
   voiceRecorderOptions,
@@ -120,6 +124,50 @@ export function NotesWorkspace({
   const [notesSwitcherOpen, setNotesSwitcherOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
+  const [hoveredLinkedTaskId, setHoveredLinkedTaskId] = useState<string | null>(null);
+  const [linkedQuoteItems, setLinkedQuoteItems] = useState<readonly LinkedSourceQuoteItem[]>([]);
+  const [isAiAnalyzing, setIsAiAnalyzing] = useState(false);
+  const [isSubmittingCaretFeedback, setIsSubmittingCaretFeedback] = useState(false);
+  const [aiSyncMode, setAiSyncMode] = useState<AiSyncMode>(defaultAiSyncMode);
+  const [blurFlushSignal, setBlurFlushSignal] = useState(0);
+  const [focusedTaskSignal, setFocusedTaskSignal] = useState<{
+    readonly taskId: string;
+    readonly seq: number;
+  } | null>(null);
+  const feedbackHandlerRef = useRef<((instruction: string) => Promise<void>) | null>(null);
+
+  const handleAiSyncModeChange = useCallback((nextMode: AiSyncMode) => {
+    setAiSyncMode(nextMode);
+    writeAiSyncMode(nextMode);
+  }, []);
+
+  const handleHoverLinkedItemFromEditor = useCallback((item: LinkedSourceQuoteItem | null) => {
+    if (!item) {
+      setHoveredLinkedTaskId(null);
+      setHighlightedQuote(null);
+      return;
+    }
+    setHoveredLinkedTaskId(item.kind === 'task' ? item.id : null);
+    setHighlightedQuote(item.sourceQuote);
+  }, []);
+
+  const handleClickLinkedItemFromEditor = useCallback((item: LinkedSourceQuoteItem) => {
+    if (item.kind === 'task') {
+      setFocusedTaskSignal((prev) => ({ taskId: item.id, seq: (prev?.seq ?? 0) + 1 }));
+    }
+  }, []);
+
+  const handleHoverLinkedTaskFromPanel = useCallback(
+    (taskId: string | null, quote: string | null) => {
+      setHoveredLinkedTaskId(taskId);
+      setHighlightedQuote(quote);
+    },
+    [],
+  );
+
+  const handleSubmitCaretFeedback = useCallback(async (instruction: string) => {
+    await feedbackHandlerRef.current?.(instruction);
+  }, []);
 
   const prevSyncStateRef = useRef(workspace.syncSnapshot.state);
   const handledNoteQueryRef = useRef<URLSearchParams | null>(null);
@@ -143,6 +191,7 @@ export function NotesWorkspace({
   useEffect(() => {
     if (activeNoteId === null || activeNoteId.length >= 0) {
       setHighlightedQuote(null);
+      setHoveredLinkedTaskId(null);
     }
   }, [activeNoteId]);
 
@@ -453,15 +502,23 @@ export function NotesWorkspace({
             isSaving={
               workspace.selectedNote ? workspace.isNoteSaving(workspace.selectedNote.id) : false
             }
+            isAiAnalyzing={isAiAnalyzing}
             isInitialLoading={workspace.isInitialLoading}
             focusSignal={focusSignal}
             highlightedQuote={highlightedQuote}
+            highlightedTaskId={hoveredLinkedTaskId}
+            linkedQuoteItems={linkedQuoteItems}
+            isSubmittingCaretFeedback={isSubmittingCaretFeedback}
             notesSwitcher={notesSwitcher}
             voiceRecorderOptions={voiceRecorderOptions}
             onCreateNote={handleCreateNote}
             onUpdateNote={workspace.updateNote}
             onFlushNoteSave={workspace.flushNoteSave}
             onSyncNow={workspace.syncNow}
+            onEditorBlur={() => setBlurFlushSignal((count) => count + 1)}
+            onHoverLinkedItem={handleHoverLinkedItemFromEditor}
+            onClickLinkedItem={handleClickLinkedItemFromEditor}
+            onSubmitCaretFeedback={handleSubmitCaretFeedback}
             onDeleteNote={(id) => void handleDeleteNote(id)}
             onAttachVoice={handleAttachVoice}
             onAttachImages={handleAttachImages}
@@ -476,9 +533,19 @@ export function NotesWorkspace({
           <TasksSidePanel
             activeNote={workspace.selectedNote}
             isOnline={workspace.isOnline}
+            aiSyncMode={aiSyncMode}
+            onAiSyncModeChange={handleAiSyncModeChange}
+            hoveredLinkedTaskId={hoveredLinkedTaskId}
+            focusedTaskSignal={focusedTaskSignal}
+            blurFlushSignal={blurFlushSignal}
+            feedbackHandlerRef={feedbackHandlerRef}
+            onAiAnalyzingChange={setIsAiAnalyzing}
+            onSubmittingCaretFeedbackChange={setIsSubmittingCaretFeedback}
+            onLinkedItemsChange={setLinkedQuoteItems}
             onFlushNoteSave={workspace.flushNoteSave}
             onSyncNow={workspace.syncNow}
             onHoverSourceQuote={setHighlightedQuote}
+            onHoverLinkedTask={handleHoverLinkedTaskFromPanel}
             onNotify={handleWorkspaceNotice}
           />
         </div>

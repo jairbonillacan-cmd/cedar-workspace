@@ -1,6 +1,7 @@
 import { MotionConfig } from 'motion/react';
 import { type ReactNode, Suspense, lazy, useEffect } from 'react';
 import { AppShell } from './components/AppShell';
+import { readAiSyncMode } from './features/notes/aiNoteScheduler';
 import { AuthProvider, useAuth } from './lib/auth-context';
 import { ClientsProvider } from './lib/clients';
 import { I18nProvider, useI18n } from './lib/i18n';
@@ -29,11 +30,12 @@ const WorkspacePlaceholderRoute = lazy(() => import('./routes/WorkspacePlacehold
 
 function readDefaultAiPreference(): boolean {
   try {
-    return (
-      typeof window !== 'undefined' && window.localStorage?.getItem('cedar-default-ai') === 'true'
-    );
+    if (typeof window === 'undefined') {
+      return true;
+    }
+    return window.localStorage?.getItem('cedar-default-ai') !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -92,7 +94,12 @@ function ActiveRouteView(): ReactNode {
       content = <SettingsView />;
       break;
     default:
-      content = <NotesWorkspace defaultAiEnabled={readDefaultAiPreference()} />;
+      content = (
+        <NotesWorkspace
+          defaultAiEnabled={readDefaultAiPreference()}
+          defaultAiSyncMode={readAiSyncMode()}
+        />
+      );
       break;
   }
 

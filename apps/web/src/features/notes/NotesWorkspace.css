@@ -225,6 +225,12 @@
     animation: cedar-sync-pulse 1200ms var(--ease-in-out) infinite;
   }
 
+  .cedar-note-toolbar__sync-dot[data-sync-state="processing"] {
+    background-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+    animation: cedar-sync-pulse 950ms var(--ease-in-out) infinite;
+  }
+
   .cedar-note-toolbar__sync-dot[data-sync-state="offline"] {
     background-color: var(--status-warning);
   }
@@ -387,6 +393,7 @@
 
   /* ── Sculpted 32px-Radius Matte Obsidian / Soft Paper Note Slab ── */
   .cedar-note-canvas {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -1293,6 +1300,73 @@
   .cedar-tasks-panel__ai-btn:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-tasks-panel__agent-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-block-size: 2.75rem;
+    padding-inline: 0.875rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: 1;
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out), transform 440ms var(--ease-button-rebound);
+  }
+
+  .cedar-tasks-panel__agent-btn[data-active="true"] {
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+  }
+
+  .cedar-tasks-panel__agent-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  /* ── Inline ProseMirror source-quote decorations & bidirectional glow ── */
+  .cedar-source-quote {
+    border-radius: 0.375rem;
+    padding: 0.0625rem 0.1875rem;
+    margin-inline: -0.1875rem;
+    background-color: transparent;
+    text-decoration-line: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+    text-underline-offset: 0.22em;
+    text-decoration-thickness: 1px;
+    transition: background-color 160ms var(--ease-out), text-decoration-color 160ms var(--ease-out),
+      color 160ms var(--ease-out);
+  }
+
+  .cedar-source-quote.is-lit {
+    background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .cedar-task-row--quote-lit {
+    background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-surface-high));
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-tasks-panel__agent-btn:hover:not([data-active="true"]) {
+      background-color: var(--bg-surface-high);
+    }
   }
 
   .cedar-tasks-panel__ai-credits {
@@ -4177,8 +4251,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cedar-note-toolbar__sync-dot[data-sync-state="saving"] {
+  .cedar-note-toolbar__sync-dot[data-sync-state="saving"],
+  .cedar-note-toolbar__sync-dot[data-sync-state="processing"] {
     animation: none;
+  }
+
+  .cedar-source-quote,
+  .cedar-tasks-panel__agent-btn {
+    transition: none;
   }
 
   .cedar-note-toolbar__format-trigger,

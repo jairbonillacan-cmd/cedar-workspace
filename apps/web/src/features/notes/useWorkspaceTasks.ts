@@ -63,6 +63,7 @@ export interface UpdateWorkspaceTaskPatch {
   readonly tag?: string | null;
   readonly dueLabel?: string | null;
   readonly dueTime?: string | null;
+  readonly sourceQuote?: string | null;
   readonly archived?: boolean;
 }
 

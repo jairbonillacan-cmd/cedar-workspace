@@ -1,4 +1,5 @@
 import type {
+  AgentAction,
   AiExtractionOutput,
   ApiErrorCode,
   Note,
@@ -10,6 +11,7 @@ import type { SyncSnapshot } from '@cedar/sync-core';
 import { Button, Checkbox, IconButton, Input, cn } from '@cedar/ui';
 import {
   Archive,
+  Bot,
   Calendar,
   ChevronDown,
   ChevronRight,
@@ -51,6 +53,7 @@ import {
   toLocalDateIso,
   useWorkspaceEvents,
 } from '../calendar';
+import { AgentAssistantPanel } from './AgentAssistantPanel';
 import { AiActivityPanel } from './AiActivityPanel';
 import { type AcceptedProposalsBundle, AiProposalTray } from './AiProposalTray';
 import { TaskDetailModal } from './TaskDetailModal';
@@ -64,7 +67,15 @@ import {
   isAiQuotaError,
   isAiRemoteError,
   readLocalAiActivity,
+  runNoteFeedbackForNote,
 } from './aiLocalExtractor';
+import {
+  AI_EXTRACT_MAX_WAIT_MS,
+  type AiSyncMode,
+  computeAutoReconciliationPlan,
+  resolveSmartExtractionDelayMs,
+} from './aiNoteScheduler';
+import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import { useInMindItems } from './useInMindItems';
 import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
 import {
@@ -124,7 +135,7 @@ function extractNoteQuoteCandidate(note: Note | null): string | null {
 
 export const AI_EXTRACT_DEBOUNCE_MS = 2000;
 
-type PanelDockMode = TaskDockMode | 'ai-activity';
+type PanelDockMode = TaskDockMode | 'ai-activity' | 'agent';
 
 function useOptionalRouter(): RouterContextValue | null {
   try {
@@ -190,9 +201,21 @@ export type TasksPanelNotice = UndoableTaskNotice;
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
   readonly isOnline?: boolean;
+  readonly aiSyncMode?: AiSyncMode;
+  readonly onAiSyncModeChange?: (mode: AiSyncMode) => void;
+  readonly hoveredLinkedTaskId?: string | null;
+  readonly focusedTaskSignal?: { readonly taskId: string; readonly seq: number } | null;
+  readonly blurFlushSignal?: number;
+  readonly feedbackHandlerRef?: React.MutableRefObject<
+    ((instruction: string) => Promise<void>) | null
+  >;
+  readonly onAiAnalyzingChange?: (analyzing: boolean) => void;
+  readonly onSubmittingCaretFeedbackChange?: (submitting: boolean) => void;
+  readonly onLinkedItemsChange?: (items: readonly LinkedSourceQuoteItem[]) => void;
   readonly onFlushNoteSave?: (noteId?: string) => Promise<void>;
   readonly onSyncNow?: () => Promise<SyncSnapshot>;
   readonly onHoverSourceQuote?: (quote: string | null) => void;
+  readonly onHoverLinkedTask?: (taskId: string | null, quote: string | null) => void;
   readonly onNotify?: (notice: TasksPanelNotice) => void;
   readonly className?: string;
 }
@@ -210,9 +233,19 @@ interface TaskGroupBucket {
 export function TasksSidePanel({
   activeNote,
   isOnline,
+  aiSyncMode = 'review',
+  onAiSyncModeChange,
+  hoveredLinkedTaskId = null,
+  focusedTaskSignal = null,
+  blurFlushSignal = 0,
+  feedbackHandlerRef,
+  onAiAnalyzingChange,
+  onSubmittingCaretFeedbackChange,
+  onLinkedItemsChange,
   onFlushNoteSave,
   onSyncNow,
   onHoverSourceQuote,
+  onHoverLinkedTask,
   onNotify,
   className,
 }: TasksSidePanelProps): ReactNode {
@@ -242,8 +275,12 @@ export function TasksSidePanel({
     reinsertTask,
     allTasks,
   } = useWorkspaceTasks(userId);
-  const { addEvent } = useWorkspaceEvents(userId);
-  const { items: inMindItems, addItem: addInMindItem } = useInMindItems(userId);
+  const { events: workspaceEvents, addEvent, deleteEvent } = useWorkspaceEvents(userId);
+  const {
+    items: inMindItems,
+    addItem: addInMindItem,
+    deleteItem: deleteInMindItem,
+  } = useInMindItems(userId);
 
   // Destructive task actions confirm with an undoable pill notice.
   const { deleteTask, archiveTask } = useUndoableTaskActions({
@@ -261,6 +298,7 @@ export function TasksSidePanel({
   const archivedBtnRef = useRef<HTMLButtonElement | null>(null);
   const filtersBtnRef = useRef<HTMLButtonElement | null>(null);
   const aiBtnRef = useRef<HTMLButtonElement | null>(null);
+  const agentBtnRef = useRef<HTMLButtonElement | null>(null);
   const createBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const activeDockTriggerEl =
@@ -270,9 +308,11 @@ export function TasksSidePanel({
         ? filtersBtnRef.current
         : activeDock === 'ai-activity'
           ? aiBtnRef.current
-          : activeDock === 'create'
-            ? createBtnRef.current
-            : null;
+          : activeDock === 'agent'
+            ? agentBtnRef.current
+            : activeDock === 'create'
+              ? createBtnRef.current
+              : null;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
   const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
@@ -304,6 +344,12 @@ export function TasksSidePanel({
 
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const eventsRef = useRef(workspaceEvents);
+  eventsRef.current = workspaceEvents;
+  const inMindRef = useRef(inMindItems);
+  inMindRef.current = inMindItems;
+  const aiSyncModeRef = useRef(aiSyncMode);
+  aiSyncModeRef.current = aiSyncMode;
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const userIdRef = useRef(userId);
@@ -318,6 +364,65 @@ export function TasksSidePanel({
   onFlushNoteSaveRef.current = onFlushNoteSave;
   const onSyncNowRef = useRef(onSyncNow);
   onSyncNowRef.current = onSyncNow;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const firstDirtyAtRef = useRef<number | null>(null);
+  const dirtySnapshotRef = useRef<ExtractableNoteSnapshot | null>(null);
+  const lastBlurSignalRef = useRef(blurFlushSignal);
+  const lastFocusedSeqRef = useRef(0);
+
+  // Propagate live AI analyzing state up to NoteEditor toolbar status dot
+  useEffect(() => {
+    onAiAnalyzingChange?.(isAnalyzing);
+  }, [isAnalyzing, onAiAnalyzingChange]);
+
+  // Open task detail modal when user Cmd/Ctrl-clicks an inline source quote inside NoteEditor
+  useEffect(() => {
+    if (focusedTaskSignal && focusedTaskSignal.seq > lastFocusedSeqRef.current) {
+      lastFocusedSeqRef.current = focusedTaskSignal.seq;
+      setSelectedTaskId(focusedTaskSignal.taskId);
+    }
+  }, [focusedTaskSignal]);
+
+  // Emit all items linked via sourceQuote to the active note for inline TipTap decoration
+  const lastLinkedSignatureRef = useRef<string>('');
+  useEffect(() => {
+    if (!onLinkedItemsChange) {
+      return;
+    }
+    const noteId = activeNote?.id ?? null;
+    const linked: LinkedSourceQuoteItem[] = [];
+    if (noteId) {
+      for (const task of tasks) {
+        if (task.sourceQuote && (task.noteId === null || task.noteId === noteId)) {
+          linked.push({
+            id: task.id,
+            kind: 'task',
+            title: task.title,
+            sourceQuote: task.sourceQuote,
+          });
+        }
+      }
+      for (const item of inMindItems) {
+        if (item.sourceQuote && item.sourceNoteId === noteId) {
+          linked.push({
+            id: item.id,
+            kind: 'in_mind',
+            title: item.title,
+            sourceQuote: item.sourceQuote,
+          });
+        }
+      }
+    }
+    const signature = linked
+      .map((entry) => `${entry.id}:${entry.kind}:${entry.sourceQuote}`)
+      .join('|');
+    if (signature === lastLinkedSignatureRef.current) {
+      return;
+    }
+    lastLinkedSignatureRef.current = signature;
+    onLinkedItemsChange(linked);
+  }, [activeNote?.id, inMindItems, onLinkedItemsChange, tasks]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -464,13 +569,165 @@ export function TasksSidePanel({
         setQuotaError(null);
         setAiError(null);
         setIsAnalyzing(false);
+        dirtySnapshotRef.current = null;
+        firstDirtyAtRef.current = null;
+
+        let createdCount = 0;
+        let updatedCount = 0;
+
+        if (aiSyncModeRef.current === 'auto') {
+          const plan = computeAutoReconciliationPlan({
+            extraction: result.output,
+            activeNoteId: note.id,
+            existingTasks: tasksRef.current,
+            existingEvents: eventsRef.current,
+            existingInMind: inMindRef.current,
+            formatDue: (dueAt) => formatProposedTaskDue(dueAt, localeRef.current),
+          });
+
+          const createdTaskIds: string[] = [];
+          const previousTaskSnapshots: WorkspaceTaskItem[] = [];
+          const createdEventIds: string[] = [];
+          const createdInMindIds: string[] = [];
+
+          for (const proposal of plan.tasksToCreate) {
+            const { dueLabel, dueTime } = formatProposedTaskDue(proposal.dueAt, localeRef.current);
+            const created = addTask({
+              title: proposal.title,
+              description: proposal.description ?? null,
+              noteId: note.id,
+              priority: proposal.priority ?? null,
+              tag: plan.primaryTag,
+              dueLabel,
+              dueTime,
+              sourceQuote: proposal.sourceQuote,
+              subtaskTitles: proposal.subtasks ?? [],
+            });
+            if (created) {
+              createdTaskIds.push(created.id);
+              createdCount += 1;
+            }
+          }
+
+          for (const updateAction of plan.tasksToUpdate) {
+            previousTaskSnapshots.push(updateAction.previous);
+            const dueFormatted =
+              updateAction.dueAt !== undefined
+                ? formatProposedTaskDue(updateAction.dueAt, localeRef.current)
+                : null;
+            updateTask(updateAction.taskId, {
+              ...(updateAction.title !== undefined ? { title: updateAction.title } : {}),
+              ...(updateAction.priority !== undefined ? { priority: updateAction.priority } : {}),
+              ...(updateAction.tag !== undefined ? { tag: updateAction.tag } : {}),
+              ...(updateAction.sourceQuote !== undefined
+                ? { sourceQuote: updateAction.sourceQuote }
+                : {}),
+              ...(dueFormatted
+                ? { dueLabel: dueFormatted.dueLabel, dueTime: dueFormatted.dueTime }
+                : {}),
+            });
+            for (const subTitle of updateAction.subtasksToAdd) {
+              addSubtask(updateAction.taskId, subTitle);
+            }
+            updatedCount += 1;
+          }
+
+          for (const proposal of plan.eventsToCreate) {
+            const startDate = new Date(proposal.startAt);
+            const endDate = new Date(proposal.endAt);
+            const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+            const rawDuration =
+              !proposal.allDay && !Number.isNaN(endDate.getTime())
+                ? Math.round((endDate.getTime() - safeStart.getTime()) / 60_000)
+                : 60;
+            const createdEv = addEvent({
+              title: proposal.title,
+              dateIso: toLocalDateIso(safeStart),
+              startHour: proposal.allDay ? 9 : clampHour(safeStart.getHours()),
+              startMinute: proposal.allDay ? 0 : snapMinuteToQuarter(safeStart.getMinutes()),
+              durationMinutes: clampDurationMinutes(rawDuration > 0 ? rawDuration : 60),
+              location: proposal.location ?? null,
+              notes: proposal.description ?? proposal.sourceQuote ?? null,
+              colorTone: 'accent',
+            });
+            if (createdEv) {
+              createdEventIds.push(createdEv.id);
+              createdCount += 1;
+            }
+          }
+
+          for (const proposal of plan.inMindToCreate) {
+            const createdIdea = addInMindItem({
+              title: proposal.title,
+              context: proposal.context ?? null,
+              nudgeIntervalDays: proposal.suggestedNudgeDays,
+              sourceNoteId: note.id,
+              sourceQuote: proposal.sourceQuote,
+            });
+            if (createdIdea) {
+              createdInMindIds.push(createdIdea.id);
+              createdCount += 1;
+            }
+          }
+
+          setTrayResolvedAll(true);
+
+          const totalChanges = createdCount + updatedCount;
+          if (totalChanges > 0) {
+            const summaryTitle =
+              localeRef.current === 'en'
+                ? createdCount > 0 && updatedCount === 0
+                  ? `Organized ${createdCount} ${createdCount === 1 ? 'item' : 'items'} from note`
+                  : `Synced ${totalChanges} ${totalChanges === 1 ? 'change' : 'changes'} from note`
+                : createdCount > 0 && updatedCount === 0
+                  ? `Se organizaron ${createdCount} ${createdCount === 1 ? 'elemento' : 'elementos'} de la nota`
+                  : `Se sincronizaron ${totalChanges} ${totalChanges === 1 ? 'cambio' : 'cambios'} de la nota`;
+
+            onNotifyRef.current?.({
+              tone: 'success',
+              title: summaryTitle,
+              action: {
+                label: localeRef.current === 'en' ? 'Undo' : 'Deshacer',
+                onClick: () => {
+                  for (const id of createdTaskIds) {
+                    removeTask(id);
+                  }
+                  for (const snap of previousTaskSnapshots) {
+                    updateTask(snap.id, {
+                      title: snap.title,
+                      priority: snap.priority ?? null,
+                      tag: snap.tag ?? null,
+                      dueLabel: snap.dueLabel ?? null,
+                      dueTime: snap.dueTime ?? null,
+                      sourceQuote: snap.sourceQuote ?? null,
+                    });
+                  }
+                  for (const evId of createdEventIds) {
+                    deleteEvent(evId);
+                  }
+                  for (const ideaId of createdInMindIds) {
+                    void deleteInMindItem(ideaId);
+                  }
+                },
+              },
+            });
+          }
+        }
 
         const actionableCount =
-          result.output.tasks.filter((item) => item.reconciliationAction !== 'noop').length +
-          result.output.events.filter((item) => item.reconciliationAction !== 'noop').length +
-          result.output.inMindItems.filter((item) => item.reconciliationAction !== 'noop').length;
+          aiSyncModeRef.current === 'auto'
+            ? createdCount
+            : result.output.tasks.filter((item) => item.reconciliationAction !== 'noop').length +
+              result.output.events.filter((item) => item.reconciliationAction !== 'noop').length +
+              result.output.inMindItems.filter((item) => item.reconciliationAction !== 'noop')
+                .length;
 
-        if (result.source === 'remote' || actionableCount > 0 || options?.forceReanalyze) {
+        if (
+          result.source === 'remote' ||
+          actionableCount > 0 ||
+          updatedCount > 0 ||
+          options?.forceReanalyze
+        ) {
           appendLocalAiActivity(userIdRef.current, {
             noteId: note.id,
             userId: userIdRef.current,
@@ -478,7 +735,10 @@ export function TasksSidePanel({
             status: 'completed',
             creditsCharged: result.creditsCharged,
             modelId: result.modelId,
+            inputTokens: result.inputTokens ?? null,
+            outputTokens: result.outputTokens ?? null,
             itemsCreated: actionableCount,
+            itemsUpdated: updatedCount,
             summary: result.output.summary,
             mode: result.source,
           });
@@ -532,10 +792,20 @@ export function TasksSidePanel({
         });
       }
     },
-    [refreshCredits],
+    [
+      addEvent,
+      addInMindItem,
+      addSubtask,
+      addTask,
+      deleteEvent,
+      deleteInMindItem,
+      refreshCredits,
+      removeTask,
+      updateTask,
+    ],
   );
 
-  // Trigger AI proposal extraction when aiEnabled turns ON or debounced 2000ms as note content changes
+  // Trigger AI extraction when aiEnabled turns ON or via smart writing-boundary debounce
   const activeNoteId = activeNote?.id ?? null;
   const activeNoteAiEnabled = activeNote?.aiEnabled ?? false;
   const isNoteQuotaBlocked =
@@ -550,6 +820,8 @@ export function TasksSidePanel({
 
     if (!activeNoteId || !activeNoteAiEnabled) {
       extractionSeqRef.current += 1;
+      dirtySnapshotRef.current = null;
+      firstDirtyAtRef.current = null;
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError(null);
@@ -560,6 +832,8 @@ export function TasksSidePanel({
 
     if (isNoteQuotaBlocked) {
       extractionSeqRef.current += 1;
+      dirtySnapshotRef.current = null;
+      firstDirtyAtRef.current = null;
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError('INSUFFICIENT_CREDITS');
@@ -577,6 +851,8 @@ export function TasksSidePanel({
 
     if (!hasNoteExtractableContent(snapshot)) {
       extractionSeqRef.current += 1;
+      dirtySnapshotRef.current = null;
+      firstDirtyAtRef.current = null;
       setExtraction(null);
       setIsAnalyzing(false);
       setQuotaError(null);
@@ -586,13 +862,27 @@ export function TasksSidePanel({
 
     const switchedNoteOrEnabled = prev.noteId !== activeNoteId || !prev.aiEnabled;
     if (switchedNoteOrEnabled) {
+      dirtySnapshotRef.current = null;
+      firstDirtyAtRef.current = null;
       void runExtractionForNote(snapshot);
       return undefined;
     }
 
+    dirtySnapshotRef.current = snapshot;
+    const nowMs = Date.now();
+    if (firstDirtyAtRef.current === null) {
+      firstDirtyAtRef.current = nowMs;
+    }
+    const elapsedMs = nowMs - firstDirtyAtRef.current;
+    const remainingMaxMs = Math.max(250, AI_EXTRACT_MAX_WAIT_MS - elapsedMs);
+    const delayMs =
+      aiSyncMode === 'auto'
+        ? Math.min(resolveSmartExtractionDelayMs(activeNoteBody), remainingMaxMs)
+        : AI_EXTRACT_DEBOUNCE_MS;
+
     const timer = window.setTimeout(() => {
       void runExtractionForNote(snapshot);
-    }, AI_EXTRACT_DEBOUNCE_MS);
+    }, delayMs);
 
     return () => {
       window.clearTimeout(timer);
@@ -603,9 +893,319 @@ export function TasksSidePanel({
     activeNoteId,
     activeNoteTitle,
     activeNoteTranscript,
+    aiSyncMode,
     isNoteQuotaBlocked,
     runExtractionForNote,
   ]);
+
+  // Flush pending dirty note extraction immediately when the user blurs the editor
+  useEffect(() => {
+    if (blurFlushSignal === lastBlurSignalRef.current) {
+      return;
+    }
+    lastBlurSignalRef.current = blurFlushSignal;
+    const pendingSnapshot = dirtySnapshotRef.current;
+    if (pendingSnapshot?.aiEnabled && hasNoteExtractableContent(pendingSnapshot)) {
+      dirtySnapshotRef.current = null;
+      firstDirtyAtRef.current = null;
+      void runExtractionForNote(pendingSnapshot);
+    }
+  }, [blurFlushSignal, runExtractionForNote]);
+
+  // Inline caret feedback ("¿Qué quieres ajustar?") handler exposed via ref to NoteEditor
+  const handleNoteFeedbackInstruction = useCallback(
+    async (instruction: string): Promise<void> => {
+      if (!activeNote || !instruction.trim()) {
+        return;
+      }
+      onSubmittingCaretFeedbackChange?.(true);
+      try {
+        if (isAuthenticatedRef.current && isOnlineRef.current) {
+          await onFlushNoteSaveRef.current?.(activeNote.id);
+          await onSyncNowRef.current?.();
+        }
+        const result = await runNoteFeedbackForNote({
+          note: { id: activeNote.id, title: activeNote.title, body: activeNote.body },
+          instruction,
+          existingTasks: tasksRef.current,
+          apiBaseUrl: apiBaseUrlRef.current,
+          isAuthenticated: isAuthenticatedRef.current,
+          isOnline: isOnlineRef.current,
+          locale: localeRef.current,
+        });
+
+        let createdCount = 0;
+        let updatedCount = 0;
+
+        for (const proposal of result.output.tasksToCreate) {
+          const { dueLabel, dueTime } = formatProposedTaskDue(proposal.dueAt, localeRef.current);
+          addTask({
+            title: proposal.title,
+            description: proposal.description ?? null,
+            noteId: activeNote.id,
+            priority: proposal.priority ?? null,
+            dueLabel,
+            dueTime,
+            sourceQuote: proposal.sourceQuote,
+            subtaskTitles: proposal.subtasks ?? [],
+          });
+          createdCount += 1;
+        }
+
+        for (const patch of result.output.tasksToUpdate) {
+          const dueFormatted =
+            patch.dueAt !== undefined
+              ? formatProposedTaskDue(patch.dueAt, localeRef.current)
+              : null;
+          updateTask(patch.taskId, {
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.description !== undefined ? { description: patch.description } : {}),
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.tag !== undefined ? { tag: patch.tag } : {}),
+            ...(patch.sourceQuote !== undefined ? { sourceQuote: patch.sourceQuote } : {}),
+            ...(dueFormatted
+              ? { dueLabel: dueFormatted.dueLabel, dueTime: dueFormatted.dueTime }
+              : {}),
+          });
+          for (const subTitle of patch.subtasksToAdd ?? []) {
+            addSubtask(patch.taskId, subTitle);
+          }
+          updatedCount += 1;
+        }
+
+        for (const archiveId of result.output.taskIdsToArchive) {
+          archiveTaskRaw(archiveId);
+          updatedCount += 1;
+        }
+
+        for (const proposal of result.output.eventsToCreate) {
+          const startDate = new Date(proposal.startAt);
+          const endDate = new Date(proposal.endAt);
+          const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+          const rawDuration =
+            !proposal.allDay && !Number.isNaN(endDate.getTime())
+              ? Math.round((endDate.getTime() - safeStart.getTime()) / 60_000)
+              : 60;
+          addEvent({
+            title: proposal.title,
+            dateIso: toLocalDateIso(safeStart),
+            startHour: proposal.allDay ? 9 : clampHour(safeStart.getHours()),
+            startMinute: proposal.allDay ? 0 : snapMinuteToQuarter(safeStart.getMinutes()),
+            durationMinutes: clampDurationMinutes(rawDuration > 0 ? rawDuration : 60),
+            location: proposal.location ?? null,
+            notes: proposal.description ?? proposal.sourceQuote ?? null,
+            colorTone: 'accent',
+          });
+          createdCount += 1;
+        }
+
+        for (const proposal of result.output.inMindToCreate) {
+          addInMindItem({
+            title: proposal.title,
+            context: proposal.context ?? null,
+            nudgeIntervalDays: proposal.suggestedNudgeDays,
+            sourceNoteId: activeNote.id,
+            sourceQuote: proposal.sourceQuote,
+          });
+          createdCount += 1;
+        }
+
+        appendLocalAiActivity(userIdRef.current, {
+          noteId: activeNote.id,
+          userId: userIdRef.current,
+          actionType: 'reconcile',
+          status: 'completed',
+          creditsCharged: result.creditsCharged,
+          modelId: result.modelId,
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          itemsCreated: createdCount,
+          itemsUpdated: updatedCount,
+          summary: result.output.reply,
+          mode: result.source,
+          label: localeRef.current === 'en' ? 'Inline note adjustment' : 'Ajuste desde la nota',
+        });
+
+        if (result.source === 'remote' && result.creditsCharged > 0) {
+          void refreshCredits().catch(() => undefined);
+        }
+
+        onNotifyRef.current?.({
+          tone: 'success',
+          title: result.output.reply,
+        });
+      } catch (error) {
+        const errorText = isAiQuotaError(error)
+          ? localeRef.current === 'en'
+            ? 'No AI credits available.'
+            : 'Sin créditos de IA disponibles.'
+          : isAiRemoteError(error)
+            ? error.message
+            : localeRef.current === 'en'
+              ? 'Could not apply adjustment.'
+              : 'No se pudo aplicar el ajuste.';
+        onNotifyRef.current?.({
+          tone: isAiQuotaError(error) ? 'warning' : 'danger',
+          title: errorText,
+        });
+      } finally {
+        onSubmittingCaretFeedbackChange?.(false);
+      }
+    },
+    [
+      activeNote,
+      addEvent,
+      addInMindItem,
+      addSubtask,
+      addTask,
+      archiveTaskRaw,
+      onSubmittingCaretFeedbackChange,
+      refreshCredits,
+      updateTask,
+    ],
+  );
+
+  useEffect(() => {
+    if (!feedbackHandlerRef) {
+      return undefined;
+    }
+    feedbackHandlerRef.current = handleNoteFeedbackInstruction;
+    return () => {
+      if (feedbackHandlerRef.current === handleNoteFeedbackInstruction) {
+        feedbackHandlerRef.current = null;
+      }
+    };
+  }, [feedbackHandlerRef, handleNoteFeedbackInstruction]);
+
+  // Execute approved actions from the floating Agent assistant panel
+  const handleExecuteAgentActions = useCallback(
+    (actions: readonly AgentAction[]): readonly string[] => {
+      const summaries: string[] = [];
+      for (const action of actions) {
+        switch (action.kind) {
+          case 'create_task': {
+            const { dueLabel, dueTime } = formatProposedTaskDue(action.task.dueAt, locale);
+            addTask({
+              title: action.task.title,
+              description: action.task.description ?? null,
+              noteId: activeNote?.id ?? null,
+              priority: action.task.priority ?? null,
+              dueLabel,
+              dueTime,
+              sourceQuote: action.task.sourceQuote,
+              subtaskTitles: action.task.subtasks ?? [],
+            });
+            summaries.push(
+              locale === 'en' ? `Created: ${action.task.title}` : `Creada: ${action.task.title}`,
+            );
+            break;
+          }
+          case 'update_task': {
+            const dueFormatted =
+              action.dueAt !== undefined ? formatProposedTaskDue(action.dueAt, locale) : null;
+            updateTask(action.taskId, {
+              ...(action.title !== undefined ? { title: action.title } : {}),
+              ...(action.description !== undefined ? { description: action.description } : {}),
+              ...(action.priority !== undefined ? { priority: action.priority } : {}),
+              ...(action.status !== undefined ? { status: action.status } : {}),
+              ...(action.tag !== undefined ? { tag: action.tag } : {}),
+              ...(dueFormatted
+                ? { dueLabel: dueFormatted.dueLabel, dueTime: dueFormatted.dueTime }
+                : {}),
+            });
+            for (const subTitle of action.subtasksToAdd ?? []) {
+              addSubtask(action.taskId, subTitle);
+            }
+            summaries.push(
+              locale === 'en'
+                ? `Updated: ${action.title ?? action.taskTitle ?? 'task'}`
+                : `Actualizada: ${action.title ?? action.taskTitle ?? 'tarea'}`,
+            );
+            break;
+          }
+          case 'complete_task': {
+            updateTaskStatus(action.taskId, action.completed ? 'done' : 'pending');
+            summaries.push(
+              locale === 'en'
+                ? `${action.completed ? 'Completed' : 'Reopened'}: ${action.taskTitle ?? 'task'}`
+                : `${action.completed ? 'Completada' : 'Reabierta'}: ${action.taskTitle ?? 'tarea'}`,
+            );
+            break;
+          }
+          case 'archive_task': {
+            archiveTask(action.taskId);
+            summaries.push(
+              locale === 'en'
+                ? `Archived: ${action.taskTitle ?? 'task'}`
+                : `Archivada: ${action.taskTitle ?? 'tarea'}`,
+            );
+            break;
+          }
+          case 'delete_task': {
+            deleteTask(action.taskId);
+            summaries.push(
+              locale === 'en' ? `Deleted: ${action.taskTitle}` : `Eliminada: ${action.taskTitle}`,
+            );
+            break;
+          }
+          case 'create_event': {
+            const startDate = new Date(action.event.startAt);
+            const endDate = new Date(action.event.endAt);
+            const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+            const rawDuration =
+              !action.event.allDay && !Number.isNaN(endDate.getTime())
+                ? Math.round((endDate.getTime() - safeStart.getTime()) / 60_000)
+                : 60;
+            addEvent({
+              title: action.event.title,
+              dateIso: toLocalDateIso(safeStart),
+              startHour: action.event.allDay ? 9 : clampHour(safeStart.getHours()),
+              startMinute: action.event.allDay ? 0 : snapMinuteToQuarter(safeStart.getMinutes()),
+              durationMinutes: clampDurationMinutes(rawDuration > 0 ? rawDuration : 60),
+              location: action.event.location ?? null,
+              notes: action.event.description ?? action.event.sourceQuote ?? null,
+              colorTone: 'accent',
+            });
+            summaries.push(
+              locale === 'en'
+                ? `Scheduled: ${action.event.title}`
+                : `Agendado: ${action.event.title}`,
+            );
+            break;
+          }
+          case 'create_in_mind': {
+            addInMindItem({
+              title: action.item.title,
+              context: action.item.context ?? null,
+              nudgeIntervalDays: action.item.suggestedNudgeDays,
+              sourceNoteId: activeNote?.id ?? null,
+              sourceQuote: action.item.sourceQuote,
+            });
+            summaries.push(
+              locale === 'en'
+                ? `Saved idea: ${action.item.title}`
+                : `En mente: ${action.item.title}`,
+            );
+            break;
+          }
+        }
+      }
+      return summaries;
+    },
+    [
+      activeNote?.id,
+      addEvent,
+      addInMindItem,
+      addSubtask,
+      addTask,
+      archiveTask,
+      deleteTask,
+      locale,
+      updateTask,
+      updateTaskStatus,
+    ],
+  );
 
   const handleReanalyze = useCallback(() => {
     if (!activeNote) {
@@ -820,6 +1420,8 @@ export function TasksSidePanel({
             noTagGroup: 'General',
             noPriorityGroup: 'No priority',
             inMind: 'In mind',
+            agentLabel: 'Assistant',
+            agentTitle: 'Open AI assistant',
           }
         : {
             filterTasks: 'Filtros',
@@ -839,6 +1441,8 @@ export function TasksSidePanel({
             noTagGroup: 'General',
             noPriorityGroup: 'Sin prioridad',
             inMind: 'En mente',
+            agentLabel: 'Agente',
+            agentTitle: 'Abrir asistente de IA',
           },
     [locale],
   );
@@ -994,6 +1598,7 @@ export function TasksSidePanel({
       hasSubtasks;
 
     const isJustSettling = settlingTaskIds.has(task.id);
+    const isQuoteLit = hoveredLinkedTaskId !== null && hoveredLinkedTaskId === task.id;
 
     return (
       <motion.li
@@ -1003,29 +1608,35 @@ export function TasksSidePanel({
         data-task-morph-id={task.id}
         data-task-status={task.status}
         data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
+        data-quote-lit={isQuoteLit ? 'true' : undefined}
         className={cn(
           'cedar-task-row cedar-flow-in',
           isDone && 'cedar-task-row--done',
           isJustSettling && 'cedar-task-settling',
+          isQuoteLit && 'cedar-task-row--quote-lit',
         )}
         onMouseEnter={() => {
           if (isLinkedToCurrentNote && task.sourceQuote) {
             onHoverSourceQuote?.(task.sourceQuote);
+            onHoverLinkedTask?.(task.id, task.sourceQuote);
           }
         }}
         onMouseLeave={() => {
           if (isLinkedToCurrentNote) {
             onHoverSourceQuote?.(null);
+            onHoverLinkedTask?.(null, null);
           }
         }}
         onFocus={() => {
           if (isLinkedToCurrentNote && task.sourceQuote) {
             onHoverSourceQuote?.(task.sourceQuote);
+            onHoverLinkedTask?.(task.id, task.sourceQuote);
           }
         }}
         onBlur={() => {
           if (isLinkedToCurrentNote) {
             onHoverSourceQuote?.(null);
+            onHoverLinkedTask?.(null, null);
           }
         }}
       >
@@ -1273,6 +1884,21 @@ export function TasksSidePanel({
             </button>
 
             <button
+              ref={agentBtnRef}
+              type="button"
+              aria-label={copy.agentTitle}
+              title={copy.agentTitle}
+              aria-expanded={activeDock === 'agent'}
+              data-active={activeDock === 'agent' ? 'true' : undefined}
+              data-testid="tasks-agent-trigger"
+              className="cedar-tasks-panel__agent-btn cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'agent' ? null : 'agent'))}
+            >
+              <Bot size={15} strokeWidth={1.65} aria-hidden="true" />
+              <span>{copy.agentLabel}</span>
+            </button>
+
+            <button
               ref={createBtnRef}
               type="button"
               aria-label={copy.newTask}
@@ -1288,46 +1914,61 @@ export function TasksSidePanel({
         <div className="cedar-tasks-panel__frame">
           <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
             {activeNote?.aiEnabled ? (
-              <>
-                <AiProposalTray
-                  extraction={extraction}
-                  isAnalyzing={isAnalyzing}
-                  thinkingState={isAnalyzing ? 'thinking' : 'idle'}
-                  quotaError={quotaError}
-                  errorMessage={aiError}
-                  aiEnabled={activeNote.aiEnabled}
-                  locale={locale}
-                  onAcceptTask={handleAcceptProposedTask}
-                  onAcceptEvent={handleAcceptProposedEvent}
-                  onAcceptInMind={handleAcceptProposedInMind}
-                  onAcceptAll={handleAcceptAllProposals}
-                  onDismissAll={handleDismissAllProposals}
-                  onReanalyze={handleReanalyze}
-                  onHoverSourceQuote={onHoverSourceQuote}
-                />
+              aiSyncMode === 'auto' ? (
+                quotaError === 'INSUFFICIENT_CREDITS' || aiError !== null ? (
+                  <AiProposalTray
+                    extraction={null}
+                    isAnalyzing={false}
+                    thinkingState="idle"
+                    quotaError={quotaError}
+                    errorMessage={aiError}
+                    aiEnabled={activeNote.aiEnabled}
+                    locale={locale}
+                    onReanalyze={handleReanalyze}
+                  />
+                ) : null
+              ) : (
+                <>
+                  <AiProposalTray
+                    extraction={extraction}
+                    isAnalyzing={isAnalyzing}
+                    thinkingState={isAnalyzing ? 'thinking' : 'idle'}
+                    quotaError={quotaError}
+                    errorMessage={aiError}
+                    aiEnabled={activeNote.aiEnabled}
+                    locale={locale}
+                    onAcceptTask={handleAcceptProposedTask}
+                    onAcceptEvent={handleAcceptProposedEvent}
+                    onAcceptInMind={handleAcceptProposedInMind}
+                    onAcceptAll={handleAcceptAllProposals}
+                    onDismissAll={handleDismissAllProposals}
+                    onReanalyze={handleReanalyze}
+                    onHoverSourceQuote={onHoverSourceQuote}
+                  />
 
-                {!isAnalyzing &&
-                quotaError !== 'INSUFFICIENT_CREDITS' &&
-                aiError === null &&
-                hasNoteExtractableContent(activeNote) &&
-                (trayResolvedAll ||
-                  (extraction !== null &&
-                    extraction.tasks.length === 0 &&
-                    extraction.events.length === 0 &&
-                    extraction.inMindItems.length === 0)) ? (
-                  <div className="cedar-tasks-panel__ai-reanalyze-row">
-                    <span className="cedar-tasks-panel__ai-reanalyze-label">{copy.aiReady}</span>
-                    <button
-                      type="button"
-                      className="cedar-tasks-panel__ai-reanalyze-btn cedar-pressable"
-                      onClick={handleReanalyze}
-                    >
-                      <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
-                      <span>{copy.reanalyze}</span>
-                    </button>
-                  </div>
-                ) : null}
-              </>
+                  {!isAnalyzing &&
+                  quotaError !== 'INSUFFICIENT_CREDITS' &&
+                  aiError === null &&
+                  hasNoteExtractableContent(activeNote) &&
+                  (trayResolvedAll ||
+                    (extraction !== null &&
+                      extraction.tasks.length === 0 &&
+                      extraction.events.length === 0 &&
+                      extraction.inMindItems.length === 0)) ? (
+                    <div className="cedar-tasks-panel__ai-reanalyze-row">
+                      <span className="cedar-tasks-panel__ai-reanalyze-label">{copy.aiReady}</span>
+                      <button
+                        type="button"
+                        className="cedar-tasks-panel__ai-reanalyze-btn cedar-pressable"
+                        onClick={handleReanalyze}
+                      >
+                        <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{copy.reanalyze}</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )
             ) : null}
 
             {tasks.length === 0 ? (
@@ -1419,6 +2060,8 @@ export function TasksSidePanel({
           <AiActivityPanel
             entries={aiActivityEntries}
             credits={credits}
+            aiSyncMode={aiSyncMode}
+            onAiSyncModeChange={onAiSyncModeChange}
             locale={locale}
             onClose={() => setActiveDock(null)}
             onViewCreditDetails={
@@ -1430,6 +2073,38 @@ export function TasksSidePanel({
                 : undefined
             }
             onClearLocalHistory={handleClearAiActivity}
+            className="cedar-dock-card--inline"
+          />
+        ) : activeDock === 'agent' ? (
+          <AgentAssistantPanel
+            activeNote={activeNote}
+            tasks={tasks}
+            apiBaseUrl={apiClient.baseUrl}
+            isAuthenticated={isAuthenticated}
+            isOnline={resolvedIsOnline}
+            locale={locale}
+            onExecuteActions={handleExecuteAgentActions}
+            onRecordActivity={(meta) => {
+              appendLocalAiActivity(userId, {
+                noteId: activeNote?.id ?? 'workspace-agent',
+                userId,
+                actionType: 'text_extract',
+                status: 'completed',
+                creditsCharged: meta.creditsCharged,
+                modelId: meta.modelId,
+                inputTokens: meta.inputTokens,
+                outputTokens: meta.outputTokens,
+                itemsCreated: meta.itemsCreated,
+                itemsUpdated: meta.itemsUpdated,
+                summary: meta.summary,
+                mode: meta.source,
+                label: locale === 'en' ? 'Assistant action' : 'Asistente IA',
+              });
+              if (meta.source === 'remote' && meta.creditsCharged > 0) {
+                void refreshCredits().catch(() => undefined);
+              }
+            }}
+            onClose={() => setActiveDock(null)}
             className="cedar-dock-card--inline"
           />
         ) : (

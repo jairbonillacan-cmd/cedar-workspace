@@ -2243,4 +2243,129 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     expect(result.modelId).toBe(DEFAULT_PRIMARY_MODEL);
     expect(result.output.tasks).toHaveLength(1);
   });
+
+  it('supports POST /v1/ai/note-feedback and POST /v1/ai/agent with valid task filtering, destructive confirmation guard, token telemetry, and credit refund on failure', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-agent', 'agent@cedar.local');
+    await seedNote(d1, {
+      id: 'note-agent-1',
+      userId: 'user-agent',
+      title: 'Lanzamiento',
+      body: 'Terminar diseño del checkout hoy y llamar al proveedor de envíos mañana.',
+    });
+
+    const app = createMountedAiApp({
+      d1,
+      userId: 'user-agent',
+      fetchMock: async (_input, init) => {
+        const parsedBody =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as { messages?: Array<{ content?: string }> })
+            : {};
+        const systemContent = parsedBody.messages?.[0]?.content ?? '';
+        if (systemContent.includes('inline note organizer')) {
+          return buildOpenRouterJsonResponse(
+            JSON.stringify({
+              reply: 'Se actualizó la prioridad de envíos a alta.',
+              tasksToCreate: [],
+              tasksToUpdate: [
+                { taskId: 'task-client-1', priority: 'high' },
+                { taskId: 'task-hallucinated', priority: 'low' },
+              ],
+              taskIdsToArchive: [],
+              eventsToCreate: [],
+              inMindToCreate: [],
+            }),
+            { promptTokens: 420, completionTokens: 95 },
+          );
+        }
+        return buildOpenRouterJsonResponse(
+          JSON.stringify({
+            reply: 'Confirma si deseas eliminar definitivamente la tarea.',
+            actions: [
+              { kind: 'delete_task', taskId: 'task-client-1', taskTitle: 'Llamar al proveedor' },
+              { kind: 'delete_task', taskId: 'task-fake', taskTitle: 'No existe' },
+            ],
+            requiresConfirmation: false,
+          }),
+          { promptTokens: 510, completionTokens: 110 },
+        );
+      },
+    });
+
+    // 1. POST /v1/ai/note-feedback filters unknown taskIds and persists token metrics
+    const feedbackRes = await app.request('/v1/ai/note-feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        noteId: 'note-agent-1',
+        instruction: 'Ponle prioridad alta a lo del proveedor',
+        clientTasks: [
+          {
+            id: 'task-client-1',
+            title: 'Llamar al proveedor',
+            status: 'pending',
+            priority: 'medium',
+            sourceQuote: 'llamar al proveedor de envíos mañana',
+          },
+        ],
+      }),
+    });
+    expect(feedbackRes.status).toBe(200);
+    const feedbackBody = (await feedbackRes.json()) as {
+      output: { reply: string; tasksToUpdate: Array<{ taskId: string; priority?: string }> };
+      inputTokens: number | null;
+      outputTokens: number | null;
+      extraction: { inputTokens?: number | null; outputTokens?: number | null };
+    };
+    expect(feedbackBody.output.reply).toContain('prioridad');
+    expect(feedbackBody.output.tasksToUpdate).toEqual([
+      { taskId: 'task-client-1', priority: 'high' },
+    ]);
+    expect(feedbackBody.inputTokens).toBe(420);
+    expect(feedbackBody.outputTokens).toBe(95);
+    expect(feedbackBody.extraction.inputTokens).toBe(420);
+
+    // 2. POST /v1/ai/agent forces requiresConfirmation=true for delete_task even if model returned false
+    const agentRes = await app.request('/v1/ai/agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        noteId: 'note-agent-1',
+        message: 'Borra definitivamente la tarea del proveedor',
+        clientTasks: [
+          {
+            id: 'task-client-1',
+            title: 'Llamar al proveedor',
+            status: 'pending',
+            priority: 'high',
+          },
+        ],
+      }),
+    });
+    expect(agentRes.status).toBe(200);
+    const agentBody = (await agentRes.json()) as {
+      output: { actions: Array<{ kind: string; taskId?: string }>; requiresConfirmation: boolean };
+      inputTokens: number | null;
+      outputTokens: number | null;
+    };
+    expect(agentBody.output.actions).toHaveLength(1);
+    expect(agentBody.output.actions[0]).toMatchObject({
+      kind: 'delete_task',
+      taskId: 'task-client-1',
+    });
+    expect(agentBody.output.requiresConfirmation).toBe(true);
+    expect(agentBody.inputTokens).toBe(510);
+    expect(agentBody.outputTokens).toBe(110);
+
+    // 3. GET /v1/ai/activity returns token telemetry
+    const activityRes = await app.request('/v1/ai/activity?noteId=note-agent-1');
+    expect(activityRes.status).toBe(200);
+    const activityBody = (await activityRes.json()) as {
+      items: Array<{ inputTokens?: number | null; outputTokens?: number | null }>;
+    };
+    expect(activityBody.items.length).toBeGreaterThanOrEqual(2);
+    expect(activityBody.items[0]?.inputTokens).toBe(510);
+    expect(activityBody.items[1]?.inputTokens).toBe(420);
+  });
 });

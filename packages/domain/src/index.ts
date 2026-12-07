@@ -1,7 +1,12 @@
 export {
+  AgentActionSchema,
+  AgentTurnOutputSchema,
   AiActivityEntrySchema,
   AiActivityStatusSchema,
   AiExtractionOutputSchema,
+  AiTaskPatchStatusSchema,
+  NoteFeedbackOutputSchema,
+  NoteFeedbackTaskUpdateSchema,
   ProposedEventSchema,
   ProposedInMindSchema,
   ProposedItemSchema,
@@ -11,9 +16,14 @@ export {
   ReconciliationActionSchema,
 } from './ai';
 export type {
+  AgentAction,
+  AgentTurnOutput,
   AiActivityEntry,
   AiActivityStatus,
   AiExtractionOutput,
+  AiTaskPatchStatus,
+  NoteFeedbackOutput,
+  NoteFeedbackTaskUpdate,
   ProposedEvent,
   ProposedInMind,
   ProposedItem,

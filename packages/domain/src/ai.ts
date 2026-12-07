@@ -135,6 +135,8 @@ export const AiActivityEntrySchema = z.object({
   status: AiActivityStatusSchema,
   creditsCharged: z.number().int().nonnegative(),
   modelId: z.string().min(1).nullable(),
+  inputTokens: z.number().int().nonnegative().nullable().optional(),
+  outputTokens: z.number().int().nonnegative().nullable().optional(),
   itemsCreated: z.number().int().nonnegative(),
   itemsUpdated: z.number().int().nonnegative(),
   itemsDismissed: z.number().int().nonnegative(),
@@ -144,3 +146,80 @@ export const AiActivityEntrySchema = z.object({
   completedAt: IsoDateTimeSchema.nullable(),
 });
 export type AiActivityEntry = z.infer<typeof AiActivityEntrySchema>;
+
+export const AiTaskPatchStatusSchema = z.enum(['pending', 'in_progress', 'done']);
+export type AiTaskPatchStatus = z.infer<typeof AiTaskPatchStatusSchema>;
+
+export const NoteFeedbackTaskUpdateSchema = z.object({
+  taskId: IdSchema,
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(2_000).nullable().optional(),
+  priority: TaskPrioritySchema.optional(),
+  status: AiTaskPatchStatusSchema.optional(),
+  dueAt: IsoDateTimeSchema.nullable().optional(),
+  tag: z.string().trim().max(64).nullable().optional(),
+  subtasksToAdd: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+  sourceQuote: z.string().trim().max(500).nullable().optional(),
+});
+export type NoteFeedbackTaskUpdate = z.infer<typeof NoteFeedbackTaskUpdateSchema>;
+
+export const NoteFeedbackOutputSchema = z.object({
+  reply: z.string().trim().min(1).max(600),
+  tasksToCreate: z.array(ProposedTaskSchema).max(20).default([]),
+  tasksToUpdate: z.array(NoteFeedbackTaskUpdateSchema).max(20).default([]),
+  taskIdsToArchive: z.array(IdSchema).max(20).default([]),
+  eventsToCreate: z.array(ProposedEventSchema).max(10).default([]),
+  inMindToCreate: z.array(ProposedInMindSchema).max(10).default([]),
+});
+export type NoteFeedbackOutput = z.infer<typeof NoteFeedbackOutputSchema>;
+
+export const AgentActionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('create_task'),
+    task: ProposedTaskSchema,
+  }),
+  z.object({
+    kind: z.literal('update_task'),
+    taskId: IdSchema,
+    taskTitle: z.string().trim().min(1).max(200).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    description: z.string().trim().max(2_000).nullable().optional(),
+    priority: TaskPrioritySchema.optional(),
+    status: AiTaskPatchStatusSchema.optional(),
+    dueAt: IsoDateTimeSchema.nullable().optional(),
+    tag: z.string().trim().max(64).nullable().optional(),
+    subtasksToAdd: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+  }),
+  z.object({
+    kind: z.literal('complete_task'),
+    taskId: IdSchema,
+    taskTitle: z.string().trim().min(1).max(200).optional(),
+    completed: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal('archive_task'),
+    taskId: IdSchema,
+    taskTitle: z.string().trim().min(1).max(200).optional(),
+  }),
+  z.object({
+    kind: z.literal('delete_task'),
+    taskId: IdSchema,
+    taskTitle: z.string().trim().min(1).max(200),
+  }),
+  z.object({
+    kind: z.literal('create_event'),
+    event: ProposedEventSchema,
+  }),
+  z.object({
+    kind: z.literal('create_in_mind'),
+    item: ProposedInMindSchema,
+  }),
+]);
+export type AgentAction = z.infer<typeof AgentActionSchema>;
+
+export const AgentTurnOutputSchema = z.object({
+  reply: z.string().trim().min(1).max(2_000),
+  actions: z.array(AgentActionSchema).max(12).default([]),
+  requiresConfirmation: z.boolean().default(false),
+});
+export type AgentTurnOutput = z.infer<typeof AgentTurnOutputSchema>;

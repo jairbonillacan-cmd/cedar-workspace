@@ -61,6 +61,7 @@ import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import { addDaysToDateIso, toLocalDateIso } from '../calendar';
 import { AiSelectionBar, type SelectionAnchorRect } from './AiSelectionBar';
+import { NoteCaretFeedback } from './NoteCaretFeedback';
 import {
   type SelectionQuickActionType,
   appendLocalAiActivity,
@@ -74,6 +75,12 @@ import {
   editorJsonToMarkdown,
   markdownToEditorHtml,
 } from './noteMarkdown';
+import {
+  type LinkedSourceQuoteItem,
+  SOURCE_QUOTES_META_KEY,
+  SourceQuotesExtension,
+  hasInlineQuoteMatch,
+} from './sourceQuotesExtension';
 import type { CreateNoteOptions, NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
 import {
   type UseVoiceRecorderOptions,
@@ -94,9 +101,13 @@ export interface NoteEditorProps {
   readonly syncSnapshot: SyncSnapshot;
   readonly isOnline: boolean;
   readonly isSaving: boolean;
+  readonly isAiAnalyzing?: boolean;
   readonly isInitialLoading?: boolean;
   readonly focusSignal: number;
   readonly highlightedQuote?: string | null;
+  readonly highlightedTaskId?: string | null;
+  readonly linkedQuoteItems?: readonly LinkedSourceQuoteItem[];
+  readonly isSubmittingCaretFeedback?: boolean;
   readonly notesSwitcher?: ReactNode;
   readonly voiceRecorderOptions?: Partial<UseVoiceRecorderOptions>;
   readonly onCreateNote: (options?: CreateNoteOptions) => Note;
@@ -107,6 +118,10 @@ export interface NoteEditorProps {
   ) => void;
   readonly onFlushNoteSave: (noteId?: string) => Promise<void>;
   readonly onSyncNow?: () => Promise<SyncSnapshot>;
+  readonly onEditorBlur?: () => void;
+  readonly onHoverLinkedItem?: (item: LinkedSourceQuoteItem | null) => void;
+  readonly onClickLinkedItem?: (item: LinkedSourceQuoteItem) => void;
+  readonly onSubmitCaretFeedback?: (instruction: string) => Promise<void> | void;
   readonly onDeleteNote: (noteId: string) => void;
   readonly onAttachVoice: (noteId: string, recording: VoiceRecordingResult) => Promise<void>;
   readonly onAttachImages: (noteId: string, files: readonly File[] | FileList) => Promise<void>;
@@ -121,7 +136,7 @@ type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
 interface SyncBadgeDisplay {
   readonly label: string;
   readonly tone: BadgeTone;
-  readonly state: 'saved' | 'saving' | 'offline' | 'pending' | 'error';
+  readonly state: 'saved' | 'saving' | 'processing' | 'offline' | 'pending' | 'error';
 }
 
 interface EditorToolbarState {
@@ -232,6 +247,7 @@ function getSyncBadge(
   syncSnapshot: SyncSnapshot,
   isOnline: boolean,
   isSaving: boolean,
+  isAiAnalyzing: boolean,
   pendingAttachmentsCount: number,
   t: ReturnType<typeof useI18n>['t'],
   locale: 'es' | 'en',
@@ -241,6 +257,14 @@ function getSyncBadge(
       label: t('notes.syncOffline'),
       tone: 'warning',
       state: 'offline',
+    };
+  }
+
+  if (isAiAnalyzing) {
+    return {
+      label: locale === 'en' ? 'Organizing tasks…' : 'Organizando tareas…',
+      tone: 'subtle',
+      state: 'processing',
     };
   }
 
@@ -370,15 +394,23 @@ export function NoteEditor({
   syncSnapshot,
   isOnline,
   isSaving,
+  isAiAnalyzing = false,
   isInitialLoading = false,
   focusSignal,
   highlightedQuote = null,
+  highlightedTaskId = null,
+  linkedQuoteItems = [],
+  isSubmittingCaretFeedback = false,
   notesSwitcher,
   voiceRecorderOptions,
   onCreateNote,
   onUpdateNote,
   onFlushNoteSave,
   onSyncNow,
+  onEditorBlur,
+  onHoverLinkedItem,
+  onClickLinkedItem,
+  onSubmitCaretFeedback,
   onDeleteNote,
   onAttachVoice,
   onAttachImages,
@@ -396,11 +428,25 @@ export function NoteEditor({
   const editorRegionId = useId();
 
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const noteIdRef = useRef<string | null>(note?.id ?? null);
   noteIdRef.current = note?.id ?? null;
+
+  const linkedQuoteItemsRef = useRef<readonly LinkedSourceQuoteItem[]>(linkedQuoteItems);
+  linkedQuoteItemsRef.current = linkedQuoteItems;
+  const highlightedTaskIdRef = useRef<string | null>(highlightedTaskId);
+  highlightedTaskIdRef.current = highlightedTaskId;
+  const highlightedQuoteRef = useRef<string | null>(highlightedQuote);
+  highlightedQuoteRef.current = highlightedQuote;
+  const onHoverLinkedItemRef = useRef(onHoverLinkedItem);
+  onHoverLinkedItemRef.current = onHoverLinkedItem;
+  const onClickLinkedItemRef = useRef(onClickLinkedItem);
+  onClickLinkedItemRef.current = onClickLinkedItem;
+  const onEditorBlurRef = useRef(onEditorBlur);
+  onEditorBlurRef.current = onEditorBlur;
 
   const [voicePanelOpen, setVoicePanelOpen] = useState(false);
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
@@ -418,6 +464,7 @@ export function NoteEditor({
 
   const pendingQuickActionRef = useRef<SelectionQuickActionType | null>(null);
   pendingQuickActionRef.current = pendingQuickAction;
+  const isRefreshingDecorationsRef = useRef(false);
   const syncSelectionRef = useRef<() => void>(() => undefined);
 
   const lastHandledFocusRef = useRef(0);
@@ -538,6 +585,13 @@ export function NoteEditor({
           placeholder: () => placeholderRef.current,
           showOnlyCurrent: true,
         }),
+        SourceQuotesExtension.configure({
+          getItems: () => linkedQuoteItemsRef.current,
+          getLitItemId: () => highlightedTaskIdRef.current,
+          getLitQuote: () => highlightedQuoteRef.current,
+          onHoverItem: (item) => onHoverLinkedItemRef.current?.(item),
+          onClickItem: (item) => onClickLinkedItemRef.current?.(item),
+        }),
       ],
       content: initialHtmlRef.current,
       immediatelyRender: true,
@@ -562,10 +616,61 @@ export function NoteEditor({
         if (noteIdRef.current) {
           void onFlushNoteSaveRef.current(noteIdRef.current);
         }
+        onEditorBlurRef.current?.();
       },
     },
     [],
   );
+
+  // Refresh ProseMirror inline source-quote decorations only when linked quotes or lit state change.
+  // Defer cosmetic re-wrapping while the user has an active text selection / AiSelectionBar open
+  // so background AI updates never mutate DOM nodes under an active selection.
+  const hasActiveTextSelection = selectionState !== null;
+  const lastQuoteDecorationSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || hasActiveTextSelection || !editor.state.selection.empty) {
+      return;
+    }
+    const domSel = typeof window !== 'undefined' ? window.getSelection() : null;
+    const editorDom = editor.view.dom as HTMLElement;
+    const hasLiveDomSelection = Boolean(
+      domSel &&
+        !domSel.isCollapsed &&
+        domSel.rangeCount > 0 &&
+        editorDom.contains(domSel.getRangeAt(0).commonAncestorContainer),
+    );
+    if (hasLiveDomSelection) {
+      return;
+    }
+    const signature = `${note?.id ?? ''}|${highlightedTaskId ?? ''}|${highlightedQuote ?? ''}|${linkedQuoteItems
+      .map((item) => `${item.id}:${item.sourceQuote}`)
+      .join(';')}`;
+    if (signature === lastQuoteDecorationSigRef.current) {
+      return;
+    }
+    lastQuoteDecorationSigRef.current = signature;
+    const { state, view } = editor;
+    isRefreshingDecorationsRef.current = true;
+    try {
+      view.dispatch(state.tr.setMeta(SOURCE_QUOTES_META_KEY, true).setMeta('addToHistory', false));
+    } finally {
+      queueMicrotask(() => {
+        isRefreshingDecorationsRef.current = false;
+      });
+    }
+  }, [
+    editor,
+    hasActiveTextSelection,
+    linkedQuoteItems,
+    highlightedTaskId,
+    highlightedQuote,
+    note?.id,
+  ]);
+
+  const inlineQuoteMatched =
+    highlightedQuote !== null && editor !== null && !editor.isDestroyed
+      ? hasInlineQuoteMatch(editor.state.doc, highlightedQuote)
+      : false;
 
   // Keep aria-label synced when locale changes
   useEffect(() => {
@@ -577,7 +682,12 @@ export function NoteEditor({
 
   // Track non-empty text selections inside TipTap to position the floating AiSelectionBar
   const syncEditorSelection = useCallback(() => {
-    if (!editor || editor.isDestroyed || pendingQuickActionRef.current !== null) {
+    if (
+      !editor ||
+      editor.isDestroyed ||
+      pendingQuickActionRef.current !== null ||
+      isRefreshingDecorationsRef.current
+    ) {
       return;
     }
 
@@ -1278,6 +1388,7 @@ export function NoteEditor({
           onNotify?.({ tone: 'danger', title: message });
         }
       } finally {
+        pendingQuickActionRef.current = null;
         setPendingQuickAction(null);
       }
     },
@@ -1342,6 +1453,7 @@ export function NoteEditor({
     syncSnapshot,
     isOnline,
     isSaving,
+    isAiAnalyzing,
     pendingNoteAttachments,
     t,
     locale,
@@ -1662,6 +1774,7 @@ export function NoteEditor({
 
       {/* ── Unified full-height matte rich-text document canvas (NO separate Title box) ── */}
       <div
+        ref={canvasRef}
         className="cedar-note-canvas cedar-scroll-contain"
         data-testid="note-canvas"
         onMouseDown={handleCanvasSurfaceClick}
@@ -1711,7 +1824,7 @@ export function NoteEditor({
               </output>
             ) : null}
 
-            {highlightedQuote ? (
+            {highlightedQuote && !inlineQuoteMatched ? (
               <output
                 data-testid="highlighted-source-quote"
                 className="cedar-note-canvas__quote-highlight cedar-flow-in"
@@ -1725,6 +1838,20 @@ export function NoteEditor({
             <div className="cedar-tiptap-wrap">
               <EditorContent editor={editor} />
             </div>
+
+            {onSubmitCaretFeedback ? (
+              <NoteCaretFeedback
+                editor={editor}
+                containerRef={canvasRef}
+                enabled={Boolean(note?.aiEnabled)}
+                hasContent={Boolean(
+                  note && (note.body.trim().length > 0 || (note.title?.trim().length ?? 0) > 0),
+                )}
+                isSubmitting={isSubmittingCaretFeedback}
+                locale={locale}
+                onSubmitInstruction={onSubmitCaretFeedback}
+              />
+            ) : null}
 
             {note?.transcript ? (
               <div className="cedar-notes-editor__transcript cedar-flow-in">

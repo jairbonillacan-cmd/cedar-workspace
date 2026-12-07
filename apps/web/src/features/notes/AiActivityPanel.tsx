@@ -11,6 +11,7 @@ import { type ReactNode, useEffect, useId, useMemo } from 'react';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import './AiFeatures.css';
 import type { SelectionQuickActionType } from './aiLocalExtractor';
+import type { AiSyncMode } from './aiNoteScheduler';
 
 export interface AiActivityDisplayEntry extends AiActivityEntry {
   readonly mode?: 'local' | 'remote';
@@ -22,8 +23,10 @@ export interface AiActivityDisplayEntry extends AiActivityEntry {
 export interface AiActivityPanelProps {
   readonly entries: readonly AiActivityDisplayEntry[];
   readonly credits?: CreditSummary | null;
+  readonly aiSyncMode?: AiSyncMode;
   readonly locale?: SupportedLocale;
   readonly now?: Date;
+  readonly onAiSyncModeChange?: (mode: AiSyncMode) => void;
   readonly onClose?: () => void;
   readonly onViewCreditDetails?: () => void;
   readonly onClearLocalHistory?: () => void;
@@ -185,8 +188,10 @@ function formatItemsCount(entry: AiActivityDisplayEntry, locale: SupportedLocale
 export function AiActivityPanel({
   entries,
   credits = null,
+  aiSyncMode,
   locale = 'es',
   now,
+  onAiSyncModeChange,
   onClose,
   onViewCreditDetails,
   onClearLocalHistory,
@@ -194,6 +199,25 @@ export function AiActivityPanel({
 }: AiActivityPanelProps): ReactNode {
   const headingId = useId();
   const referenceNow = useMemo(() => now ?? new Date(), [now]);
+
+  const kpis = useMemo(() => {
+    let totalTokens = 0;
+    let totalActions = 0;
+    let totalCredits = 0;
+    for (const entry of entries) {
+      totalTokens += (entry.inputTokens ?? 0) + (entry.outputTokens ?? 0);
+      totalActions += (entry.itemsAccepted ?? entry.itemsCreated) + entry.itemsUpdated;
+      if (entry.status !== 'refunded') {
+        totalCredits += entry.creditsCharged;
+      }
+    }
+    return {
+      calls: entries.length,
+      tokens: totalTokens,
+      actions: totalActions,
+      credits: totalCredits,
+    };
+  }, [entries]);
 
   useEffect(() => {
     if (!onClose || typeof window === 'undefined') {
@@ -224,6 +248,13 @@ export function AiActivityPanel({
             emptyBody: 'Note extractions and quick selection actions will appear here.',
             refundedCredit: 'Refunded',
             localZeroCredit: '0 credits',
+            syncModeLabel: 'Note sync',
+            syncAuto: 'Automatic',
+            syncReview: 'Review',
+            kpiCalls: 'Calls',
+            kpiTokens: 'Tokens',
+            kpiActions: 'Actions',
+            kpiCredits: 'Credits',
           }
         : {
             heading: 'Actividad IA',
@@ -234,6 +265,13 @@ export function AiActivityPanel({
             emptyBody: 'Los análisis de notas y acciones rápidas aparecerán aquí.',
             refundedCredit: 'Reembolsado',
             localZeroCredit: '0 créditos',
+            syncModeLabel: 'Modo de nota',
+            syncAuto: 'Automático',
+            syncReview: 'Revisar',
+            kpiCalls: 'Llamadas',
+            kpiTokens: 'Tokens',
+            kpiActions: 'Acciones',
+            kpiCredits: 'Créditos',
           },
     [locale],
   );
@@ -281,6 +319,36 @@ export function AiActivityPanel({
       </header>
 
       <div className="cedar-ai-activity__body cedar-scroll-contain">
+        {aiSyncMode && onAiSyncModeChange ? (
+          <div className="cedar-ai-activity__mode-row" data-testid="ai-sync-mode-switch">
+            <span className="cedar-ai-activity__mode-label">{copy.syncModeLabel}</span>
+            <fieldset className="cedar-ai-activity__mode-pills" aria-label={copy.syncModeLabel}>
+              <button
+                type="button"
+                className={cn(
+                  'cedar-ai-activity__mode-pill cedar-pressable',
+                  aiSyncMode === 'auto' && 'cedar-ai-activity__mode-pill--active',
+                )}
+                aria-pressed={aiSyncMode === 'auto'}
+                onClick={() => onAiSyncModeChange('auto')}
+              >
+                {copy.syncAuto}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  'cedar-ai-activity__mode-pill cedar-pressable',
+                  aiSyncMode === 'review' && 'cedar-ai-activity__mode-pill--active',
+                )}
+                aria-pressed={aiSyncMode === 'review'}
+                onClick={() => onAiSyncModeChange('review')}
+              >
+                {copy.syncReview}
+              </button>
+            </fieldset>
+          </div>
+        ) : null}
+
         {credits !== null ? (
           <div className="cedar-ai-activity__meter" data-testid="ai-activity-credit-meter">
             <CreditMeter
@@ -292,6 +360,29 @@ export function AiActivityPanel({
               locale={locale}
               onViewDetails={onViewCreditDetails}
             />
+          </div>
+        ) : null}
+
+        {entries.length > 0 ? (
+          <div className="cedar-ai-activity__kpis" data-testid="ai-activity-kpis">
+            <div className="cedar-ai-activity__kpi">
+              <span className="cedar-ai-activity__kpi-val cedar-tabular">{kpis.calls}</span>
+              <span className="cedar-ai-activity__kpi-label">{copy.kpiCalls}</span>
+            </div>
+            <div className="cedar-ai-activity__kpi">
+              <span className="cedar-ai-activity__kpi-val cedar-tabular">{kpis.actions}</span>
+              <span className="cedar-ai-activity__kpi-label">{copy.kpiActions}</span>
+            </div>
+            <div className="cedar-ai-activity__kpi">
+              <span className="cedar-ai-activity__kpi-val cedar-tabular">
+                {kpis.tokens > 0 ? kpis.tokens.toLocaleString(locale) : '—'}
+              </span>
+              <span className="cedar-ai-activity__kpi-label">{copy.kpiTokens}</span>
+            </div>
+            <div className="cedar-ai-activity__kpi">
+              <span className="cedar-ai-activity__kpi-val cedar-tabular">{kpis.credits}</span>
+              <span className="cedar-ai-activity__kpi-label">{copy.kpiCredits}</span>
+            </div>
           </div>
         ) : null}
 
