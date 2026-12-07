@@ -515,7 +515,10 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         : OPENROUTER_CHAT_COMPLETIONS_URL;
     this.referer = options.referer?.trim() || undefined;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    const customFetch = options.fetch;
+    this.fetchImpl = customFetch
+      ? (input, init) => customFetch(input, init)
+      : (input, init) => globalThis.fetch(input, init);
   }
 
   async extract(context: ExtractionRequestContext): Promise<ExtractionProviderResult> {

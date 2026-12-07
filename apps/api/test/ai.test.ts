@@ -12,6 +12,7 @@ import {
   DEFAULT_PRIMARY_MODEL,
   LOCAL_HEURISTIC_MODEL_ID,
   OPENROUTER_CHAT_COMPLETIONS_URL,
+  OpenRouterExtractionProvider,
   QuickActionOutputSchema,
   calculateExtractionCredits,
   createAiRoutes,
@@ -2205,5 +2206,41 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
       upload_status: 'uploaded',
       extracted_text: null,
     });
+  });
+
+  it('invokes fetch without binding OpenRouterExtractionProvider as `this` (workerd Illegal invocation guard)', async () => {
+    const strictFetch = function (
+      this: unknown,
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      return Promise.resolve(
+        buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload())),
+      );
+    } as typeof globalThis.fetch;
+
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: TEST_OPENROUTER_KEY,
+      fetch: strictFetch,
+    });
+
+    const result = await provider.extract({
+      noteId: 'note-strict-fetch',
+      title: 'Test',
+      body: 'Revisar presupuesto Q3 antes del viernes',
+      transcript: null,
+      existingTagSlugs: [],
+      existingTasks: [],
+      attachments: [],
+      currentDateTimeIso: '2026-12-07T12:00:00.000Z',
+      timezone: 'America/Mexico_City',
+      locale: 'es',
+    });
+
+    expect(result.modelId).toBe(DEFAULT_PRIMARY_MODEL);
+    expect(result.output.tasks).toHaveLength(1);
   });
 });
