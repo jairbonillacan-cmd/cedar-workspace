@@ -225,7 +225,7 @@ export function LiquidMorphOverlay({
   triggerEl,
   hostRef,
   maxWidth = 400,
-  targetRadius = 32,
+  targetRadius = 38,
   className,
   children,
 }: LiquidMorphOverlayProps): ReactNode {
@@ -414,11 +414,56 @@ export function LiquidMorphOverlay({
               }
             >
               {children}
+              {!isReducedMotion ? <RadialReveal delay={0.08} origin="top-right" /> : null}
             </motion.div>
           </motion.div>
         </div>
       ) : null}
     </AnimatePresence>
+  );
+}
+
+export interface RadialRevealProps {
+  readonly delay?: number;
+  readonly origin?: 'center' | 'top-right' | 'top-left' | 'bottom-center';
+  readonly className?: string;
+}
+
+/**
+ * Non-blocking radial wave curtain that sweeps outward from a surface origin
+ * when a floating modal or picker mounts, dissolving softly without reflow.
+ */
+export function RadialReveal({
+  delay = 0.04,
+  origin = 'center',
+  className,
+}: RadialRevealProps): ReactNode {
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion =
+    Boolean(reduceMotionConfig) ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
+  const [done, setDone] = useState(isReducedMotion);
+
+  useEffect(() => {
+    if (isReducedMotion) {
+      setDone(true);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setDone(true), Math.round((delay + 0.4) * 1000));
+    return () => window.clearTimeout(timer);
+  }, [delay, isReducedMotion]);
+
+  if (done || isReducedMotion) {
+    return null;
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      data-origin={origin}
+      className={className ? `cedar-radial-reveal ${className}` : 'cedar-radial-reveal'}
+      style={{ animationDelay: `${delay}s` }}
+    />
   );
 }
 

@@ -1,4 +1,71 @@
+@property --cedar-reveal-stop {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@keyframes cedar-radial-wave-out {
+  0% {
+    --cedar-reveal-stop: 0%;
+    opacity: 0.56;
+  }
+  55% {
+    --cedar-reveal-stop: 76%;
+    opacity: 0.28;
+  }
+  100% {
+    --cedar-reveal-stop: 125%;
+    opacity: 0;
+  }
+}
+
 @layer components {
+  /* Radial soft wash sweeping outward as floating modals/pickers open */
+  .cedar-radial-reveal {
+    --reveal-x: 50%;
+    --reveal-y: 50%;
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(
+      circle at var(--reveal-x) var(--reveal-y),
+      transparent var(--cedar-reveal-stop),
+      color-mix(in srgb, var(--bg-canvas, var(--bg-surface)) 78%, transparent)
+        calc(var(--cedar-reveal-stop) + 34%)
+    );
+    animation: cedar-radial-wave-out 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: opacity;
+  }
+
+  .cedar-radial-reveal[data-origin="top-right"] {
+    --reveal-x: 86%;
+    --reveal-y: 12%;
+  }
+
+  .cedar-radial-reveal[data-origin="top-left"] {
+    --reveal-x: 14%;
+    --reveal-y: 12%;
+  }
+
+  .cedar-radial-reveal[data-origin="bottom-center"] {
+    --reveal-x: 50%;
+    --reveal-y: 88%;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cedar-radial-reveal {
+      display: none;
+      animation: none;
+    }
+  }
+
+  [data-reduce-motion="true"] .cedar-radial-reveal {
+    display: none;
+    animation: none;
+  }
+
   /* Anchored layer for morphing surfaces; position is set inline from the anchor's box. */
   /* Non-modal <dialog open>: reset UA centering so the inline anchor position wins */
   .cedar-morph-layer {

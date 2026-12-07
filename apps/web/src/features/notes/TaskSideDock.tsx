@@ -10,18 +10,28 @@ import {
 import {
   Archive,
   ArchiveRestore,
+  ArrowDownAZ,
+  Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
+  Circle,
+  Clock,
+  Eye,
+  EyeOff,
   Flag,
+  LayoutList,
   ListFilter,
   ListPlus,
+  LoaderCircle,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { LayoutGroup } from 'motion/react';
 import {
   type FormEvent,
   type ReactNode,
@@ -49,22 +59,25 @@ import {
 
 export type TaskDockMode = null | 'create' | 'filters' | 'archived';
 
-const CHIP_RADIUS = 10;
-const CHECK_POP = {
-  initial: { opacity: 0, scale: 0.4, width: 0, marginRight: 0 },
-  animate: { opacity: 1, scale: 1, width: 13, marginRight: 6 },
-  exit: { opacity: 0, scale: 0.4, width: 0, marginRight: 0 },
-  transition: { type: 'spring', stiffness: 520, damping: 34 },
-} as const;
+const CHIP_RADIUS = 999;
+
+interface DockChoiceOption<Value extends string> {
+  readonly value: Value;
+  readonly label: string;
+  readonly icon?: ReactNode;
+}
 
 interface DockChoiceChipsProps<Value extends string> {
   readonly groupId: string;
   readonly value: Value;
   readonly onChange: (next: Value) => void;
-  readonly options: ReadonlyArray<readonly [Value, string]>;
+  readonly options: ReadonlyArray<DockChoiceOption<Value>>;
 }
 
-/** Single-choice chip row; the selected highlight glides between chips. */
+/**
+ * Tactile spring-padding choice pill group: the selected option glides its
+ * primary high-contrast fill and springs wider horizontally with elastic ease.
+ */
 function DockChoiceChips<Value extends string>({
   groupId,
   value,
@@ -74,26 +87,24 @@ function DockChoiceChips<Value extends string>({
   return (
     <LayoutGroup id={groupId}>
       <div className="cedar-dock-chip-wrap">
-        {options.map(([optionValue, label]) => {
-          const active = value === optionValue;
+        {options.map((opt) => {
+          const active = value === opt.value;
           return (
             <button
-              key={optionValue}
+              key={opt.value}
               type="button"
               aria-pressed={active}
               data-selected={active ? 'true' : undefined}
               className="cedar-dock-chip cedar-pressable"
-              onClick={() => onChange(optionValue)}
+              onClick={() => onChange(opt.value)}
             >
               {active ? <SelectionPill layoutId="chip-pill" radius={CHIP_RADIUS} /> : null}
-              <AnimatePresence initial={false}>
-                {active ? (
-                  <motion.span key="check" className="cedar-dock-chip__check" {...CHECK_POP}>
-                    <Check size={13} strokeWidth={1.75} aria-hidden="true" />
-                  </motion.span>
-                ) : null}
-              </AnimatePresence>
-              <span>{label}</span>
+              {opt.icon ? (
+                <span className="cedar-dock-chip__icon" aria-hidden="true">
+                  {opt.icon}
+                </span>
+              ) : null}
+              <span>{opt.label}</span>
             </button>
           );
         })}
@@ -428,6 +439,7 @@ export function TaskSideDock({
                     ).map(([val, label]) => (
                       <DropdownMenuItem
                         key={val}
+                        selected={status === val}
                         icon={status === val ? <Check size={14} strokeWidth={1.75} /> : undefined}
                         onSelect={() => setStatus(val)}
                       >
@@ -481,6 +493,7 @@ export function TaskSideDock({
                     ).map(([val, label]) => (
                       <DropdownMenuItem
                         key={val ?? 'none'}
+                        selected={priority === val}
                         icon={priority === val ? <Check size={14} strokeWidth={1.75} /> : undefined}
                         onSelect={() => setPriority(val)}
                       >
@@ -621,9 +634,9 @@ export function TaskSideDock({
         <section
           aria-label={copy.archivedHeading}
           data-testid="tasks-archived-drawer"
-          className="cedar-dock-panel"
+          className="cedar-dock-panel cedar-dock-panel--framed"
         >
-          <header className="cedar-dock-panel__header cedar-dock-panel__header--stacked">
+          <header className="cedar-dock-panel__header cedar-dock-panel__header--stacked cedar-dock-panel__header-card">
             <button
               type="button"
               aria-label={copy.close}
@@ -633,7 +646,7 @@ export function TaskSideDock({
               <X size={16} strokeWidth={1.6} aria-hidden="true" />
             </button>
             <div className="cedar-dock-panel__heading-row">
-              <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
+              <Archive size={18} strokeWidth={1.6} aria-hidden="true" />
               <h2 className="cedar-dock-panel__title">{copy.archivedHeading}</h2>
             </div>
           </header>
@@ -641,7 +654,7 @@ export function TaskSideDock({
           <div className="cedar-dock-panel__body cedar-scroll-contain">
             {archivedTasks.length === 0 ? (
               <div className="cedar-dock-empty-box">
-                <Archive size={20} strokeWidth={1.5} aria-hidden="true" />
+                <Archive size={22} strokeWidth={1.5} aria-hidden="true" />
                 <p className="cedar-dock-empty-box__text">{copy.archivedEmpty}</p>
               </div>
             ) : (
@@ -652,7 +665,7 @@ export function TaskSideDock({
                     <div className="cedar-archived-card__actions">
                       <button
                         type="button"
-                        className="cedar-dock-chip cedar-pressable"
+                        className="cedar-dock-chip cedar-dock-chip--compact cedar-pressable"
                         onClick={() => onRestoreTask(item.id)}
                       >
                         <ArchiveRestore size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -676,9 +689,9 @@ export function TaskSideDock({
         <section
           aria-label={copy.filtersHeading}
           data-testid="tasks-filters-drawer"
-          className="cedar-dock-panel"
+          className="cedar-dock-panel cedar-dock-panel--framed"
         >
-          <header className="cedar-dock-panel__header cedar-dock-panel__header--stacked">
+          <header className="cedar-dock-panel__header cedar-dock-panel__header--stacked cedar-dock-panel__header-card">
             <div className="cedar-dock-panel__top-bar">
               <button
                 type="button"
@@ -700,7 +713,7 @@ export function TaskSideDock({
               ) : null}
             </div>
             <div className="cedar-dock-panel__heading-row">
-              <ListFilter size={16} strokeWidth={1.5} aria-hidden="true" />
+              <SlidersHorizontal size={18} strokeWidth={1.6} aria-hidden="true" />
               <h2 className="cedar-dock-panel__title">{copy.filtersHeading}</h2>
             </div>
           </header>
@@ -713,10 +726,26 @@ export function TaskSideDock({
                 value={groupBy}
                 onChange={onGroupByChange}
                 options={[
-                  ['none', copy.groupNone],
-                  ['tag', copy.groupTag],
-                  ['priority', copy.groupPriority],
-                  ['status', copy.groupStatus],
+                  {
+                    value: 'none',
+                    label: copy.groupNone,
+                    icon: <LayoutList size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'tag',
+                    label: copy.groupTag,
+                    icon: <Tag size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'priority',
+                    label: copy.groupPriority,
+                    icon: <Flag size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'status',
+                    label: copy.groupStatus,
+                    icon: <ListFilter size={14} strokeWidth={1.6} />,
+                  },
                 ]}
               />
             </div>
@@ -728,10 +757,26 @@ export function TaskSideDock({
                 value={sortBy}
                 onChange={onSortByChange}
                 options={[
-                  ['recent', copy.sortRecent],
-                  ['priority', copy.sortPriority],
-                  ['due', copy.sortDue],
-                  ['title', copy.sortTitle],
+                  {
+                    value: 'recent',
+                    label: copy.sortRecent,
+                    icon: <Clock size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'priority',
+                    label: copy.sortPriority,
+                    icon: <Flag size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'due',
+                    label: copy.sortDue,
+                    icon: <Calendar size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'title',
+                    label: copy.sortTitle,
+                    icon: <ArrowDownAZ size={14} strokeWidth={1.6} />,
+                  },
                 ]}
               />
             </div>
@@ -743,18 +788,29 @@ export function TaskSideDock({
                 value={filterStatus}
                 onChange={onFilterStatusChange}
                 options={[
-                  ['all', counts.all > 0 ? `${copy.all} (${counts.all})` : copy.all],
-                  [
-                    'pending',
-                    counts.pending > 0 ? `${copy.pending} (${counts.pending})` : copy.pending,
-                  ],
-                  [
-                    'in_progress',
-                    counts.inProgress > 0
-                      ? `${copy.inProgress} (${counts.inProgress})`
-                      : copy.inProgress,
-                  ],
-                  ['done', counts.done > 0 ? `${copy.done} (${counts.done})` : copy.done],
+                  {
+                    value: 'all',
+                    label: counts.all > 0 ? `${copy.all} (${counts.all})` : copy.all,
+                  },
+                  {
+                    value: 'pending',
+                    label:
+                      counts.pending > 0 ? `${copy.pending} (${counts.pending})` : copy.pending,
+                    icon: <Circle size={13} strokeWidth={1.7} />,
+                  },
+                  {
+                    value: 'in_progress',
+                    label:
+                      counts.inProgress > 0
+                        ? `${copy.inProgress} (${counts.inProgress})`
+                        : copy.inProgress,
+                    icon: <LoaderCircle size={13} strokeWidth={1.7} />,
+                  },
+                  {
+                    value: 'done',
+                    label: counts.done > 0 ? `${copy.done} (${counts.done})` : copy.done,
+                    icon: <CheckCircle2 size={13} strokeWidth={1.7} />,
+                  },
                 ]}
               />
             </div>
@@ -766,8 +822,16 @@ export function TaskSideDock({
                 value={showCompleted ? 'show' : 'hide'}
                 onChange={(next) => onShowCompletedChange(next === 'show')}
                 options={[
-                  ['show', copy.show],
-                  ['hide', copy.hide],
+                  {
+                    value: 'show',
+                    label: copy.show,
+                    icon: <Eye size={14} strokeWidth={1.6} />,
+                  },
+                  {
+                    value: 'hide',
+                    label: copy.hide,
+                    icon: <EyeOff size={14} strokeWidth={1.6} />,
+                  },
                 ]}
               />
             </div>

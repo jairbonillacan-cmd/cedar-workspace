@@ -58,7 +58,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { MorphGhost } from '../../components/morph';
+import { MorphGhost, RadialReveal } from '../../components/morph';
 import { MORPH_SPRING, liquidMorphEase } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
@@ -633,260 +633,283 @@ export function TaskDetailModal({
         transformOrigin: '0 0',
       }}
     >
-      {/* ── Draggable top header with morphing inline Archive/Delete confirmation ── */}
-      <header
-        className="cedar-task-inspector__header"
-        aria-label={copy.dragLabel}
-        onPointerDown={handleDragPointerDown}
-      >
-        <AnimatePresence mode="popLayout" initial={false}>
-          {confirmAction !== null ? (
-            <motion.div
-              key={confirmAction}
-              layoutId={confirmMorphId(confirmAction)}
-              className="cedar-task-inspector__confirm"
-              data-testid={`task-confirm-${confirmAction}`}
-              data-confirm-action={confirmAction}
-              style={{ borderRadius: 14 }}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ layout: MORPH_SPRING, opacity: { duration: 0.16 } }}
-            >
-              <div className="cedar-task-inspector__confirm-copy">
-                <strong className="cedar-task-inspector__confirm-title">
-                  {confirmAction === 'archive' ? copy.archiveTitle : copy.deleteTitle}
-                </strong>
-                <span className="cedar-task-inspector__confirm-sub">
-                  {confirmAction === 'archive' ? copy.archiveSubtitle : copy.deleteSubtitle}
-                </span>
-              </div>
-              <div className="cedar-task-inspector__confirm-actions">
-                <Button variant="ghost" size="sm" pill onClick={() => setConfirmAction(null)}>
-                  {copy.cancel}
-                </Button>
-                <Button
-                  variant={confirmAction === 'delete' ? 'danger' : 'primary'}
-                  size="sm"
-                  pill
-                  onClick={() => {
-                    if (confirmAction === 'archive') {
-                      onArchiveTask(task.id);
-                    } else {
-                      onDeleteTask(task.id);
-                    }
-                    setConfirmAction(null);
-                    onClose();
-                  }}
-                >
-                  {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
-                </Button>
-              </div>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="bar"
-              className="cedar-task-inspector__bar"
-              initial={{ opacity: 0, filter: 'blur(4px)' }}
-              animate={{ opacity: 1, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, filter: 'blur(4px)' }}
-              transition={{ duration: 0.16 }}
-            >
-              <span className="cedar-task-inspector__grip" aria-hidden="true">
-                <GripHorizontal size={16} strokeWidth={1.6} />
-              </span>
-
-              <div className="cedar-task-inspector__actions">
-                <button
-                  type="button"
-                  aria-pressed={showSubtasks}
-                  data-active={showSubtasks ? 'true' : undefined}
-                  className="cedar-task-inspector__action-pill cedar-pressable"
-                  onClick={() => setShowSubtasks((v) => !v)}
-                >
-                  <ListChecks size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{copy.subtasksToggle}</span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={copy.archiveLabel}
-                  title={copy.archiveLabel}
-                  className="cedar-task-inspector__icon-btn cedar-pressable"
-                  onClick={() => setConfirmAction('archive')}
-                >
-                  <MorphGhost layoutId={confirmMorphId('archive')} radius={16} />
-                  <Archive size={15} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={copy.deleteLabel}
-                  title={copy.deleteLabel}
-                  className="cedar-task-inspector__icon-btn cedar-task-inspector__icon-btn--danger cedar-pressable"
-                  onClick={() => setConfirmAction('delete')}
-                >
-                  <MorphGhost layoutId={confirmMorphId('delete')} radius={16} />
-                  <Trash2 size={15} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={copy.closeLabel}
-                  title={copy.closeLabel}
-                  className="cedar-task-inspector__icon-btn cedar-pressable"
-                  onClick={onClose}
-                >
-                  <X size={15} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </header>
-
-      {/* ── Scrollable task content: title, interactive property chips, description, subtasks, mini TipTap notes ── */}
+      {/* ── Scrollable squircle-in-squircle content: nested hero card, subtasks tree, nested TipTap note card ── */}
       <div ref={bodyScope} className="cedar-task-inspector__body cedar-scroll-contain">
-        <input
-          type="text"
-          aria-label={copy.titlePlaceholder}
-          placeholder={copy.titlePlaceholder}
-          value={titleDraft}
-          onChange={(event) => {
-            const val = event.currentTarget.value;
-            setTitleDraft(val);
-            if (val.trim().length > 0) {
-              onUpdateTask(task.id, { title: val });
-            }
-          }}
-          className="cedar-task-inspector__title-input"
-        />
+        <RadialReveal key={task.id} delay={0.06} origin="center" />
 
-        {/* Interactive metadata chip row with Popovers */}
-        <div className="cedar-task-inspector__chips">
-          {/* Status */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="cedar-picker-trigger cedar-pressable"
-                data-selected="true"
-              >
-                <Badge size="sm" tone={statusMeta.tone} dot>
-                  {statusMeta.label}
-                </Badge>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {(['pending', 'in_progress', 'done'] as const).map((statusOption) => {
-                const meta = getTaskStatusPresentation(statusOption, locale);
-                return (
-                  <DropdownMenuItem
-                    key={statusOption}
-                    icon={
-                      task.status === statusOption ? (
-                        <Check size={14} strokeWidth={1.75} />
-                      ) : undefined
-                    }
-                    onSelect={() => onUpdateTask(task.id, { status: statusOption })}
-                  >
-                    {meta.label}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Priority */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                data-selected={priorityMeta ? 'true' : undefined}
-                className="cedar-picker-trigger cedar-pressable"
-              >
-                <Flag size={13} strokeWidth={1.5} aria-hidden="true" />
-                <span>{priorityMeta ? priorityMeta.label : copy.noPriority}</span>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {(
-                [
-                  [null, copy.priorityNoneOption],
-                  ['high', copy.priorityHigh],
-                  ['medium', copy.priorityMedium],
-                  ['low', copy.priorityLow],
-                ] as const
-              ).map(([prioVal, prioLabel]) => (
-                <DropdownMenuItem
-                  key={prioVal ?? 'none'}
-                  icon={
-                    task.priority === prioVal ? <Check size={14} strokeWidth={1.75} /> : undefined
-                  }
-                  onSelect={() => onUpdateTask(task.id, { priority: prioVal })}
+        {/* Nested 32px hero card: draggable top bar + title + interactive hole/filled TaskChips + description */}
+        <div className="cedar-task-inspector__hero-card">
+          <header
+            className="cedar-task-inspector__header"
+            aria-label={copy.dragLabel}
+            onPointerDown={handleDragPointerDown}
+          >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {confirmAction !== null ? (
+                <motion.div
+                  key={confirmAction}
+                  layoutId={confirmMorphId(confirmAction)}
+                  className="cedar-task-inspector__confirm"
+                  data-testid={`task-confirm-${confirmAction}`}
+                  data-confirm-action={confirmAction}
+                  style={{ borderRadius: 18 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ layout: MORPH_SPRING, opacity: { duration: 0.16 } }}
                 >
-                  {prioLabel}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                  <div className="cedar-task-inspector__confirm-copy">
+                    <strong className="cedar-task-inspector__confirm-title">
+                      {confirmAction === 'archive' ? copy.archiveTitle : copy.deleteTitle}
+                    </strong>
+                    <span className="cedar-task-inspector__confirm-sub">
+                      {confirmAction === 'archive' ? copy.archiveSubtitle : copy.deleteSubtitle}
+                    </span>
+                  </div>
+                  <div className="cedar-task-inspector__confirm-actions">
+                    <Button variant="ghost" size="sm" pill onClick={() => setConfirmAction(null)}>
+                      {copy.cancel}
+                    </Button>
+                    <Button
+                      variant={confirmAction === 'delete' ? 'danger' : 'primary'}
+                      size="sm"
+                      pill
+                      onClick={() => {
+                        if (confirmAction === 'archive') {
+                          onArchiveTask(task.id);
+                        } else {
+                          onDeleteTask(task.id);
+                        }
+                        setConfirmAction(null);
+                        onClose();
+                      }}
+                    >
+                      {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
+                    </Button>
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="bar"
+                  className="cedar-task-inspector__bar"
+                  initial={{ opacity: 0, filter: 'blur(4px)' }}
+                  animate={{ opacity: 1, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, filter: 'blur(4px)' }}
+                  transition={{ duration: 0.16 }}
+                >
+                  <div className="cedar-task-inspector__bar-start">
+                    <button
+                      type="button"
+                      aria-label={copy.closeLabel}
+                      title={copy.closeLabel}
+                      className="cedar-task-inspector__icon-btn cedar-pressable"
+                      onClick={onClose}
+                    >
+                      <X size={15} strokeWidth={1.65} aria-hidden="true" />
+                    </button>
+                    <span className="cedar-task-inspector__grip" aria-hidden="true">
+                      <GripHorizontal size={15} strokeWidth={1.6} />
+                    </span>
+                  </div>
 
-          {/* Tag / Project */}
-          <Popover open={tagPopoverOpen} onOpenChange={setTagPopoverOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                data-selected={task.tag ? 'true' : undefined}
-                className="cedar-picker-trigger cedar-pressable"
-              >
-                <Tag size={13} strokeWidth={1.5} aria-hidden="true" />
-                <span>{task.tag || copy.tagFallback}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="start" width="sm" compact>
-              <form className="cedar-task-inspector__tag-form" onSubmit={handleSaveTag}>
-                <Input
-                  size="sm"
-                  autoComplete="off"
-                  aria-label={copy.tagPlaceholder}
-                  placeholder={copy.tagPlaceholder}
-                  value={tagDraft}
-                  onChange={(event) => setTagDraft(event.currentTarget.value)}
-                />
-                <Button type="submit" variant="primary" size="sm" pill>
-                  {copy.save}
-                </Button>
-              </form>
-            </PopoverContent>
-          </Popover>
+                  <div className="cedar-task-inspector__actions">
+                    <button
+                      type="button"
+                      aria-pressed={showSubtasks}
+                      data-active={showSubtasks ? 'true' : undefined}
+                      className="cedar-task-inspector__action-pill cedar-pressable"
+                      onClick={() => setShowSubtasks((v) => !v)}
+                    >
+                      <ListChecks size={14} strokeWidth={1.55} aria-hidden="true" />
+                      <span>{copy.subtasksToggle}</span>
+                    </button>
 
-          {/* Interactive Calendar Date Picker */}
-          <DatePickerPopover
-            value={task.dueLabel ?? ''}
-            onChange={(nextLabel) => onUpdateTask(task.id, { dueLabel: nextLabel || null })}
-            locale={locale}
+                    <button
+                      type="button"
+                      aria-label={copy.archiveLabel}
+                      title={copy.archiveLabel}
+                      className="cedar-task-inspector__icon-btn cedar-pressable"
+                      onClick={() => setConfirmAction('archive')}
+                    >
+                      <MorphGhost layoutId={confirmMorphId('archive')} radius={18} />
+                      <Archive size={15} strokeWidth={1.55} aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={copy.deleteLabel}
+                      title={copy.deleteLabel}
+                      className="cedar-task-inspector__icon-btn cedar-task-inspector__icon-btn--danger cedar-pressable"
+                      onClick={() => setConfirmAction('delete')}
+                    >
+                      <MorphGhost layoutId={confirmMorphId('delete')} radius={18} />
+                      <Trash2 size={15} strokeWidth={1.55} aria-hidden="true" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </header>
+
+          <input
+            type="text"
+            aria-label={copy.titlePlaceholder}
+            placeholder={copy.titlePlaceholder}
+            value={titleDraft}
+            onChange={(event) => {
+              const val = event.currentTarget.value;
+              setTitleDraft(val);
+              if (val.trim().length > 0) {
+                onUpdateTask(task.id, { title: val });
+              }
+            }}
+            className="cedar-task-inspector__title-input"
           />
 
-          {/* Interactive Analog Clock Time Picker */}
-          <TimePickerPopover
-            value={task.dueTime ?? ''}
-            onChange={(nextTime) => onUpdateTask(task.id, { dueTime: nextTime || null })}
-            locale={locale}
+          {/* Interactive metadata chip row with filled tonal pills and hollow + hole pills */}
+          <div className="cedar-task-inspector__chips">
+            {/* Status */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="cedar-picker-trigger cedar-pressable"
+                  data-selected="true"
+                >
+                  <Badge size="sm" tone={statusMeta.tone} dot>
+                    {statusMeta.label}
+                  </Badge>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {(['pending', 'in_progress', 'done'] as const).map((statusOption) => {
+                  const meta = getTaskStatusPresentation(statusOption, locale);
+                  return (
+                    <DropdownMenuItem
+                      key={statusOption}
+                      selected={task.status === statusOption}
+                      icon={
+                        task.status === statusOption ? (
+                          <Check size={14} strokeWidth={1.75} />
+                        ) : undefined
+                      }
+                      onSelect={() => onUpdateTask(task.id, { status: statusOption })}
+                    >
+                      {meta.label}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* Priority */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-selected={priorityMeta ? 'true' : undefined}
+                  data-hole={!priorityMeta ? 'true' : undefined}
+                  className="cedar-picker-trigger cedar-pressable"
+                >
+                  {priorityMeta ? (
+                    <Flag size={13} strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                  )}
+                  <span>{priorityMeta ? priorityMeta.label : copy.noPriority}</span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {(
+                  [
+                    [null, copy.priorityNoneOption],
+                    ['high', copy.priorityHigh],
+                    ['medium', copy.priorityMedium],
+                    ['low', copy.priorityLow],
+                  ] as const
+                ).map(([prioVal, prioLabel]) => (
+                  <DropdownMenuItem
+                    key={prioVal ?? 'none'}
+                    selected={task.priority === prioVal}
+                    icon={
+                      task.priority === prioVal ? <Check size={14} strokeWidth={1.75} /> : undefined
+                    }
+                    onSelect={() => onUpdateTask(task.id, { priority: prioVal })}
+                  >
+                    {prioLabel}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* Tag / Project */}
+            <Popover open={tagPopoverOpen} onOpenChange={setTagPopoverOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-selected={task.tag ? 'true' : undefined}
+                  data-hole={!task.tag ? 'true' : undefined}
+                  className="cedar-picker-trigger cedar-pressable"
+                >
+                  {task.tag ? (
+                    <Tag size={13} strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                  )}
+                  <span>{task.tag || copy.tagFallback}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" width="sm" compact>
+                <form className="cedar-task-inspector__tag-form" onSubmit={handleSaveTag}>
+                  <Input
+                    size="sm"
+                    autoComplete="off"
+                    aria-label={copy.tagPlaceholder}
+                    placeholder={copy.tagPlaceholder}
+                    value={tagDraft}
+                    onChange={(event) => setTagDraft(event.currentTarget.value)}
+                  />
+                  <Button type="submit" variant="primary" size="sm" pill>
+                    {copy.save}
+                  </Button>
+                </form>
+              </PopoverContent>
+            </Popover>
+
+            {/* Interactive 3-Stage Calendar Date Picker */}
+            <DatePickerPopover
+              value={task.dueLabel ?? ''}
+              onChange={(nextLabel) => onUpdateTask(task.id, { dueLabel: nextLabel || null })}
+              locale={locale}
+              leadingIcon={
+                task.dueLabel ? undefined : <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+              }
+            />
+
+            {/* Interactive Dual-Ring SVG Analog Clock Time Picker */}
+            <TimePickerPopover
+              value={task.dueTime ?? ''}
+              onChange={(nextTime) => onUpdateTask(task.id, { dueTime: nextTime || null })}
+              locale={locale}
+              leadingIcon={
+                task.dueTime ? undefined : <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+              }
+            />
+          </div>
+
+          <textarea
+            rows={2}
+            aria-label={copy.descPlaceholder}
+            placeholder={copy.descPlaceholder}
+            value={descDraft}
+            onChange={(event) => {
+              const val = event.currentTarget.value;
+              setDescDraft(val);
+              onUpdateTask(task.id, { description: val.trim() || null });
+            }}
+            className="cedar-task-inspector__desc-input"
           />
         </div>
-
-        <textarea
-          rows={2}
-          aria-label={copy.descPlaceholder}
-          placeholder={copy.descPlaceholder}
-          value={descDraft}
-          onChange={(event) => {
-            const val = event.currentTarget.value;
-            setDescDraft(val);
-            onUpdateTask(task.id, { description: val.trim() || null });
-          }}
-          className="cedar-task-inspector__desc-input"
-        />
 
         {/* Subtasks box */}
         {showSubtasks ? (

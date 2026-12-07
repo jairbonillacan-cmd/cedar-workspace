@@ -52,6 +52,7 @@ export type DropdownMenuItemVariant = 'default' | 'destructive';
 export interface DropdownMenuItemProps
   extends ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> {
   variant?: DropdownMenuItemVariant;
+  selected?: boolean;
   icon?: ReactNode;
   shortcut?: string;
   ref?: Ref<HTMLDivElement>;
@@ -60,6 +61,7 @@ export interface DropdownMenuItemProps
 export function DropdownMenuItem({
   className,
   variant = 'default',
+  selected = false,
   icon,
   shortcut,
   children,
@@ -70,6 +72,7 @@ export function DropdownMenuItem({
     <DropdownMenuPrimitive.Item
       ref={ref}
       data-variant={variant}
+      data-selected={selected ? 'true' : undefined}
       className={cn(
         'cedar-dropdown-item',
         variant === 'destructive' && 'cedar-dropdown-item--destructive',

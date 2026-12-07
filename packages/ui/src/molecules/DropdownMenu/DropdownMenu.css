@@ -1,8 +1,8 @@
 @keyframes cedar-dropdown-in {
   from {
     opacity: 0;
-    filter: blur(6px);
-    transform: scale(0.94);
+    filter: blur(10px);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
@@ -19,8 +19,8 @@
   }
   to {
     opacity: 0;
-    filter: blur(4px);
-    transform: scale(0.95);
+    filter: blur(6px);
+    transform: scale(0.94);
   }
 }
 
@@ -45,19 +45,20 @@
 @layer components {
   .cedar-dropdown-content {
     z-index: var(--z-dropdown);
-    min-width: 12.5rem;
-    max-width: min(20rem, calc(100vw - var(--space-8)));
-    padding: var(--space-2);
-    border-radius: var(--radius-card, 1.25rem);
-    background-color: var(--bg-surface);
+    min-width: 13.5rem;
+    max-width: min(21rem, calc(100vw - var(--space-8)));
+    padding: 0.5rem;
+    border-radius: 1.75rem;
+    background-color: var(--bg-canvas, var(--bg-surface));
     color: var(--text-primary);
-    border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.14));
+    border: 1px solid var(--border-pane, var(--border-subtle));
+    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.16));
     transform-origin: var(--radix-dropdown-menu-content-transform-origin);
     outline: none;
     display: flex;
     flex-direction: column;
-    gap: var(--space-0-5);
+    gap: 0.25rem;
+    overscroll-behavior: contain;
   }
 
   :root[data-theme="dark"] .cedar-dropdown-content:not(.cedar-dropdown-content--glass-inverted),
@@ -78,14 +79,13 @@
   }
 
   .cedar-dropdown-content[data-state="open"] {
-    animation: cedar-dropdown-in 240ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1))
+    animation: cedar-dropdown-in 300ms var(--ease-spring-soft, cubic-bezier(0.22, 1, 0.36, 1))
       forwards;
     will-change: transform, opacity, filter;
   }
 
   .cedar-dropdown-content[data-state="closed"] {
-    animation: cedar-dropdown-out var(--dur-micro)
-      var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)) forwards;
+    animation: cedar-dropdown-out 150ms var(--ease-flow, cubic-bezier(0.4, 0, 1, 1)) forwards;
     will-change: transform, opacity, filter;
   }
 
@@ -93,15 +93,15 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: var(--space-2);
-    min-height: 2.375rem;
-    padding: 0 var(--space-3);
-    border-radius: max(0.5rem, calc(var(--radius-card, 1.25rem) - var(--space-2)));
+    gap: 0.625rem;
+    min-height: 2.625rem;
+    padding: 0 1rem;
+    border-radius: 1.25rem;
     font-family: var(--font-sans);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     font-weight: var(--font-weight-medium);
-    color: var(--text-primary);
+    color: var(--text-secondary);
     cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
@@ -109,9 +109,9 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     outline: none;
-    transition: background-color var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
-      color var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)), transform
-      var(--dur-micro) var(--ease-out);
+    transition: background-color 150ms var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)), color
+      150ms var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)), border-radius 200ms var(--ease-out),
+      transform var(--dur-micro) var(--ease-out);
   }
 
   @media (pointer: coarse) {
@@ -121,12 +121,27 @@
   }
 
   .cedar-dropdown-item[data-highlighted] {
-    background-color: var(--bg-surface-high, var(--bg-surface-hover));
+    background-color: var(--bg-surface-low, var(--bg-surface-hover));
     color: var(--text-primary);
   }
 
+  .cedar-dropdown-item[data-selected="true"] {
+    background-color: var(--bg-surface-high, var(--bg-surface-hover));
+    color: var(--text-primary);
+    border-radius: 1rem;
+  }
+
+  .cedar-dropdown-item[data-selected="true"]:first-child,
+  .cedar-dropdown-item[data-selected="true"]:last-child {
+    border-radius: 1.25rem;
+  }
+
+  .cedar-dropdown-item[data-selected="true"][data-highlighted] {
+    background-color: var(--bg-surface-highest, var(--bg-surface-high));
+  }
+
   .cedar-dropdown-item:active:not([data-disabled]) {
-    transform: scale(0.985);
+    transform: scaleX(0.98) scaleY(0.96);
   }
 
   .cedar-dropdown-item[data-disabled] {

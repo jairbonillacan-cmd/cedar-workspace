@@ -1,8 +1,8 @@
 @keyframes cedar-popover-blur-in {
   from {
     opacity: 0;
-    filter: blur(6px);
-    transform: scale(0.94);
+    filter: blur(12px);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
@@ -19,8 +19,8 @@
   }
   to {
     opacity: 0;
-    filter: blur(4px);
-    transform: scale(0.95);
+    filter: blur(8px);
+    transform: scale(0.94);
   }
 }
 
@@ -45,26 +45,26 @@
 @layer components {
   .cedar-popover-content {
     z-index: var(--z-popover);
-    border-radius: var(--radius-surface, 1.75rem);
+    border-radius: var(--radius-modal, 2rem);
     padding: var(--space-5);
-    background-color: var(--bg-surface);
+    background-color: var(--bg-canvas, var(--bg-surface));
     color: var(--text-primary);
-    border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.14));
+    border: 1px solid var(--border-pane, var(--border-subtle));
+    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.16));
     transform-origin: var(--cedar-transform-origin, var(--radix-popover-content-transform-origin));
     max-width: calc(100vw - var(--space-8));
     outline: none;
+    overscroll-behavior: contain;
   }
 
   .cedar-popover-content.cedar-popover-pop[data-state="open"] {
-    animation: cedar-popover-blur-in 260ms
-      var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)) forwards;
+    animation: cedar-popover-blur-in 320ms var(--ease-spring-soft, cubic-bezier(0.22, 1, 0.36, 1))
+      forwards;
     will-change: transform, opacity, filter;
   }
 
   .cedar-popover-content.cedar-popover-pop[data-state="closed"] {
-    animation: cedar-popover-blur-out var(--dur-fast)
-      var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)) forwards;
+    animation: cedar-popover-blur-out 160ms var(--ease-flow, cubic-bezier(0.4, 0, 1, 1)) forwards;
     will-change: transform, opacity, filter;
   }
 

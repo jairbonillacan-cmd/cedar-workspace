@@ -200,6 +200,69 @@ export const morphListItemMotion = {
   transition: { layout: { duration: 0.42, ease: liquidMorphEase } },
 } as const;
 
+/**
+ * Shared-axis horizontal slide transition (450ms emphasized liquid curve, 30px
+ * travel with smooth crossfade) for stepping calendar months, weeks, or views.
+ */
+export const sharedAxisSlideVariants: Variants = {
+  enter: (direction: number) => ({
+    opacity: 0,
+    x: direction * 30,
+    filter: 'blur(4px)',
+  }),
+  center: {
+    opacity: 1,
+    x: 0,
+    filter: 'blur(0px)',
+    transition: {
+      duration: 0.44,
+      ease: liquidMorphEase,
+      opacity: { duration: 0.24, delay: 0.04, ease: [0.22, 1, 0.36, 1] },
+      filter: { duration: 0.3, ease: [0.22, 1, 0.36, 1] },
+    },
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    x: direction * -30,
+    filter: 'blur(4px)',
+    transition: {
+      duration: 0.2,
+      ease: [0.4, 0, 1, 1],
+    },
+  }),
+};
+
+/**
+ * Shared-axis depth zoom transition for drilling between calendar scales
+ * (`days` ↔ `months` ↔ `years`). `direction > 0` zooms out, `< 0` zooms in.
+ */
+export const sharedAxisZoomVariants: Variants = {
+  enter: (direction: number) => ({
+    opacity: 0,
+    scale: direction >= 0 ? 0.92 : 1.07,
+    filter: 'blur(6px)',
+  }),
+  center: {
+    opacity: 1,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: {
+      duration: 0.38,
+      ease: liquidMorphEase,
+      opacity: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+    },
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    scale: direction >= 0 ? 1.06 : 0.93,
+    filter: 'blur(5px)',
+    transition: {
+      duration: 0.18,
+      ease: [0.4, 0, 1, 1],
+    },
+  }),
+};
+
 interface ToggleTriggerProps {
   readonly onClick?: (event: MouseEvent<HTMLElement>) => void;
   readonly 'aria-expanded'?: boolean;

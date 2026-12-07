@@ -13,6 +13,7 @@ import {
   Calendar as CalendarIcon,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -23,22 +24,26 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
 import {
   type CSSProperties,
   type FormEvent,
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { RadialReveal, SelectionPill } from '../../components/morph';
+import { liquidMorphEase } from '../../components/morph-motion';
 import { useAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { useI18n } from '../../lib/i18n';
 import { type RouterContextValue, useRouter } from '../../lib/router';
-import { TimePickerPopover } from '../notes/DateTimePickers';
+import { CalendarPickerSurface, TimePickerPopover } from '../notes/DateTimePickers';
 import '../notes/NotesWorkspace.css';
 import { type WorkspaceTaskItem, useWorkspaceTasks } from '../notes/useWorkspaceTasks';
 import './CalendarWorkspace.css';
@@ -101,29 +106,6 @@ const SHORT_MONTH_MAP: Readonly<Record<string, number>> = {
   apr: 3,
   aug: 7,
   dec: 11,
-};
-
-const POPOVER_WEEKDAYS: Readonly<
-  Record<'es' | 'en', readonly { readonly id: string; readonly label: string }[]>
-> = {
-  es: [
-    { id: 'mon', label: 'Lu' },
-    { id: 'tue', label: 'Ma' },
-    { id: 'wed', label: 'Mi' },
-    { id: 'thu', label: 'Ju' },
-    { id: 'fri', label: 'Vi' },
-    { id: 'sat', label: 'Sá' },
-    { id: 'sun', label: 'Do' },
-  ],
-  en: [
-    { id: 'mon', label: 'Mo' },
-    { id: 'tue', label: 'Tu' },
-    { id: 'wed', label: 'We' },
-    { id: 'thu', label: 'Th' },
-    { id: 'fri', label: 'Fr' },
-    { id: 'sat', label: 'Sa' },
-    { id: 'sun', label: 'Su' },
-  ],
 };
 
 interface DayColumnDescriptor {
@@ -485,78 +467,24 @@ function IsoDatePickerPopover({
   onChange,
 }: IsoDatePickerPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
-  const [viewMonth, setViewMonth] = useState<Date>(() => {
-    const parsed = parseLocalDateIso(value) ?? new Date();
-    return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
-  });
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) {
-      const parsed = parseLocalDateIso(value) ?? new Date();
-      setViewMonth(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
-    }
-    setOpen(nextOpen);
-  };
-
-  const monthHeading = useMemo(() => {
-    const raw = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      month: 'long',
-      year: 'numeric',
-    }).format(viewMonth);
-    return capitalize(raw.replace(/\s+de\s+/i, ' '));
-  }, [locale, viewMonth]);
-
-  const cells = useMemo(() => {
-    const year = viewMonth.getFullYear();
-    const month = viewMonth.getMonth();
-    const firstDay = new Date(year, month, 1);
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const prevMonthLast = new Date(year, month, 0).getDate();
-    const leading = (firstDay.getDay() + 6) % 7;
-
-    const result: Array<{
-      readonly dateIso: string;
-      readonly day: number;
-      readonly outside: boolean;
-    }> = [];
-
-    for (let i = leading - 1; i >= 0; i -= 1) {
-      const date = new Date(year, month - 1, prevMonthLast - i);
-      result.push({ dateIso: toLocalDateIso(date), day: date.getDate(), outside: true });
-    }
-    for (let day = 1; day <= daysInMonth; day += 1) {
-      const date = new Date(year, month, day);
-      result.push({ dateIso: toLocalDateIso(date), day, outside: false });
-    }
-    const totalCells = Math.ceil(result.length / 7) * 7;
-    let nextDay = 1;
-    while (result.length < totalCells) {
-      const date = new Date(year, month + 1, nextDay);
-      result.push({ dateIso: toLocalDateIso(date), day: nextDay, outside: true });
-      nextDay += 1;
-    }
-    return result;
-  }, [viewMonth]);
+  const selectedDate = useMemo(() => parseLocalDateIso(value), [value]);
+  const todayDate = useMemo(() => parseLocalDateIso(todayIso) ?? new Date(), [todayIso]);
 
   const labels =
     locale === 'en'
       ? {
           dateLabel: 'Date',
-          prevMonth: 'Previous month',
-          nextMonth: 'Next month',
           dialogLabel: 'Select date',
         }
       : {
           dateLabel: 'Fecha',
-          prevMonth: 'Mes anterior',
-          nextMonth: 'Mes siguiente',
           dialogLabel: 'Seleccionar fecha',
         };
 
   const friendlyValue = formatCompactDateLabel(value, todayIso, locale);
 
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -578,66 +506,16 @@ function IsoDatePickerPopover({
         aria-label={labels.dialogLabel}
         className="cedar-date-popover"
       >
-        <div className="cedar-date-popover__header">
-          <span className="cedar-date-popover__month">{monthHeading}</span>
-          <div className="cedar-date-popover__nav-group">
-            <button
-              type="button"
-              aria-label={labels.prevMonth}
-              className="cedar-date-popover__nav cedar-pressable"
-              onClick={() =>
-                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
-              }
-            >
-              <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={labels.nextMonth}
-              className="cedar-date-popover__nav cedar-pressable"
-              onClick={() =>
-                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
-              }
-            >
-              <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        <div className="cedar-date-popover__weekdays" aria-hidden="true">
-          {POPOVER_WEEKDAYS[locale].map((day) => (
-            <span key={day.id} className="cedar-date-popover__weekday">
-              {day.label}
-            </span>
-          ))}
-        </div>
-
-        <div className="cedar-date-popover__grid">
-          {cells.map((cell) => {
-            const isSelected = cell.dateIso === value;
-            const isToday = cell.dateIso === todayIso;
-            const cellLabel = formatCompactDateLabel(cell.dateIso, todayIso, locale);
-            return (
-              <button
-                key={cell.dateIso}
-                type="button"
-                data-date={cell.dateIso}
-                data-today={isToday ? 'true' : undefined}
-                data-selected={isSelected ? 'true' : undefined}
-                data-outside={cell.outside ? 'true' : undefined}
-                aria-pressed={isSelected}
-                aria-label={cellLabel}
-                className="cedar-date-popover__day cedar-tabular cedar-pressable"
-                onClick={() => {
-                  onChange(cell.dateIso);
-                  setOpen(false);
-                }}
-              >
-                {cell.day}
-              </button>
-            );
-          })}
-        </div>
+        <CalendarPickerSurface
+          key={open ? `${value}-open` : 'closed'}
+          selectedDate={selectedDate}
+          today={todayDate}
+          locale={locale}
+          onSelectDate={(date) => {
+            onChange(toLocalDateIso(date));
+            setOpen(false);
+          }}
+        />
       </PopoverContent>
     </Popover>
   );
@@ -778,7 +656,15 @@ export function CalendarWorkspace({
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>(initialView);
   const [anchorDateIso, setAnchorDateIso] = useState<string>(() => todayIso);
+  const [periodDirection, setPeriodDirection] = useState<-1 | 1>(1);
+  const [hasSteppedPeriod, setHasSteppedPeriod] = useState(false);
+  const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
   const [dock, setDock] = useState<DockState>(null);
+  const durationGroupId = useId();
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion =
+    Boolean(reduceMotionConfig) ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
 
   const [draft, setDraft] = useState<EventDraft>(() => ({
     title: '',
@@ -1115,6 +1001,8 @@ export function CalendarWorkspace({
 
   const handleStepPeriod = useCallback(
     (direction: -1 | 1) => {
+      setHasSteppedPeriod(true);
+      setPeriodDirection(direction);
       const stepDays = viewMode === 'day' ? 1 : 7;
       setAnchorDateIso((current) => addDaysToDateIso(current, direction * stepDays));
     },
@@ -1122,8 +1010,21 @@ export function CalendarWorkspace({
   );
 
   const handleJumpToday = useCallback(() => {
+    setHasSteppedPeriod(true);
+    setPeriodDirection(anchorDateIso > todayIso ? -1 : 1);
     setAnchorDateIso(todayIso);
-  }, [todayIso]);
+  }, [anchorDateIso, todayIso]);
+
+  const handleJumpToDate = useCallback(
+    (date: Date) => {
+      const nextIso = toLocalDateIso(date);
+      setHasSteppedPeriod(true);
+      setPeriodDirection(nextIso < anchorDateIso ? -1 : 1);
+      setAnchorDateIso(nextIso);
+      setPeriodJumpOpen(false);
+    },
+    [anchorDateIso],
+  );
 
   const handleQuickAddClick = useCallback(() => {
     if (dock?.mode === 'create') {
@@ -1207,12 +1108,35 @@ export function CalendarWorkspace({
         <header className="cedar-cal-topbar">
           <div className="cedar-cal-topbar__heading">
             <h1 className="cedar-cal-topbar__title">{t('nav.calendar')}</h1>
-            <span
-              className="cedar-cal-topbar__period cedar-tabular"
-              data-testid="calendar-period-label"
-            >
-              {monthHeading}
-            </span>
+            <Popover open={periodJumpOpen} onOpenChange={setPeriodJumpOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="cedar-cal-topbar__period cedar-tabular cedar-pressable"
+                  data-testid="calendar-period-label"
+                  aria-label={monthHeading}
+                >
+                  <span>{monthHeading}</span>
+                  <ChevronDown size={12} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                sideOffset={8}
+                width="auto"
+                compact
+                aria-label={monthHeading}
+                className="cedar-date-popover"
+              >
+                <CalendarPickerSurface
+                  key={periodJumpOpen ? `${anchorDateIso}-jump` : 'closed'}
+                  selectedDate={parseLocalDateIso(anchorDateIso)}
+                  today={now}
+                  locale={locale}
+                  onSelectDate={handleJumpToDate}
+                />
+              </PopoverContent>
+            </Popover>
           </div>
 
           <div className="cedar-cal-topbar__controls">
@@ -1459,7 +1383,18 @@ export function CalendarWorkspace({
               )}
             </div>
           ) : (
-            <div className="cedar-cal-grid-wrap" data-view={viewMode}>
+            <motion.div
+              key={`${viewMode}-${visibleDays[0]?.dateIso ?? anchorDateIso}`}
+              className="cedar-cal-grid-wrap"
+              data-view={viewMode}
+              initial={
+                isReducedMotion || !hasSteppedPeriod
+                  ? false
+                  : { opacity: 0.6, x: periodDirection * 24 }
+              }
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.3, ease: liquidMorphEase }}
+            >
               {/* Sticky Day Columns Header */}
               <div className="cedar-cal-days-header" data-view={viewMode}>
                 <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
@@ -1670,7 +1605,7 @@ export function CalendarWorkspace({
                   <span className="cedar-cal-empty-strip__body">{t('calendar.emptyBody')}</span>
                 </div>
               ) : null}
-            </div>
+            </motion.div>
           )}
         </div>
       </div>
@@ -1687,21 +1622,22 @@ export function CalendarWorkspace({
             className="cedar-cal-dock cedar-dock-reveal"
             data-testid="calendar-event-dock"
           >
+            <RadialReveal delay={0.04} origin="top-right" />
             {dock.mode === 'task' && activeDockTask ? (
               <section aria-label={copy.taskHeading} className="cedar-cal-dock__panel">
-                <header className="cedar-cal-dock__header">
-                  <div className="cedar-cal-dock__heading-wrap">
+                <header className="cedar-cal-dock__header cedar-cal-dock__header-card">
+                  <div className="cedar-cal-dock__top-bar">
+                    <button
+                      type="button"
+                      aria-label={copy.close}
+                      className="cedar-cal-dock__close cedar-pressable"
+                      onClick={closeDock}
+                    >
+                      <X size={16} strokeWidth={1.6} aria-hidden="true" />
+                    </button>
                     <span className="cedar-cal-dock__task-pill">{copy.taskBadge}</span>
-                    <h2 className="cedar-cal-dock__title">{copy.taskHeading}</h2>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={copy.close}
-                    className="cedar-cal-dock__close cedar-pressable"
-                    onClick={closeDock}
-                  >
-                    <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                  </button>
+                  <h2 className="cedar-cal-dock__title">{copy.taskHeading}</h2>
                 </header>
 
                 <div className="cedar-cal-dock__body cedar-scroll-contain">
@@ -1741,18 +1677,20 @@ export function CalendarWorkspace({
                 aria-label={dock.mode === 'edit' ? copy.editHeading : copy.createHeading}
                 className="cedar-cal-dock__panel"
               >
-                <header className="cedar-cal-dock__header">
+                <header className="cedar-cal-dock__header cedar-cal-dock__header-card">
+                  <div className="cedar-cal-dock__top-bar">
+                    <button
+                      type="button"
+                      aria-label={copy.close}
+                      className="cedar-cal-dock__close cedar-pressable"
+                      onClick={closeDock}
+                    >
+                      <X size={16} strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  </div>
                   <h2 className="cedar-cal-dock__title">
                     {dock.mode === 'edit' ? copy.editHeading : copy.createHeading}
                   </h2>
-                  <button
-                    type="button"
-                    aria-label={copy.close}
-                    className="cedar-cal-dock__close cedar-pressable"
-                    onClick={closeDock}
-                  >
-                    <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                  </button>
                 </header>
 
                 <form className="cedar-cal-dock__form" onSubmit={handleSubmitEvent}>
@@ -1812,25 +1750,30 @@ export function CalendarWorkspace({
 
                     <div className="cedar-cal-dock__section">
                       <span className="cedar-cal-dock__caption">{copy.durationCaption}</span>
-                      <div className="cedar-cal-dock__chips">
-                        {DURATION_OPTIONS.map((minutes) => {
-                          const active = draft.durationMinutes === minutes;
-                          return (
-                            <button
-                              key={minutes}
-                              type="button"
-                              aria-pressed={active}
-                              data-selected={active ? 'true' : undefined}
-                              className="cedar-cal-dock__chip cedar-tabular cedar-pressable"
-                              onClick={() =>
-                                setDraft((prev) => ({ ...prev, durationMinutes: minutes }))
-                              }
-                            >
-                              {formatDurationChip(minutes)}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <LayoutGroup id={durationGroupId}>
+                        <div className="cedar-cal-dock__chips">
+                          {DURATION_OPTIONS.map((minutes) => {
+                            const active = draft.durationMinutes === minutes;
+                            return (
+                              <button
+                                key={minutes}
+                                type="button"
+                                aria-pressed={active}
+                                data-selected={active ? 'true' : undefined}
+                                className="cedar-cal-dock__chip cedar-tabular cedar-pressable"
+                                onClick={() =>
+                                  setDraft((prev) => ({ ...prev, durationMinutes: minutes }))
+                                }
+                              >
+                                {active ? (
+                                  <SelectionPill layoutId="cal-dur-pill" radius={999} />
+                                ) : null}
+                                <span>{formatDurationChip(minutes)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </LayoutGroup>
                     </div>
 
                     <div className="cedar-cal-dock__section">
