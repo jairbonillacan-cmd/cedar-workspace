@@ -537,3 +537,12 @@
     transform: none;
   }
 }
+
+/* Atomic theme switch: freeze transitions during root light <-> dark swap to prevent inverted flash */
+[data-theme-switching],
+[data-theme-switching] *,
+[data-theme-switching] *::before,
+[data-theme-switching] *::after {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}

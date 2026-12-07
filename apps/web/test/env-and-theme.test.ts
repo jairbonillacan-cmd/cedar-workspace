@@ -203,6 +203,7 @@ describe('ThemeProvider and useTheme', () => {
     expect(screen.getByTestId('theme-mode')).toHaveTextContent('dark');
     expect(screen.getByTestId('theme-resolved')).toHaveTextContent('dark');
     expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.hasAttribute('data-theme-switching')).toBe(false);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
       THEME_COLORS.dark,

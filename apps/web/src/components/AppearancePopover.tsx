@@ -44,6 +44,7 @@ const NAV_STYLE_OPTIONS: readonly NavStyleOption[] = [
 
 interface AppearanceCopy {
   readonly themeGroupLabel: string;
+  readonly themeDarkShort: string;
   readonly paletteHeading: string;
   readonly navigationHeading: string;
   readonly backToOptions: string;
@@ -53,6 +54,7 @@ interface AppearanceCopy {
 const APPEARANCE_COPY: Readonly<Record<SupportedLocale, AppearanceCopy>> = {
   es: {
     themeGroupLabel: 'Modo de color',
+    themeDarkShort: 'Oscuro',
     paletteHeading: 'Paleta de color',
     navigationHeading: 'Navegación',
     backToOptions: 'Volver a opciones',
@@ -60,6 +62,7 @@ const APPEARANCE_COPY: Readonly<Record<SupportedLocale, AppearanceCopy>> = {
   },
   en: {
     themeGroupLabel: 'Color mode',
+    themeDarkShort: 'Dark',
     paletteHeading: 'Color palette',
     navigationHeading: 'Navigation',
     backToOptions: 'Back to options',
@@ -110,7 +113,7 @@ export function AppearancePopover({
       },
       {
         value: 'dark',
-        label: t('settings.themeDarkOled'),
+        label: copy.themeDarkShort,
         icon: <Moon size={14} strokeWidth={1.5} />,
       },
       {
@@ -119,7 +122,7 @@ export function AppearancePopover({
         icon: <Monitor size={14} strokeWidth={1.5} />,
       },
     ],
-    [t],
+    [copy.themeDarkShort, t],
   );
 
   const orderedPalettes = useMemo(

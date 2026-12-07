@@ -162,9 +162,23 @@ export function applyThemeToDocument(
   if (!doc) {
     return;
   }
-  doc.documentElement.dataset.theme = resolvedTheme;
+  const root = doc.documentElement;
+  const previousTheme = root.dataset.theme;
+  const isSwitching = previousTheme !== undefined && previousTheme !== resolvedTheme;
+
+  if (isSwitching) {
+    root.setAttribute('data-theme-switching', '');
+  }
+
+  root.dataset.theme = resolvedTheme;
   upsertMetaTag(doc, 'theme-color', THEME_COLORS[resolvedTheme]);
   upsertMetaTag(doc, 'color-scheme', mode === 'system' ? 'light dark' : resolvedTheme);
+
+  if (isSwitching) {
+    // Force a synchronous style recalc while transitions are frozen so every surface flips atomically.
+    void (doc.body ?? root).offsetHeight;
+    root.removeAttribute('data-theme-switching');
+  }
 }
 
 export function applyPaletteToDocument(
