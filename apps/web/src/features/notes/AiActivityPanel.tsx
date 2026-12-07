@@ -244,6 +244,7 @@ export function AiActivityPanel({
       data-testid="ai-activity-panel"
       className={cn('cedar-ai-activity cedar-dock-reveal', className)}
     >
+      <div className="cedar-ai-activity__ambient" aria-hidden="true" />
       <header className="cedar-ai-activity__header">
         <div className="cedar-ai-activity__heading-row">
           <Activity size={16} strokeWidth={1.5} aria-hidden="true" />

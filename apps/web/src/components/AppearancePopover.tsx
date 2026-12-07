@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { type ReactNode, useCallback, useMemo, useRef } from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useMemo, useRef } from 'react';
 import { useI18n } from '../lib/i18n';
 import {
   CEDAR_PALETTES,
@@ -136,6 +136,7 @@ export interface AppearancePopoverProps {
   readonly side?: 'top' | 'bottom';
   readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
+  readonly overlapTrigger?: boolean;
   readonly onBack?: () => void;
   /** Shared layoutId: the panel morphs out of whichever surface held this id last. */
   readonly morphId?: string;
@@ -150,6 +151,7 @@ export function AppearancePopover({
   side = 'top',
   align = 'start',
   sideOffset = 10,
+  overlapTrigger = false,
   onBack,
   morphId,
   className,
@@ -268,12 +270,13 @@ export function AppearancePopover({
         side={side}
         align={align}
         offset={sideOffset}
+        overlapTrigger={overlapTrigger}
         label={t('settings.appearance')}
       >
         <motion.div
           layoutId={morphId}
           className={cn('cedar-morph-surface cedar-appearance', className)}
-          style={{ borderRadius: 28 }}
+          style={{ borderRadius: 36 }}
           {...morphSurfaceMotion}
         >
           <motion.div layout="position" className="cedar-appearance__body" {...morphStaggerProps}>
@@ -313,20 +316,22 @@ export function AppearancePopover({
               aria-label={copy.paletteGroupLabel}
               variants={morphStaggerChild}
             >
-              {CEDAR_PALETTES.map((paletteKey) => {
+              {CEDAR_PALETTES.map((paletteKey, idx) => {
                 const isSelected = palette === paletteKey;
                 const label = copy.paletteLabels[paletteKey];
+                const staggerStyle = { '--stagger-index': idx } as CSSProperties;
                 return (
                   <button
                     key={paletteKey}
                     type="button"
+                    style={staggerStyle}
                     data-palette-choice={paletteKey}
                     data-selected={isSelected ? 'true' : undefined}
                     aria-pressed={isSelected}
                     aria-label={label}
                     title={label}
                     className={cn(
-                      'cedar-color-orb cedar-pressable',
+                      'cedar-color-orb cedar-spring-pop cedar-pressable',
                       `cedar-color-orb--${paletteKey}`,
                       isSelected && 'is-active',
                     )}

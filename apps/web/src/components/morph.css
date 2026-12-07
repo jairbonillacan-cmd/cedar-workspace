@@ -35,6 +35,31 @@
     pointer-events: none;
   }
 
+  /* Trigger-to-modal liquid morph layer */
+  .cedar-liquid-morph-layer {
+    position: static;
+  }
+
+  .cedar-liquid-morph {
+    overflow: hidden;
+    will-change: transform, width, height, border-radius;
+  }
+
+  .cedar-liquid-morph__veil {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .cedar-liquid-morph__body {
+    flex: 0 0 auto;
+    max-width: calc(100vw - 2rem);
+    transform-origin: top right;
+    will-change: transform, opacity, filter;
+  }
+
   /* Sliding selection highlight; the option hosting it needs position: relative + isolation. */
   .cedar-selection-pill {
     position: absolute;

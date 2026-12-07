@@ -457,8 +457,10 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* ── 3. Floating AI Activity Panel ───────────────────────────── */
+  /* ── 3. Floating AI Activity Panel (with slow-orbiting ambient mesh blobs) ── */
   .cedar-ai-activity {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -472,6 +474,41 @@
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     overflow: hidden;
+  }
+
+  .cedar-ai-activity__ambient {
+    position: absolute;
+    inset: -25%;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .cedar-ai-activity__ambient::before,
+  .cedar-ai-activity__ambient::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    filter: blur(56px) saturate(150%);
+    opacity: 0.72;
+    will-change: transform;
+  }
+
+  .cedar-ai-activity__ambient::before {
+    background: radial-gradient(circle at 42% 38%, var(--ambient-a) 0%, transparent 66%);
+    animation: cedar-blob-orbit-lg-1 18s linear infinite;
+  }
+
+  .cedar-ai-activity__ambient::after {
+    background: radial-gradient(circle at 60% 62%, var(--ambient-b) 0%, transparent 68%);
+    animation: cedar-blob-orbit-lg-2 22s linear infinite;
+  }
+
+  .cedar-ai-activity__header,
+  .cedar-ai-activity__body {
+    position: relative;
+    z-index: 1;
   }
 
   .cedar-ai-activity__header {
@@ -789,6 +826,8 @@
 [data-reduce-motion="true"] .cedar-ai-selection-bar,
 [data-reduce-motion="true"] .cedar-ai-selection-bar__btn,
 [data-reduce-motion="true"] .cedar-ai-activity,
+[data-reduce-motion="true"] .cedar-ai-activity__ambient::before,
+[data-reduce-motion="true"] .cedar-ai-activity__ambient::after,
 [data-reduce-motion="true"] .cedar-ai-activity__icon-btn {
   animation: none;
   transition: none;
@@ -797,6 +836,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cedar-ai-activity__ambient::before,
+  .cedar-ai-activity__ambient::after {
+    animation: none;
+    transform: none;
+  }
+
   .cedar-ai-tray,
   .cedar-ai-tray__accept-all,
   .cedar-ai-tray__icon-btn,

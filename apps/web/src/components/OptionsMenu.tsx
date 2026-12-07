@@ -62,6 +62,7 @@ export interface OptionsMenuProps {
   readonly side?: 'top' | 'bottom';
   readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
+  readonly overlapTrigger?: boolean;
   readonly onOpenAppearance: () => void;
   /** Shared layoutId with the trigger's <MorphGhost>, so the menu grows out of it. */
   readonly morphId?: string;
@@ -80,6 +81,7 @@ export function OptionsMenu({
   side = 'top',
   align = 'end',
   sideOffset = 14,
+  overlapTrigger = false,
   onOpenAppearance,
   morphId,
   titleMorphId,
@@ -145,13 +147,14 @@ export function OptionsMenu({
         side={side}
         align={align}
         offset={sideOffset}
+        overlapTrigger={overlapTrigger}
         label={copy.title}
         variant="glass-inverted"
       >
         <motion.div
           layoutId={morphId}
           className={cn('cedar-morph-surface cedar-options-menu', className)}
-          style={{ borderRadius: 28 }}
+          style={{ borderRadius: 36 }}
           {...morphSurfaceMotion}
         >
           <motion.div
@@ -366,8 +369,12 @@ function OptionsMenuRow({
         {hoveredId === id ? (
           <HoverHighlight
             layoutId="options-hover"
-            radius={10}
-            className={danger ? 'cedar-hover-highlight--danger' : undefined}
+            radius={999}
+            className={
+              danger
+                ? 'cedar-hover-highlight--danger cedar-options-menu__hover-pill'
+                : 'cedar-options-menu__hover-pill'
+            }
           />
         ) : null}
       </AnimatePresence>

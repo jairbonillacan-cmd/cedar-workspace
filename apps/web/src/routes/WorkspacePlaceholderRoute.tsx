@@ -40,6 +40,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { RollingNumber } from '../components/RollingNumber';
+import { LiquidMorphOverlay } from '../components/morph';
 import { morphListItemMotion } from '../components/morph-motion';
 import { CalendarWorkspace } from '../features/calendar';
 import '../features/notes/NotesWorkspace.css';
@@ -211,6 +213,18 @@ function TasksRouteView(): ReactNode {
   );
   const [boardGroupMode, setBoardGroupMode] = useState<BoardGroupMode>('status');
   const [activeDock, setActiveDock] = useState<TaskDockMode>(null);
+  const tasksMainRef = useRef<HTMLDivElement | null>(null);
+  const archivedBtnRef = useRef<HTMLButtonElement | null>(null);
+  const filtersBtnRef = useRef<HTMLButtonElement | null>(null);
+  const createBtnRef = useRef<HTMLButtonElement | null>(null);
+  const activeDockTriggerEl =
+    activeDock === 'archived'
+      ? archivedBtnRef.current
+      : activeDock === 'filters'
+        ? filtersBtnRef.current
+        : activeDock === 'create'
+          ? createBtnRef.current
+          : null;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
   const [sortBy, setSortBy] = useState<TasksSortBy>('recent');
@@ -793,20 +807,16 @@ function TasksRouteView(): ReactNode {
       aria-label={t('nav.tasks')}
       data-testid="tasks-route"
     >
-      <div className="cedar-tasks-layout__main">
+      <div ref={tasksMainRef} className="cedar-tasks-layout__main">
         <header className="cedar-tasks-topbar">
           <div className="cedar-route-view__heading-group">
             <h1 className="cedar-tasks-topbar__title">{t('nav.tasks')}</h1>
             {viewMode === 'in_mind' ? (
               inMindItems.length > 0 ? (
-                <span className="cedar-route-view__subtitle cedar-tabular">
-                  {inMindItems.length}
-                </span>
+                <RollingNumber value={inMindItems.length} className="cedar-route-view__subtitle" />
               ) : null
             ) : filteredTasks.length > 0 ? (
-              <span className="cedar-route-view__subtitle cedar-tabular">
-                {filteredTasks.length}
-              </span>
+              <RollingNumber value={filteredTasks.length} className="cedar-route-view__subtitle" />
             ) : null}
           </div>
 
@@ -879,6 +889,7 @@ function TasksRouteView(): ReactNode {
             </button>
 
             <button
+              ref={archivedBtnRef}
               type="button"
               aria-label={copy.archived}
               aria-expanded={activeDock === 'archived'}
@@ -890,6 +901,7 @@ function TasksRouteView(): ReactNode {
             </button>
 
             <button
+              ref={filtersBtnRef}
               type="button"
               aria-label={copy.filters}
               aria-expanded={activeDock === 'filters'}
@@ -904,6 +916,7 @@ function TasksRouteView(): ReactNode {
             </button>
 
             <button
+              ref={createBtnRef}
               type="button"
               aria-label={copy.newTask}
               aria-expanded={activeDock === 'create'}
@@ -1091,14 +1104,15 @@ function TasksRouteView(): ReactNode {
             <div className="cedar-tasks-list-clean" data-testid="tasks-list-view">
               {tasks.length === 0 ? (
                 <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
-                  <span className="cedar-quiet-empty__icon" aria-hidden="true">
-                    <ListChecks size={38} strokeWidth={1.5} />
+                  <span className="cedar-quiet-empty__icon cedar-spring-pop" aria-hidden="true">
+                    <ListChecks size={40} strokeWidth={1.5} />
                   </span>
                   <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
                   <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
                   <button
                     type="button"
-                    className="cedar-quiet-empty__cta cedar-pressable"
+                    style={{ '--stagger-index': 2 } as StaggerStyle}
+                    className="cedar-quiet-empty__cta cedar-spring-pop cedar-pressable"
                     onClick={() => setActiveDock('create')}
                   >
                     <span>{copy.createFirstTask}</span>
@@ -1140,34 +1154,38 @@ function TasksRouteView(): ReactNode {
             </div>
           )}
         </div>
-      </div>
 
-      {/* ── Smooth inline right-hand docked panel (zero dark backdrop!) ── */}
-      <div
-        className="cedar-tasks-layout__dock"
-        data-open={activeDock !== null ? 'true' : undefined}
-        aria-hidden={activeDock === null ? 'true' : undefined}
-      >
-        <TaskSideDock
-          mode={activeDock}
-          locale={locale}
+        {/* ── Floating 32px Liquid Morph Overlay anchored to the top-right triggers ── */}
+        <LiquidMorphOverlay
+          open={activeDock !== null}
+          morphKey={activeDock}
           onClose={() => setActiveDock(null)}
-          onCreateTask={addTask}
-          groupBy={groupBy}
-          onGroupByChange={setGroupBy}
-          sortBy={sortBy}
-          onSortByChange={setSortBy}
-          filterStatus={filterStatus}
-          onFilterStatusChange={setFilterStatus}
-          showCompleted={showCompleted}
-          onShowCompletedChange={setShowCompleted}
-          hasCustomFilters={hasCustomFilters}
-          onResetFilters={resetFilters}
-          counts={counts}
-          archivedTasks={archivedTasks}
-          onRestoreTask={restoreTask}
-          onDeleteTask={deleteTask}
-        />
+          triggerEl={activeDockTriggerEl}
+          hostRef={tasksMainRef}
+          targetRadius={32}
+        >
+          <TaskSideDock
+            mode={activeDock}
+            locale={locale}
+            onClose={() => setActiveDock(null)}
+            onCreateTask={addTask}
+            groupBy={groupBy}
+            onGroupByChange={setGroupBy}
+            sortBy={sortBy}
+            onSortByChange={setSortBy}
+            filterStatus={filterStatus}
+            onFilterStatusChange={setFilterStatus}
+            showCompleted={showCompleted}
+            onShowCompletedChange={setShowCompleted}
+            hasCustomFilters={hasCustomFilters}
+            onResetFilters={resetFilters}
+            counts={counts}
+            archivedTasks={archivedTasks}
+            onRestoreTask={restoreTask}
+            onDeleteTask={deleteTask}
+            className="cedar-dock-card--inline"
+          />
+        </LiquidMorphOverlay>
       </div>
 
       <TaskDetailModal

@@ -118,6 +118,7 @@
     --bg-surface-high: #e8e6ea;
     --bg-surface-hover: #e4e2e6;
     --bg-surface-highest: #dfdde1;
+    --bg-surface-active-orb: #dedce2;
     --bg-overlay: rgba(16, 16, 18, 0.36);
 
     /* Frosted inverted dark glass over light canvas */
@@ -185,6 +186,7 @@
       --bg-surface-high: #202022;
       --bg-surface-hover: #252528;
       --bg-surface-highest: #28282b;
+      --bg-surface-active-orb: #38383d;
       --bg-overlay: rgba(0, 0, 0, 0.68);
 
       /* True frosted inverted light glass over OLED black canvas */
@@ -247,6 +249,7 @@
     --bg-surface-high: #202022;
     --bg-surface-hover: #252528;
     --bg-surface-highest: #28282b;
+    --bg-surface-active-orb: #38383d;
     --bg-overlay: rgba(0, 0, 0, 0.68);
 
     /* True frosted inverted light glass over OLED black canvas */

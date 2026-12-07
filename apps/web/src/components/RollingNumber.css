@@ -1,0 +1,16 @@
+@layer components {
+  .cedar-rolling-num {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    vertical-align: baseline;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cedar-rolling-num__digit {
+    display: inline-block;
+    will-change: transform, opacity, filter;
+  }
+}

@@ -146,7 +146,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    min-inline-size: 6.25rem;
+    min-inline-size: 6.5rem;
     min-block-size: 2.375rem;
     padding-inline: 0.8125rem;
     margin-inline-end: 0.125rem;
@@ -165,8 +165,8 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
-      var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-spring)
-      var(--ease-spring-soft);
+      var(--ease-out), color var(--dur-fast) var(--ease-out), transform 440ms
+      var(--ease-button-rebound);
   }
 
   .cedar-note-toolbar__format-trigger:focus-visible {
@@ -543,6 +543,37 @@
     color: var(--text-muted);
     opacity: 0.58;
     pointer-events: none;
+  }
+
+  .cedar-tiptap:not(.cedar-tiptap--mini) > p.is-editor-empty:first-child::before {
+    font-size: 1.875rem;
+    line-height: 1.18;
+    font-weight: var(--font-weight-bold, 700);
+    letter-spacing: -0.03em;
+    opacity: 0.46;
+  }
+
+  @media (max-width: 47.99rem) {
+    .cedar-note-toolbar {
+      gap: 0.375rem;
+      padding-block-end: 0.5rem;
+    }
+
+    .cedar-note-toolbar__start {
+      width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .cedar-note-toolbar__start::-webkit-scrollbar {
+      display: none;
+    }
+
+    .cedar-note-toolbar__end {
+      width: 100%;
+      justify-content: space-between;
+    }
   }
 
   @media (pointer: coarse), (max-width: 47.99rem) {
@@ -1098,10 +1129,8 @@
   .cedar-dock-scrim {
     position: fixed;
     inset: 0;
-    z-index: var(--z-dropdown, 30);
-    background-color: color-mix(in srgb, var(--bg-canvas) 35%, transparent);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    z-index: calc(var(--z-dropdown, 30) - 4);
+    background-color: color-mix(in srgb, var(--bg-canvas) 20%, transparent);
   }
 
   /* Floating 32px-radius morphing window anchored over the top-right triggers */
@@ -1121,7 +1150,7 @@
     position: absolute;
     inset-block-start: 0;
     inset-inline-end: 0;
-    z-index: calc(var(--z-dropdown, 30) + 2);
+    z-index: calc(var(--z-dropdown, 30) - 2);
     width: min(25rem, calc(100vw - 2rem));
     max-height: min(calc(100dvh - 2.5rem), 44rem);
     flex: 0 0 auto;
@@ -1188,17 +1217,17 @@
     flex-shrink: 0;
   }
 
-  /* 40x40 squircle icon actions matching the calm matte OLED header */
+  /* 44x44 squircle icon actions matching the calm matte OLED header */
   .cedar-tasks-panel__icon-action {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2.5rem;
-    min-block-size: 2.5rem;
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
     padding: 0;
     border: 0;
-    border-radius: 0.75rem;
+    border-radius: 0.875rem;
     background-color: var(--bg-surface-low);
     color: var(--text-secondary);
     cursor: pointer;
@@ -1206,7 +1235,7 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
-      var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+      var(--ease-out), transform 440ms var(--ease-button-rebound);
   }
 
   .cedar-tasks-panel__icon-action[data-active="true"] {
@@ -1229,18 +1258,18 @@
     background-color: var(--action-primary);
   }
 
-  /* Monochrome 40px squircle AI Activity trigger — zero neon glow */
+  /* Monochrome 44px squircle AI Activity trigger — zero neon glow */
   .cedar-tasks-panel__ai-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.3125rem;
-    min-inline-size: 2.5rem;
-    min-block-size: 2.5rem;
-    padding-inline: 0.625rem;
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+    padding-inline: 0.6875rem;
     border: 0;
-    border-radius: 0.75rem;
+    border-radius: 0.875rem;
     background-color: var(--bg-surface-low);
     color: var(--text-secondary);
     font-family: var(--font-mono);
@@ -1252,7 +1281,7 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
-      var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+      var(--ease-out), transform 440ms var(--ease-button-rebound);
   }
 
   .cedar-tasks-panel__ai-btn--active,
@@ -1277,17 +1306,17 @@
     color: var(--text-secondary);
   }
 
-  /* Iconic high-contrast 40x40 squircle + primary CTA button */
+  /* Iconic high-contrast 44x44 squircle + primary CTA button */
   .cedar-tasks-panel__add-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2.5rem;
-    min-block-size: 2.5rem;
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
     padding: 0;
     border: 0;
-    border-radius: 0.75rem;
+    border-radius: 0.875rem;
     background-color: var(--action-primary);
     color: var(--on-action-primary);
     cursor: pointer;
@@ -1295,8 +1324,8 @@
     white-space: nowrap;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-spring)
-      var(--ease-spring-soft);
+    transition: background-color var(--dur-fast) var(--ease-out), transform 440ms
+      var(--ease-button-rebound);
   }
 
   .cedar-tasks-panel__add-btn:focus-visible {
@@ -1347,6 +1376,7 @@
   }
 
   .cedar-tasks-layout__main {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -3263,11 +3293,9 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    border-radius: 1.5rem;
-    background-color: color-mix(in srgb, var(--bg-surface) 94%, transparent);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-modal, 2rem);
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
     box-shadow: var(--shadow-modal);
     color: var(--text-primary);
     overflow: hidden;

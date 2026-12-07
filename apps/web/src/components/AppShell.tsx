@@ -405,6 +405,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
               side="top"
               align="start"
               sideOffset={isEditorial ? 10 : 12}
+              overlapTrigger={!isEditorial}
               morphId={DESKTOP_OPTIONS_MORPH_ID}
               onBack={() => setActiveOverlay('desktop-options')}
               anchor={
@@ -415,6 +416,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     side="top"
                     align="start"
                     sideOffset={isEditorial ? 10 : 12}
+                    overlapTrigger={!isEditorial}
                     morphId={DESKTOP_OPTIONS_MORPH_ID}
                     titleMorphId={isEditorial ? DESKTOP_OPTIONS_TITLE_MORPH_ID : undefined}
                     onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
@@ -545,6 +547,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           onOpenChange={handleMobileAppearanceChange}
           side="top"
           align="end"
+          overlapTrigger
           morphId={MOBILE_OPTIONS_MORPH_ID}
           onBack={() => setActiveOverlay('mobile-options')}
           anchor={
@@ -554,6 +557,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 onOpenChange={handleMobileOptionsChange}
                 side="top"
                 align="end"
+                overlapTrigger
                 morphId={MOBILE_OPTIONS_MORPH_ID}
                 onOpenAppearance={() => setActiveOverlay('mobile-appearance')}
                 trigger={

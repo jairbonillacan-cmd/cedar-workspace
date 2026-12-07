@@ -17,7 +17,7 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition:
-      transform 260ms var(--ease-spring, cubic-bezier(0.38, 0.49, 0, 1.38)),
+      transform 420ms var(--ease-button-rebound, cubic-bezier(0.37, 1.42, 0.37, 1)),
       background-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
       border-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
       color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
@@ -136,9 +136,9 @@
     }
   }
 
-  /* Tactile active squash (fast compress, elastic spring release) */
+  /* Tactile active squash (fast compress, juicy elastic spring release) */
   .cedar-button:active:not(:disabled, [aria-disabled="true"]) {
-    transform: scaleX(0.96) scaleY(0.94);
+    transform: scaleX(0.95) scaleY(0.9);
     transition:
       transform 90ms var(--ease-out),
       background-color var(--dur-micro) var(--ease-out),

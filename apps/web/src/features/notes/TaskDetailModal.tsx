@@ -59,7 +59,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { MorphGhost } from '../../components/morph';
-import { MORPH_SPRING } from '../../components/morph-motion';
+import { MORPH_SPRING, liquidMorphEase } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import { editorJsonToMarkdown, markdownToEditorHtml } from './noteMarkdown';
@@ -148,8 +148,8 @@ function morphOriginFor(taskId: string | null, rect: InspectorRect): MorphOrigin
 const INSPECTOR_VARIANTS: Variants = {
   hidden: (origin: MorphOrigin | null) =>
     origin
-      ? { opacity: 0, x: origin.x, y: origin.y, scale: origin.scale, filter: 'blur(6px)' }
-      : { opacity: 0, x: 0, y: 14, scale: 0.96, filter: 'blur(8px)' },
+      ? { opacity: 0, x: origin.x, y: origin.y, scale: origin.scale, filter: 'blur(14px)' }
+      : { opacity: 0, x: 0, y: 14, scale: 0.95, filter: 'blur(16px)' },
   shown: {
     opacity: 1,
     x: 0,
@@ -157,12 +157,10 @@ const INSPECTOR_VARIANTS: Variants = {
     scale: 1,
     filter: 'blur(0px)',
     transition: {
-      type: 'spring',
-      stiffness: 360,
-      damping: 32,
-      mass: 0.9,
-      opacity: { duration: 0.18 },
-      filter: { duration: 0.24 },
+      duration: 0.48,
+      ease: liquidMorphEase,
+      opacity: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+      filter: { duration: 0.38, ease: liquidMorphEase },
     },
   },
   gone: (origin: MorphOrigin | null) =>
@@ -172,18 +170,19 @@ const INSPECTOR_VARIANTS: Variants = {
           x: origin.x,
           y: origin.y,
           scale: origin.scale,
-          filter: 'blur(4px)',
+          filter: 'blur(14px)',
           transition: {
-            ...MORPH_SPRING,
-            opacity: { duration: 0.18, delay: 0.08 },
-            filter: { duration: 0.18 },
+            duration: 0.38,
+            ease: liquidMorphEase,
+            opacity: { duration: 0.2, delay: 0.08 },
+            filter: { duration: 0.22 },
           },
         }
       : {
           opacity: 0,
-          scale: 0.97,
-          filter: 'blur(6px)',
-          transition: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+          scale: 0.96,
+          filter: 'blur(12px)',
+          transition: { duration: 0.22, ease: [0.4, 0, 1, 1] },
         },
 };
 

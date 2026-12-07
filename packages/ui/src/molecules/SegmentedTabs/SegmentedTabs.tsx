@@ -27,11 +27,55 @@ export interface SegmentedTabsProps<T extends string = string>
   idPrefix?: string;
 }
 
-const SPRING_TRANSITION = {
-  type: 'spring' as const,
-  stiffness: 420,
-  damping: 30,
-  mass: 0.9,
+/**
+ * Evaluates the signature two-segment liquid ease curve:
+ * fast elastic launch into a velvety long deceleration tail.
+ */
+function cubicAt(t: number, p0: number, p1: number, p2: number, p3: number): number {
+  const u = 1 - t;
+  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+}
+
+function solveSegment(
+  x: number,
+  x0: number,
+  x1: number,
+  x2: number,
+  x3: number,
+  y0: number,
+  y1: number,
+  y2: number,
+  y3: number,
+): number {
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 16; i += 1) {
+    const mid = (lo + hi) * 0.5;
+    if (cubicAt(mid, x0, x1, x2, x3) < x) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return cubicAt((lo + hi) * 0.5, y0, y1, y2, y3);
+}
+
+function liquidTabSlideEase(progress: number): number {
+  if (progress <= 0) {
+    return 0;
+  }
+  if (progress >= 1) {
+    return 1;
+  }
+  if (progress < 0.288) {
+    return solveSegment(progress, 0, 0.308, 0.107, 0.288, 0, 0.19, 0.633, 0.866);
+  }
+  return solveSegment(progress, 0.288, 0.382, 0.656, 1, 0.866, 0.987, 1, 1);
+}
+
+const LIQUID_TAB_TRANSITION = {
+  duration: 0.45,
+  ease: liquidTabSlideEase,
 };
 
 const INSTANT_TRANSITION = {
@@ -55,7 +99,7 @@ export function SegmentedTabs<T extends string = string>({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const pillLayoutId = layoutId ?? `cedar-segmented-pill-${generatedId}`;
-  const pillTransition = prefersReducedMotion ? INSTANT_TRANSITION : SPRING_TRANSITION;
+  const pillTransition = prefersReducedMotion ? INSTANT_TRANSITION : LIQUID_TAB_TRANSITION;
 
   const enabledIndices: number[] = [];
   for (let index = 0; index < options.length; index += 1) {
