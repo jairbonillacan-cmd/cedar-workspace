@@ -48,6 +48,32 @@ function createNoopR2Bucket(): R2Bucket {
   } as unknown as R2Bucket;
 }
 
+function createR2BucketWithObjects(objects: Record<string, Uint8Array>): R2Bucket {
+  return {
+    ...createNoopR2Bucket(),
+    get: async (key: string) => {
+      const bytes = objects[key];
+      if (!bytes) {
+        return null;
+      }
+      return {
+        arrayBuffer: async () =>
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as unknown as R2ObjectBody;
+    },
+  } as unknown as R2Bucket;
+}
+
+function createMockWorkersAi(handlers: {
+  run?: (model: string, inputs: Record<string, unknown>) => Promise<unknown>;
+  toMarkdown?: (files: MarkdownDocument[]) => Promise<ConversionResponse[]>;
+}): Ai {
+  return {
+    ...(handlers.run ? { run: handlers.run } : {}),
+    ...(handlers.toMarkdown ? { toMarkdown: handlers.toMarkdown } : {}),
+  } as unknown as Ai;
+}
+
 function createTestEnv(db: D1Database, overrides: Partial<AppEnv> = {}): AppEnv {
   return {
     DB: db,
@@ -237,6 +263,7 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     envOverrides?: Partial<AppEnv>;
     fetchMock?: typeof globalThis.fetch;
     now?: () => Date;
+    openRouterEndpointUrl?: string;
   }) {
     const app = new Hono<AppContextEnv>();
     app.use('*', async (c, next) => {
@@ -250,6 +277,7 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
       '/v1/ai',
       createAiRoutes({
         fetch: params.fetchMock,
+        openRouterEndpointUrl: params.openRouterEndpointUrl,
         now: params.now ?? (() => new Date('2026-12-06T15:00:00.000Z')),
       }),
     );
@@ -1600,5 +1628,582 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     const activityA = await send('/v1/ai/activity', { headers: { Cookie: cookieA } });
     expect(activityA.status).toBe(200);
     expect(((await activityA.json()) as { items: unknown[] }).items).toHaveLength(1);
+  });
+
+  it('routes OpenRouter requests through AI_GATEWAY_URL with normalized /chat/completions and zdr: true', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-gw', 'gateway@cedar.local');
+    await seedNote(d1, {
+      id: 'note-gw',
+      userId: 'user-gw',
+      title: 'Gateway test',
+      body: 'Revisar presupuesto Q3 antes del viernes.',
+    });
+
+    const captured: Array<{ url: string; body: unknown }> = [];
+    const fetchMock: typeof globalThis.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      captured.push({ url, body });
+      return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+    };
+
+    // 1. Trailing slash without /chat/completions -> normalized and appended
+    const gatewayClient = createMountedAiApp({
+      d1,
+      userId: 'user-gw',
+      envOverrides: {
+        AI_GATEWAY_URL: 'https://gateway.ai.cloudflare.com/v1/acct-001/cedar-gw/openrouter/',
+      },
+      fetchMock,
+    });
+    const res1 = await gatewayClient.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-gw' }),
+    });
+    expect(res1.status).toBe(200);
+    expect(captured[0]?.url).toBe(
+      'https://gateway.ai.cloudflare.com/v1/acct-001/cedar-gw/openrouter/chat/completions',
+    );
+    expect(captured[0]?.body).toMatchObject({
+      provider: {
+        zdr: true,
+        allow_fallbacks: true,
+      },
+    });
+
+    // 2. Gateway URL already ending with /chat/completions/ -> deduplicated trailing slash, no double suffix
+    const gatewayFullClient = createMountedAiApp({
+      d1,
+      userId: 'user-gw',
+      envOverrides: {
+        AI_GATEWAY_URL:
+          'https://gateway.ai.cloudflare.com/v1/acct-001/cedar-gw/openrouter/chat/completions/',
+      },
+      fetchMock: async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+        captured.push({ url, body });
+        return buildOpenRouterJsonResponse(
+          JSON.stringify({
+            action: 'summarize',
+            summary: 'Resumen breve.',
+            clarifiedText: null,
+            task: null,
+            subtasks: [],
+          }),
+        );
+      },
+    });
+    const res2 = await gatewayFullClient.request('/v1/ai/quick-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'summarize',
+        text: 'Revisar presupuesto Q3 antes del viernes.',
+      }),
+    });
+    expect(res2.status).toBe(200);
+    expect(captured[1]?.url).toBe(
+      'https://gateway.ai.cloudflare.com/v1/acct-001/cedar-gw/openrouter/chat/completions',
+    );
+    expect(captured[1]?.body).toMatchObject({
+      provider: {
+        zdr: true,
+        allow_fallbacks: true,
+      },
+    });
+
+    // 3. Explicit deps.openRouterEndpointUrl takes precedence over env.AI_GATEWAY_URL
+    const explicitClient = createMountedAiApp({
+      d1,
+      userId: 'user-gw',
+      envOverrides: {
+        AI_GATEWAY_URL: 'https://gateway.ai.cloudflare.com/v1/acct-001/cedar-gw/openrouter',
+      },
+      openRouterEndpointUrl: 'https://override.cedar.local/v1/chat/completions',
+      fetchMock,
+    });
+    const res3 = await explicitClient.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-gw', forceReanalyze: true }),
+    });
+    expect(res3.status).toBe(200);
+    expect(captured[2]?.url).toBe('https://override.cedar.local/v1/chat/completions');
+    expect(captured[2]?.body).toMatchObject({
+      provider: {
+        zdr: true,
+        allow_fallbacks: true,
+      },
+    });
+  });
+
+  it('transcribes uploaded audio via Workers AI Whisper, charges exact voice minutes, and never double-charges STT on re-analyze', async () => {
+    expect(
+      calculateExtractionCredits({
+        isReconcile: false,
+        imageCount: 0,
+        digitalPdfCount: 0,
+        unprocessedAudioMinutes: 3,
+      }),
+    ).toEqual({ requiredCredits: 4, actionType: 'voice_stt' });
+    expect(
+      calculateExtractionCredits({
+        isReconcile: false,
+        imageCount: 1,
+        digitalPdfCount: 0,
+        unprocessedAudioMinutes: 2,
+      }),
+    ).toEqual({ requiredCredits: 5, actionType: 'image_vision' });
+    expect(
+      calculateExtractionCredits({
+        isReconcile: false,
+        imageCount: 0,
+        digitalPdfCount: 1,
+        unprocessedAudioMinutes: 2,
+      }),
+    ).toEqual({ requiredCredits: 4, actionType: 'pdf_digital' });
+
+    const d1 = openDb();
+    await seedUser(d1, 'user-voice', 'voice@cedar.local');
+    await seedNote(d1, {
+      id: 'note-voice',
+      userId: 'user-voice',
+      title: 'Nota de voz',
+      body: '',
+      transcript: null,
+    });
+
+    const nowIso = '2026-12-06T12:00:00.000Z';
+    const audioR2Key = 'user-voice/note-voice/memo.webm';
+    const audioBytes = new Uint8Array([26, 69, 223, 163, 65, 66, 67, 68]);
+    const expectedBase64 = btoa(String.fromCharCode(...audioBytes));
+
+    // 125 seconds -> ceil(125 / 60) = 3 minutes -> 3 voice STT credits + 1 base = 4 credits
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, duration_seconds, created_at, updated_at
+         ) VALUES (
+           'att-audio-1', 'note-voice', 'user-voice', 'audio', 'audio/webm', 'memo.webm', ?, ?,
+           'uploaded', 125, ?, ?
+         )`,
+      )
+      .bind(audioBytes.byteLength, audioR2Key, nowIso, nowIso)
+      .run();
+
+    const aiRunSpy = vi.fn(async (_model: string, _inputs: Record<string, unknown>) => ({
+      text: '   Revisar presupuesto Q3 antes del viernes y coordinar demo.   ',
+      transcription_info: { duration: 125, language: 'es' },
+    }));
+    const mockAi = createMockWorkersAi({ run: aiRunSpy });
+    const mockBucket = createR2BucketWithObjects({ [audioR2Key]: audioBytes });
+
+    const capturedTranscripts: Array<string | null> = [];
+    const fetchMock: typeof globalThis.fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const userContext = JSON.parse(payload.messages[1]?.content ?? '{}') as {
+        note: { transcript: string | null };
+      };
+      capturedTranscripts.push(userContext.note.transcript);
+      return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+    };
+
+    const client = createMountedAiApp({
+      d1,
+      userId: 'user-voice',
+      envOverrides: { MEDIA_BUCKET: mockBucket, AI: mockAi },
+      fetchMock,
+    });
+
+    // Run 1: transcribes audio, persists notes.transcript + attachment status, charges 1 base + 3 voice = 4 credits
+    const firstRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-voice' }),
+    });
+    expect(firstRes.status).toBe(200);
+    const firstJson = (await firstRes.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { creditsCharged: number };
+    };
+    expect(firstJson.actionType).toBe('voice_stt');
+    expect(firstJson.extraction.creditsCharged).toBe(4);
+    expect(firstJson.creditsRemaining).toBe(96);
+
+    expect(aiRunSpy).toHaveBeenCalledTimes(1);
+    expect(aiRunSpy).toHaveBeenCalledWith('@cf/openai/whisper-large-v3-turbo', {
+      audio: expectedBase64,
+      task: 'transcribe',
+    });
+    expect(capturedTranscripts[0]).toBe(
+      'Revisar presupuesto Q3 antes del viernes y coordinar demo.',
+    );
+
+    const persistedNote = await d1
+      .prepare('SELECT transcript, ai_status FROM notes WHERE id = ?')
+      .bind('note-voice')
+      .first<Record<string, unknown>>();
+    expect(persistedNote).toEqual({
+      transcript: 'Revisar presupuesto Q3 antes del viernes y coordinar demo.',
+      ai_status: 'ready',
+    });
+
+    const persistedAttachment = await d1
+      .prepare('SELECT upload_status, extracted_text FROM note_attachments WHERE id = ?')
+      .bind('att-audio-1')
+      .first<Record<string, unknown>>();
+    expect(persistedAttachment).toEqual({
+      upload_status: 'processed',
+      extracted_text: 'Revisar presupuesto Q3 antes del viernes y coordinar demo.',
+    });
+
+    const creditsService = createCreditsService(d1);
+    const ledgerAfterFirst = await creditsService.getCreditLedger('user-voice');
+    expect(ledgerAfterFirst.items[0]).toMatchObject({
+      actionType: 'voice_stt',
+      creditsDelta: -4,
+      voiceSeconds: 125,
+      status: 'settled',
+    });
+
+    // Run 2 (re-analyze): transcript already exists -> must NOT invoke Whisper again or double-charge STT
+    const secondRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-voice', forceReanalyze: true }),
+    });
+    expect(secondRes.status).toBe(200);
+    const secondJson = (await secondRes.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { creditsCharged: number };
+    };
+    expect(aiRunSpy).toHaveBeenCalledTimes(1);
+    expect(secondJson.actionType).toBe('reconcile');
+    expect(secondJson.extraction.creditsCharged).toBe(1);
+    expect(secondJson.creditsRemaining).toBe(95);
+    expect(capturedTranscripts[1]).toBe(
+      'Revisar presupuesto Q3 antes del viernes y coordinar demo.',
+    );
+  });
+
+  it('converts uploaded digital PDFs via Workers AI toMarkdown, persists extracted_text, and passes markdown to OpenRouter under ZDR', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-pdf', 'pdf@cedar.local');
+    await seedNote(d1, {
+      id: 'note-pdf',
+      userId: 'user-pdf',
+      title: 'Documento Q3',
+      body: 'Revisar el PDF adjunto y extraer pendientes.',
+    });
+
+    const nowIso = '2026-12-06T12:00:00.000Z';
+    const pdfR2Key = 'user-pdf/note-pdf/presupuesto-q3.pdf';
+    const pdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF');
+
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, page_count, extracted_text, created_at, updated_at
+         ) VALUES (
+           'att-pdf-digital', 'note-pdf', 'user-pdf', 'pdf', 'application/pdf', 'presupuesto-q3.pdf', ?, ?,
+           'uploaded', 4, NULL, ?, ?
+         )`,
+      )
+      .bind(pdfBytes.byteLength, pdfR2Key, nowIso, nowIso)
+      .run();
+
+    const oversizedMarkdown = `# Presupuesto Q3\n${'Detalle operativo '.repeat(1_500)}`;
+    expect(oversizedMarkdown.length).toBeGreaterThan(24_000);
+
+    let capturedFileName = '';
+    let capturedBlobType = '';
+    let capturedBlobSize = 0;
+
+    const toMarkdownSpy = vi.fn(
+      async (files: MarkdownDocument[]): Promise<ConversionResponse[]> => {
+        const doc = files[0];
+        if (doc) {
+          capturedFileName = doc.name;
+          capturedBlobType = doc.blob.type;
+          capturedBlobSize = doc.blob.size;
+        }
+        return [
+          {
+            id: 'conv-pdf-1',
+            name: doc?.name ?? 'presupuesto-q3.pdf',
+            mimeType: 'application/pdf',
+            format: 'markdown',
+            tokens: 1800,
+            data: `  ${oversizedMarkdown}  `,
+          },
+        ];
+      },
+    );
+
+    const mockAi = createMockWorkersAi({ toMarkdown: toMarkdownSpy });
+    const mockBucket = createR2BucketWithObjects({ [pdfR2Key]: pdfBytes });
+
+    const capturedAttachments: Array<Array<{ id: string; extractedText: string | null }>> = [];
+    let capturedProviderField: unknown = null;
+    const fetchMock: typeof globalThis.fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        provider: unknown;
+        messages: Array<{ role: string; content: string }>;
+      };
+      capturedProviderField = payload.provider;
+      const userContext = JSON.parse(payload.messages[1]?.content ?? '{}') as {
+        attachments: Array<{ id: string; extractedText: string | null }>;
+      };
+      capturedAttachments.push(userContext.attachments);
+      return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+    };
+
+    const client = createMountedAiApp({
+      d1,
+      userId: 'user-pdf',
+      envOverrides: { MEDIA_BUCKET: mockBucket, AI: mockAi },
+      fetchMock,
+    });
+
+    const res = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-pdf' }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { creditsCharged: number };
+    };
+    // 1 base + 1 digital PDF = 2 credits
+    expect(json.actionType).toBe('pdf_digital');
+    expect(json.extraction.creditsCharged).toBe(2);
+    expect(json.creditsRemaining).toBe(98);
+
+    expect(toMarkdownSpy).toHaveBeenCalledTimes(1);
+    expect(capturedFileName).toBe('presupuesto-q3.pdf');
+    expect(capturedBlobType).toBe('application/pdf');
+    expect(capturedBlobSize).toBe(pdfBytes.byteLength);
+    expect(capturedProviderField).toEqual({ zdr: true, allow_fallbacks: true });
+
+    const expectedClamped = oversizedMarkdown.trim().slice(0, 24_000);
+    expect(capturedAttachments[0]).toHaveLength(1);
+    expect(capturedAttachments[0]?.[0]?.id).toBe('att-pdf-digital');
+    expect(capturedAttachments[0]?.[0]?.extractedText).toBe(expectedClamped);
+    expect(capturedAttachments[0]?.[0]?.extractedText?.length).toBe(24_000);
+
+    const persistedPdf = await d1
+      .prepare('SELECT upload_status, extracted_text FROM note_attachments WHERE id = ?')
+      .bind('att-pdf-digital')
+      .first<{ upload_status: string; extracted_text: string | null }>();
+    expect(persistedPdf?.upload_status).toBe('processed');
+    expect(persistedPdf?.extracted_text).toBe(expectedClamped);
+
+    // Re-analyze reuses persisted extracted_text without invoking toMarkdown again
+    const reanalyzeRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-pdf', forceReanalyze: true }),
+    });
+    expect(reanalyzeRes.status).toBe(200);
+    expect(toMarkdownSpy).toHaveBeenCalledTimes(1);
+    expect(capturedAttachments[1]?.[0]?.extractedText).toBe(expectedClamped);
+  });
+
+  it('triggers full refundCredits with zero leaked reservations when Workers AI Whisper or toMarkdown fails mid-pipeline', async () => {
+    const fixedNow = new Date('2026-12-06T15:00:00.000Z');
+    const nowIso = '2026-12-06T12:00:00.000Z';
+
+    // Case 1: Workers AI Whisper STT throws mid-pipeline
+    const d1VoiceFail = openDb();
+    await seedUser(d1VoiceFail, 'user-stt-fail', 'sttfail@cedar.local');
+    await seedNote(d1VoiceFail, {
+      id: 'note-stt-fail',
+      userId: 'user-stt-fail',
+      title: 'Audio protegido',
+      body: 'Texto original intacto.',
+      transcript: null,
+    });
+
+    const audioKey = 'user-stt-fail/note-stt-fail/voice.webm';
+    const audioBytes = new Uint8Array([10, 20, 30, 40]);
+    await d1VoiceFail
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, duration_seconds, created_at, updated_at
+         ) VALUES (
+           'att-stt-fail', 'note-stt-fail', 'user-stt-fail', 'audio', 'audio/webm', 'voice.webm', ?, ?,
+           'uploaded', 90, ?, ?
+         )`,
+      )
+      .bind(audioBytes.byteLength, audioKey, nowIso, nowIso)
+      .run();
+
+    let openRouterCalledVoice = false;
+    const voiceFailClient = createMountedAiApp({
+      d1: d1VoiceFail,
+      userId: 'user-stt-fail',
+      envOverrides: {
+        MEDIA_BUCKET: createR2BucketWithObjects({ [audioKey]: audioBytes }),
+        AI: createMockWorkersAi({
+          run: async () => {
+            throw new Error('Workers AI Whisper transient outage');
+          },
+        }),
+      },
+      fetchMock: async () => {
+        openRouterCalledVoice = true;
+        return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+      },
+      now: () => fixedNow,
+    });
+
+    const sttFailRes = await voiceFailClient.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-stt-fail' }),
+    });
+    expect(sttFailRes.status).toBe(502);
+    expect(openRouterCalledVoice).toBe(false);
+    const sttFailBody = ApiErrorResponseSchema.parse(await sttFailRes.json());
+    expect(sttFailBody.error.code).toBe('INTERNAL_ERROR');
+    expect(sttFailBody.error.details?.refunded).toBe(true);
+    expect(sttFailBody.error.details?.creditsRemaining).toBe(100);
+
+    const creditsVoice = createCreditsService(d1VoiceFail);
+    const summaryVoice = await creditsVoice.getCreditSummary('user-stt-fail', fixedNow);
+    expect(summaryVoice.totalRemaining).toBe(100);
+    expect(summaryVoice.monthlyUsed).toBe(0);
+    const ledgerVoice = await creditsVoice.getCreditLedger('user-stt-fail');
+    expect(ledgerVoice.items.filter((entry) => entry.status === 'reserved')).toHaveLength(0);
+    expect(ledgerVoice.items).toHaveLength(2);
+    expect(ledgerVoice.items[0]).toMatchObject({
+      actionType: 'refund',
+      creditsDelta: 3,
+      status: 'settled',
+    });
+    expect(ledgerVoice.items[1]).toMatchObject({
+      actionType: 'voice_stt',
+      creditsDelta: -3,
+      status: 'refunded',
+    });
+
+    const noteVoiceAfterFail = await d1VoiceFail
+      .prepare('SELECT body, transcript, ai_status, ai_error_code FROM notes WHERE id = ?')
+      .bind('note-stt-fail')
+      .first<Record<string, unknown>>();
+    expect(noteVoiceAfterFail).toEqual({
+      body: 'Texto original intacto.',
+      transcript: null,
+      ai_status: 'failed',
+      ai_error_code: 'INTERNAL_ERROR',
+    });
+    const attVoiceAfterFail = await d1VoiceFail
+      .prepare('SELECT upload_status FROM note_attachments WHERE id = ?')
+      .bind('att-stt-fail')
+      .first<{ upload_status: string }>();
+    expect(attVoiceAfterFail?.upload_status).toBe('uploaded');
+
+    // Case 2: Workers AI toMarkdown returns format: 'error' mid-pipeline
+    const d1PdfFail = openDb();
+    await seedUser(d1PdfFail, 'user-pdf-fail', 'pdffail@cedar.local');
+    await seedNote(d1PdfFail, {
+      id: 'note-pdf-fail',
+      userId: 'user-pdf-fail',
+      title: 'PDF corrupto',
+      body: 'Contenido protegido.',
+    });
+
+    const pdfKey = 'user-pdf-fail/note-pdf-fail/corrupt.pdf';
+    const pdfBytes = new TextEncoder().encode('%PDF-corrupt');
+    await d1PdfFail
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, created_at, updated_at
+         ) VALUES (
+           'att-pdf-fail', 'note-pdf-fail', 'user-pdf-fail', 'pdf', 'application/pdf', 'corrupt.pdf', ?, ?,
+           'uploaded', ?, ?
+         )`,
+      )
+      .bind(pdfBytes.byteLength, pdfKey, nowIso, nowIso)
+      .run();
+
+    let openRouterCalledPdf = false;
+    const pdfFailClient = createMountedAiApp({
+      d1: d1PdfFail,
+      userId: 'user-pdf-fail',
+      envOverrides: {
+        MEDIA_BUCKET: createR2BucketWithObjects({ [pdfKey]: pdfBytes }),
+        AI: createMockWorkersAi({
+          toMarkdown: async () => [
+            {
+              id: 'conv-err-1',
+              name: 'corrupt.pdf',
+              mimeType: 'application/pdf',
+              format: 'error',
+              error: 'Unable to parse PDF stream',
+            },
+          ],
+        }),
+      },
+      fetchMock: async () => {
+        openRouterCalledPdf = true;
+        return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+      },
+      now: () => fixedNow,
+    });
+
+    const pdfFailRes = await pdfFailClient.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-pdf-fail' }),
+    });
+    expect(pdfFailRes.status).toBe(502);
+    expect(openRouterCalledPdf).toBe(false);
+    const pdfFailBody = ApiErrorResponseSchema.parse(await pdfFailRes.json());
+    expect(pdfFailBody.error.code).toBe('INTERNAL_ERROR');
+    expect(pdfFailBody.error.details?.refunded).toBe(true);
+    expect(pdfFailBody.error.details?.creditsRemaining).toBe(100);
+
+    const creditsPdf = createCreditsService(d1PdfFail);
+    const summaryPdf = await creditsPdf.getCreditSummary('user-pdf-fail', fixedNow);
+    expect(summaryPdf.totalRemaining).toBe(100);
+    expect(summaryPdf.monthlyUsed).toBe(0);
+    const ledgerPdf = await creditsPdf.getCreditLedger('user-pdf-fail');
+    expect(ledgerPdf.items.filter((entry) => entry.status === 'reserved')).toHaveLength(0);
+    expect(ledgerPdf.items).toHaveLength(2);
+    expect(ledgerPdf.items[0]).toMatchObject({
+      actionType: 'refund',
+      creditsDelta: 2,
+      status: 'settled',
+    });
+    expect(ledgerPdf.items[1]).toMatchObject({
+      actionType: 'pdf_digital',
+      creditsDelta: -2,
+      status: 'refunded',
+    });
+
+    const attPdfAfterFail = await d1PdfFail
+      .prepare('SELECT upload_status, extracted_text FROM note_attachments WHERE id = ?')
+      .bind('att-pdf-fail')
+      .first<Record<string, unknown>>();
+    expect(attPdfAfterFail).toEqual({
+      upload_status: 'uploaded',
+      extracted_text: null,
+    });
   });
 });

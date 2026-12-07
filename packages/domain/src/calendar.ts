@@ -4,6 +4,29 @@ import { IdSchema, IsoDateTimeSchema } from './common';
 export const CalendarProviderIdSchema = z.enum(['google', 'apple', 'outlook']);
 export type CalendarProviderId = z.infer<typeof CalendarProviderIdSchema>;
 
+export const CalendarConnectionStatusSchema = z.enum([
+  'active',
+  'needs_reauth',
+  'disconnected',
+  'error',
+]);
+export type CalendarConnectionStatus = z.infer<typeof CalendarConnectionStatusSchema>;
+
+export const CalendarConnectionSummarySchema = z.object({
+  id: IdSchema,
+  userId: IdSchema,
+  providerId: CalendarProviderIdSchema,
+  externalAccountEmail: z.string().email().nullable(),
+  externalCalendarId: z.string().trim().min(1).max(255),
+  calendarName: z.string().trim().max(200).nullable(),
+  status: CalendarConnectionStatusSchema,
+  lastSyncedAt: IsoDateTimeSchema.nullable(),
+  watchExpiresAt: IsoDateTimeSchema.nullable(),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type CalendarConnectionSummary = z.infer<typeof CalendarConnectionSummarySchema>;
+
 export const CalendarEventStatusSchema = z.enum([
   'proposed',
   'confirmed',
@@ -79,6 +102,31 @@ export const InMindItemSchema = z.object({
   deletedAt: IsoDateTimeSchema.nullable(),
 });
 export type InMindItem = z.infer<typeof InMindItemSchema>;
+
+export const CreateInMindInputSchema = z.object({
+  id: IdSchema.optional(),
+  title: z.string().trim().min(1).max(200),
+  context: z.string().max(2_000).nullable().optional(),
+  nudgeIntervalDays: z.number().int().min(1).max(60).optional(),
+  sourceNoteId: IdSchema.nullable().optional(),
+  sourceQuote: z.string().max(500).nullable().optional(),
+});
+export type CreateInMindInput = z.infer<typeof CreateInMindInputSchema>;
+
+export const UpdateInMindInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  context: z.string().max(2_000).nullable().optional(),
+  status: InMindStatusSchema.optional(),
+  nudgeIntervalDays: z.number().int().min(1).max(60).optional(),
+  nextNudgeAt: IsoDateTimeSchema.nullable().optional(),
+  expectedVersion: z.number().int().nonnegative().optional(),
+});
+export type UpdateInMindInput = z.infer<typeof UpdateInMindInputSchema>;
+
+export const SnoozeInMindInputSchema = z.object({
+  days: z.number().int().min(1).max(60).optional(),
+});
+export type SnoozeInMindInput = z.infer<typeof SnoozeInMindInputSchema>;
 
 export const FreeBusySlotSchema = z
   .object({

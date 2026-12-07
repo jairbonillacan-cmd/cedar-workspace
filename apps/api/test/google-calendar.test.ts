@@ -1,0 +1,1299 @@
+import {
+  type ApiErrorResponse,
+  type CalendarConnectionSummary,
+  CalendarConnectionSummarySchema,
+  CalendarEventSchema,
+} from '@cedar/domain';
+import { Hono } from 'hono';
+import { afterEach, describe, expect, it } from 'vitest';
+import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
+import type { AppContextEnv, AppEnv } from '../src/env';
+import {
+  CalendarCryptoError,
+  type FetchLike,
+  GOOGLE_CALENDAR_SCOPES,
+  OAUTH_STATE_TTL_MS,
+  createGoogleCalendarAdapter,
+  decryptSecretToken,
+  encryptSecretToken,
+  hashChannelToken,
+  signOAuthState,
+  verifyChannelTokenHash,
+  verifyOAuthState,
+} from '../src/integrations/calendar';
+import {
+  type DisconnectConnectionResult,
+  type ListCalendarConnectionsResult,
+  type StartGoogleConnectResult,
+  type SyncConnectionResult,
+  createCalendarConnectionRoutes,
+  createCalendarConnectionsService,
+  createCalendarService,
+  createGoogleCalendarPublicRoutes,
+  sanitizeReturnUrl,
+} from '../src/modules/calendar';
+
+const TEST_TOKEN_KEY = 'cedar-test-token-encryption-key-32-bytes-minimum';
+const TEST_AUTH_SECRET = 'cedar-test-auth-secret-32-bytes-minimum';
+const TEST_GOOGLE_CLIENT_ID = 'cedar-test-google-client-id.apps.googleusercontent.test';
+const TEST_GOOGLE_CLIENT_SECRET = 'cedar-test-google-client-secret';
+
+interface RecordedFetchCall {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: string | null;
+}
+
+type MockFetchHandler = (call: RecordedFetchCall) => Response | Promise<Response>;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function seedUser(d1: TestD1Database, id: string, email: string): Promise<void> {
+  const nowMs = Date.now();
+  await d1
+    .prepare(
+      `INSERT INTO user (id, name, email, email_verified, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(id, `User ${id}`, email, true, nowMs, nowMs)
+    .run();
+}
+
+interface TestHarness {
+  d1: TestD1Database;
+  env: AppEnv;
+  app: Hono<AppContextEnv>;
+  calls: RecordedFetchCall[];
+  setFetchHandler: (handler: MockFetchHandler) => void;
+  setNow: (date: Date) => void;
+  advanceMs: (ms: number) => void;
+  getNow: () => Date;
+  request: (path: string, init?: RequestInit & { userId?: string }) => Promise<Response>;
+  createService: () => ReturnType<typeof createCalendarConnectionsService>;
+}
+
+function createHarness(openDbs: TestD1Database[], envOverrides: Partial<AppEnv> = {}): TestHarness {
+  const d1 = createTestD1();
+  openDbs.push(d1);
+
+  let currentNow = new Date('2026-12-07T12:00:00.000Z');
+  const getNow = () => new Date(currentNow.getTime());
+
+  const calls: RecordedFetchCall[] = [];
+  let fetchHandler: MockFetchHandler = () => jsonResponse({ error: 'unexpected_mock_fetch' }, 500);
+
+  const mockFetch: FetchLike = async (input, init) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === 'string' ? init.body : null;
+    const call: RecordedFetchCall = { url, method, headers, body };
+    calls.push(call);
+    return fetchHandler(call);
+  };
+
+  const app = new Hono<AppContextEnv>();
+  app.use('*', async (c, next) => {
+    c.set('requestId', 'req-test-gcal-1');
+    const authUser = c.req.header('x-test-user-id');
+    if (authUser) {
+      c.set('userId', authUser);
+    }
+    await next();
+  });
+
+  app.route(
+    '/v1/calendar/connections',
+    createCalendarConnectionRoutes({
+      now: getNow,
+      fetch: mockFetch,
+    }),
+  );
+  app.route(
+    '/api/calendar',
+    createGoogleCalendarPublicRoutes({
+      now: getNow,
+      fetch: mockFetch,
+    }),
+  );
+
+  const env = {
+    DB: d1,
+    API_URL: 'https://api.cedar.local',
+    WEB_URL: 'https://app.cedar.local',
+    BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
+    TOKEN_ENCRYPTION_KEY: TEST_TOKEN_KEY,
+    GOOGLE_CLIENT_ID: TEST_GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: TEST_GOOGLE_CLIENT_SECRET,
+    ...envOverrides,
+  } as unknown as AppEnv;
+
+  return {
+    d1,
+    env,
+    app,
+    calls,
+    setFetchHandler(handler: MockFetchHandler) {
+      fetchHandler = handler;
+    },
+    setNow(date: Date) {
+      currentNow = new Date(date.getTime());
+    },
+    advanceMs(ms: number) {
+      currentNow = new Date(currentNow.getTime() + ms);
+    },
+    getNow,
+    async request(path: string, init?: RequestInit & { userId?: string }): Promise<Response> {
+      const headers = new Headers(init?.headers);
+      if (init?.userId) {
+        headers.set('x-test-user-id', init.userId);
+      }
+      const url =
+        path.startsWith('http://') || path.startsWith('https://')
+          ? path
+          : `https://api.cedar.local${path}`;
+      const req = new Request(url, {
+        ...init,
+        headers,
+      });
+      return app.fetch(req, env);
+    },
+    createService() {
+      return createCalendarConnectionsService({
+        d1,
+        env,
+        fetch: mockFetch,
+        now: getNow,
+      });
+    },
+  };
+}
+
+describe('Google Calendar crypto primitives', () => {
+  it('round-trips AES-256-GCM secret tokens with random IVs and rejects tampered payloads', async () => {
+    const plaintext = 'ya29.test-access-token-sample-value';
+    const cipher1 = await encryptSecretToken(plaintext, TEST_TOKEN_KEY);
+    const cipher2 = await encryptSecretToken(plaintext, TEST_TOKEN_KEY);
+
+    expect(cipher1).toMatch(/^v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+    expect(cipher2).toMatch(/^v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+    // Random 12-byte IV guarantees distinct ciphertexts
+    expect(cipher1).not.toBe(cipher2);
+    expect(cipher1).not.toContain(plaintext);
+
+    expect(await decryptSecretToken(cipher1, TEST_TOKEN_KEY)).toBe(plaintext);
+    expect(await decryptSecretToken(cipher2, TEST_TOKEN_KEY)).toBe(plaintext);
+
+    // Wrong key fails authentication
+    await expect(decryptSecretToken(cipher1, 'different-key-material')).rejects.toBeInstanceOf(
+      CalendarCryptoError,
+    );
+
+    // Tampered ciphertext fails AES-GCM authentication tag check
+    const [ver, ivPart, ctPart] = cipher1.split(':');
+    const tamperedChar = ctPart?.[0] === 'A' ? 'B' : 'A';
+    const tamperedCiphertext = `${ver}:${ivPart}:${tamperedChar}${ctPart?.slice(1) ?? ''}`;
+    await expect(decryptSecretToken(tamperedCiphertext, TEST_TOKEN_KEY)).rejects.toBeInstanceOf(
+      CalendarCryptoError,
+    );
+
+    // Tampered IV fails authentication
+    const tamperedIvChar = ivPart?.[0] === 'A' ? 'B' : 'A';
+    const tamperedIv = `${ver}:${tamperedIvChar}${ivPart?.slice(1) ?? ''}:${ctPart}`;
+    await expect(decryptSecretToken(tamperedIv, TEST_TOKEN_KEY)).rejects.toBeInstanceOf(
+      CalendarCryptoError,
+    );
+
+    // Unsupported version prefix or malformed segments fail
+    await expect(
+      decryptSecretToken(`v2:${ivPart}:${ctPart}`, TEST_TOKEN_KEY),
+    ).rejects.toBeInstanceOf(CalendarCryptoError);
+    await expect(decryptSecretToken('malformed-token', TEST_TOKEN_KEY)).rejects.toBeInstanceOf(
+      CalendarCryptoError,
+    );
+  });
+
+  it('verifies HMAC-SHA256 OAuth state, enforces 10-minute expiry, and rejects tampering', async () => {
+    const baseMs = Date.parse('2026-12-07T12:00:00.000Z');
+    const state = await signOAuthState(
+      {
+        userId: 'user-alpha',
+        returnUrl: '/calendar?view=week',
+        nowMs: baseMs,
+      },
+      TEST_TOKEN_KEY,
+    );
+
+    // Valid before expiry
+    const ok = await verifyOAuthState(state, TEST_TOKEN_KEY, baseMs + OAUTH_STATE_TTL_MS - 1);
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.payload.userId).toBe('user-alpha');
+      expect(ok.payload.returnUrl).toBe('/calendar?view=week');
+      expect(ok.payload.exp).toBe(baseMs + OAUTH_STATE_TTL_MS);
+      expect(ok.payload.nonce.length).toBeGreaterThanOrEqual(16);
+    }
+
+    // Expired at exact exp boundary
+    const atBoundary = await verifyOAuthState(state, TEST_TOKEN_KEY, baseMs + OAUTH_STATE_TTL_MS);
+    expect(atBoundary).toEqual({ valid: false, reason: 'expired' });
+
+    // Expired after TTL
+    const afterTtl = await verifyOAuthState(
+      state,
+      TEST_TOKEN_KEY,
+      baseMs + OAUTH_STATE_TTL_MS + 5_000,
+    );
+    expect(afterTtl).toEqual({ valid: false, reason: 'expired' });
+
+    // Wrong secret rejected
+    const wrongSecret = await verifyOAuthState(state, 'other-secret-key', baseMs + 1000);
+    expect(wrongSecret).toEqual({ valid: false, reason: 'invalid_signature' });
+
+    // Tampered payload rejected
+    const [ver, payloadPart, sigPart] = state.split('.');
+    const flipped = `${ver}.${payloadPart?.slice(0, -1) ?? ''}${payloadPart?.endsWith('A') ? 'B' : 'A'}.${sigPart}`;
+    const tampered = await verifyOAuthState(flipped, TEST_TOKEN_KEY, baseMs + 1000);
+    expect(tampered).toEqual({ valid: false, reason: 'invalid_signature' });
+  });
+
+  it('verifies webhook channel tokens via constant-time HMAC-SHA256 hash', async () => {
+    const rawToken = 'channel-secret-token-value-123456';
+    const hash = await hashChannelToken(rawToken, TEST_TOKEN_KEY);
+
+    expect(hash).not.toBe(rawToken);
+    expect(await verifyChannelTokenHash(rawToken, hash, TEST_TOKEN_KEY)).toBe(true);
+    expect(await verifyChannelTokenHash('wrong-token', hash, TEST_TOKEN_KEY)).toBe(false);
+    expect(await verifyChannelTokenHash(`${rawToken}x`, hash, TEST_TOKEN_KEY)).toBe(false);
+    expect(await verifyChannelTokenHash(rawToken, hash, 'wrong-secret')).toBe(false);
+    expect(await verifyChannelTokenHash('', hash, TEST_TOKEN_KEY)).toBe(false);
+  });
+
+  it('sanitizes returnUrl to prevent open redirects', () => {
+    expect(sanitizeReturnUrl('/settings')).toBe('/settings');
+    expect(sanitizeReturnUrl('/calendar?view=week')).toBe('/calendar?view=week');
+    expect(sanitizeReturnUrl(undefined)).toBe('/settings');
+    expect(sanitizeReturnUrl('')).toBe('/settings');
+    expect(sanitizeReturnUrl('https://evil.example/phish')).toBe('/settings');
+    expect(sanitizeReturnUrl('http://evil.example')).toBe('/settings');
+    expect(sanitizeReturnUrl('//evil.example/steal')).toBe('/settings');
+    expect(sanitizeReturnUrl('///evil.example')).toBe('/settings');
+    expect(sanitizeReturnUrl('/\\evil.example')).toBe('/settings');
+    expect(sanitizeReturnUrl('javascript:alert(1)')).toBe('/settings');
+    expect(sanitizeReturnUrl('/settings\r\nLocation: https://evil.example')).toBe('/settings');
+  });
+});
+
+describe('Google Calendar bidirectional adapter & connection management', () => {
+  const openDbs: TestD1Database[] = [];
+
+  afterEach(() => {
+    while (openDbs.length > 0) {
+      openDbs.pop()?.close();
+    }
+  });
+
+  it('rejects unauthenticated requests and reports unconfigured Google status cleanly', async () => {
+    const hUnauth = createHarness(openDbs);
+    const unauthEndpoints = [
+      { method: 'GET', path: '/v1/calendar/connections' },
+      { method: 'POST', path: '/v1/calendar/connections/google/connect' },
+      { method: 'POST', path: '/v1/calendar/connections/conn-1/sync' },
+      { method: 'DELETE', path: '/v1/calendar/connections/conn-1' },
+    ] as const;
+
+    for (const ep of unauthEndpoints) {
+      const res = await hUnauth.request(ep.path, { method: ep.method });
+      expect(res.status).toBe(401);
+      const body = (await res.json()) as ApiErrorResponse;
+      expect(body.error.code).toBe('UNAUTHORIZED');
+    }
+
+    const hUnconfigured = createHarness(openDbs, {
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+    });
+    await seedUser(hUnconfigured.d1, 'user-1', 'alex@cedar.local');
+
+    const listRes = await hUnconfigured.request('/v1/calendar/connections', {
+      method: 'GET',
+      userId: 'user-1',
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as ListCalendarConnectionsResult;
+    expect(listBody).toEqual({ connections: [], googleConfigured: false });
+
+    const connectRes = await hUnconfigured.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-1',
+    });
+    expect(connectRes.status).toBe(503);
+  });
+
+  it('completes OAuth connect + callback, encrypts tokens at rest, prevents open redirect, and hides secrets in listConnections', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-a', 'alex@cedar.local');
+
+    // Attempt open redirect via returnUrl -> must be sanitized to /settings
+    const evilConnectRes = await h.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: 'https://evil.example/takeover' }),
+    });
+    expect(evilConnectRes.status).toBe(200);
+    const evilConnect = (await evilConnectRes.json()) as StartGoogleConnectResult;
+    const verifiedEvilState = await verifyOAuthState(
+      evilConnect.state,
+      TEST_TOKEN_KEY,
+      h.getNow().getTime(),
+    );
+    expect(verifiedEvilState.valid).toBe(true);
+    if (verifiedEvilState.valid) {
+      expect(verifiedEvilState.payload.returnUrl).toBe('/settings');
+    }
+
+    // Valid relative returnUrl
+    const connectRes = await h.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/calendar?view=week' }),
+    });
+    expect(connectRes.status).toBe(200);
+    const connectBody = (await connectRes.json()) as StartGoogleConnectResult;
+    const authUrl = new URL(connectBody.url);
+    expect(authUrl.origin).toBe('https://accounts.google.com');
+    expect(authUrl.searchParams.get('client_id')).toBe(TEST_GOOGLE_CLIENT_ID);
+    expect(authUrl.searchParams.get('redirect_uri')).toBe(
+      'https://api.cedar.local/api/calendar/google/callback',
+    );
+    expect(authUrl.searchParams.get('scope')).toBe(GOOGLE_CALENDAR_SCOPES.join(' '));
+    expect(authUrl.searchParams.get('access_type')).toBe('offline');
+    expect(authUrl.searchParams.get('prompt')).toBe('consent');
+    expect(authUrl.searchParams.get('include_granted_scopes')).toBe('true');
+    expect(authUrl.searchParams.get('state')).toBe(connectBody.state);
+
+    // Mock Google OAuth token exchange + calendarList + watch + initial events sync
+    let registeredChannelToken = '';
+    h.setFetchHandler((call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        return jsonResponse({
+          access_token: 'g-access-initial-secret',
+          refresh_token: 'g-refresh-initial-secret',
+          expires_in: 3600,
+          token_type: 'Bearer',
+          scope: GOOGLE_CALENDAR_SCOPES.join(' '),
+        });
+      }
+      if (call.url.endsWith('/users/me/calendarList')) {
+        return jsonResponse({
+          items: [
+            {
+              id: 'alex@cedar.local',
+              summary: 'Alex Primary',
+              primary: true,
+              timeZone: 'America/Mexico_City',
+            },
+          ],
+        });
+      }
+      if (call.url.includes('/events/watch')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string; token: string };
+        registeredChannelToken = parsed.token;
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'res-watch-1',
+          expiration: String(h.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      if (call.url.includes('/calendars/') && call.url.includes('/events')) {
+        return jsonResponse({
+          timeZone: 'America/Mexico_City',
+          nextSyncToken: 'sync-token-initial-1',
+          items: [
+            {
+              id: 'g-evt-100',
+              etag: '"etag-100-v1"',
+              status: 'confirmed',
+              summary: 'Product sync',
+              description: 'Review milestones',
+              location: 'Room A',
+              start: { dateTime: '2026-12-08T16:00:00Z', timeZone: 'UTC' },
+              end: { dateTime: '2026-12-08T17:00:00Z', timeZone: 'UTC' },
+            },
+            {
+              id: 'g-evt-allday',
+              etag: '"etag-allday-v1"',
+              status: 'confirmed',
+              summary: 'Company offsite',
+              start: { date: '2026-12-10' },
+              end: { date: '2026-12-11' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected_url' }, 404);
+    });
+
+    const callbackRes = await h.request(
+      `/api/calendar/google/callback?code=auth-code-123&state=${encodeURIComponent(connectBody.state)}`,
+      { method: 'GET' },
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(
+      'https://app.cedar.local/calendar?view=week&calendar=connected',
+    );
+
+    // Inspect raw D1 row: tokens must be AES-256-GCM encrypted, channel token hashed
+    const rawConn = await h.d1
+      .prepare('SELECT * FROM calendar_connections WHERE user_id = ?')
+      .bind('user-a')
+      .first<Record<string, unknown>>();
+    expect(rawConn).not.toBeNull();
+    expect(String(rawConn?.access_token_encrypted)).toMatch(/^v1:/);
+    expect(String(rawConn?.access_token_encrypted)).not.toContain('g-access-initial-secret');
+    expect(String(rawConn?.refresh_token_encrypted)).toMatch(/^v1:/);
+    expect(String(rawConn?.refresh_token_encrypted)).not.toContain('g-refresh-initial-secret');
+    expect(await decryptSecretToken(String(rawConn?.access_token_encrypted), TEST_TOKEN_KEY)).toBe(
+      'g-access-initial-secret',
+    );
+    expect(await decryptSecretToken(String(rawConn?.refresh_token_encrypted), TEST_TOKEN_KEY)).toBe(
+      'g-refresh-initial-secret',
+    );
+    expect(rawConn?.sync_token).toBe('sync-token-initial-1');
+    expect(rawConn?.watch_resource_id).toBe('res-watch-1');
+    expect(rawConn?.watch_channel_token_hash).not.toBe(registeredChannelToken);
+    expect(
+      await verifyChannelTokenHash(
+        registeredChannelToken,
+        String(rawConn?.watch_channel_token_hash),
+        TEST_TOKEN_KEY,
+      ),
+    ).toBe(true);
+
+    // GET /v1/calendar/connections must NEVER expose tokens or hashes
+    const listRes = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      userId: 'user-a',
+    });
+    expect(listRes.status).toBe(200);
+    const listRawText = await listRes.text();
+    expect(listRawText).not.toContain('g-access-initial-secret');
+    expect(listRawText).not.toContain('g-refresh-initial-secret');
+    expect(listRawText).not.toContain('accessTokenEncrypted');
+    expect(listRawText).not.toContain('refreshTokenEncrypted');
+    expect(listRawText).not.toContain('watchChannelTokenHash');
+    expect(listRawText).not.toContain('sync-token-initial-1');
+
+    const listBody = JSON.parse(listRawText) as ListCalendarConnectionsResult;
+    expect(listBody.googleConfigured).toBe(true);
+    expect(listBody.connections).toHaveLength(1);
+    const summary: CalendarConnectionSummary = CalendarConnectionSummarySchema.parse(
+      listBody.connections[0],
+    );
+    expect(summary.externalAccountEmail).toBe('alex@cedar.local');
+    expect(summary.calendarName).toBe('Alex Primary');
+    expect(summary.status).toBe('active');
+
+    // Synced events exist in D1 and pass domain schema validation
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const { events } = await calService.listEvents('user-a');
+    expect(events).toHaveLength(2);
+    for (const evt of events) {
+      CalendarEventSchema.parse(evt);
+      expect(evt.syncStatus).toBe('synced');
+      expect(evt.providerId).toBe('google');
+    }
+
+    // Invalid state on callback redirects to ?calendar=error
+    const badCallback = await h.request(
+      '/api/calendar/google/callback?code=abc&state=v1.tampered.sig',
+      { method: 'GET' },
+    );
+    expect(badCallback.status).toBe(302);
+    expect(badCallback.headers.get('location')).toBe(
+      'https://app.cedar.local/settings?calendar=error',
+    );
+
+    // OAuth error query param (e.g. access_denied) preserves sanitized returnUrl with ?calendar=error
+    const deniedCallback = await h.request(
+      `/api/calendar/google/callback?error=access_denied&state=${encodeURIComponent(connectBody.state)}`,
+      { method: 'GET' },
+    );
+    expect(deniedCallback.status).toBe(302);
+    expect(deniedCallback.headers.get('location')).toBe(
+      'https://app.cedar.local/calendar?view=week&calendar=error',
+    );
+  });
+
+  it('handles incremental sync, 410 Gone bounded fallback, etag loop prevention, and proactive token refresh', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-sync', 'sam@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('stale-access-token', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('valid-refresh-token', TEST_TOKEN_KEY);
+    const createdAt = h.getNow().toISOString();
+    // Expires in 30 seconds -> within 60s buffer so syncConnection must refresh proactively
+    const expiringSoon = new Date(h.getNow().getTime() + 30_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           sync_token, status, created_at, updated_at
+         ) VALUES (?, ?, 'google', ?, 'primary', 'Primary', ?, ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(
+        'conn-sync-1',
+        'user-sync',
+        'sam@cedar.local',
+        encryptedAccess,
+        encryptedRefresh,
+        expiringSoon,
+        'expired-sync-token',
+        createdAt,
+        createdAt,
+      )
+      .run();
+
+    // Seed an existing local event that will match via extendedProperties.private.cedarEventId
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const localEvent = await calService.createEvent('user-sync', {
+      title: 'Local Cedar Event',
+      startAt: '2026-12-09T14:00:00Z',
+      endAt: '2026-12-09T15:00:00Z',
+    });
+
+    // Simulate it already synced with etag '"etag-loop-1"'
+    await h.d1
+      .prepare(
+        `UPDATE calendar_events
+         SET connection_id = 'conn-sync-1', provider_id = 'google',
+             external_calendar_id = 'primary', external_event_id = 'g-loop-1',
+             external_etag = '"etag-loop-1"', sync_status = 'synced'
+         WHERE id = ? AND user_id = ?`,
+      )
+      .bind(localEvent.id, 'user-sync')
+      .run();
+
+    // Also seed an event that will be cancelled by Google
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, connection_id, title, start_at, end_at, all_day, timezone,
+           status, sync_status, provider_id, external_calendar_id, external_event_id,
+           external_etag, version, sync_seq, created_at, updated_at
+         ) VALUES (
+           'evt-to-cancel', 'user-sync', 'conn-sync-1', 'Cancelled Meeting',
+           '2026-12-11T10:00:00.000Z', '2026-12-11T11:00:00.000Z', 0, 'UTC',
+           'confirmed', 'synced', 'google', 'primary', 'g-cancel-1',
+           '"etag-cancel-old"', 1, 2, ?, ?
+         )`,
+      )
+      .bind(createdAt, createdAt)
+      .run();
+
+    let refreshCalled = false;
+    let saw410Fallback = false;
+    h.setFetchHandler((call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        refreshCalled = true;
+        return jsonResponse({
+          access_token: 'fresh-access-token',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      }
+      if (call.url.includes('/events') && call.url.includes('syncToken=expired-sync-token')) {
+        expect(call.headers.get('authorization')).toBe('Bearer fresh-access-token');
+        return jsonResponse(
+          { error: { code: 410, message: 'Sync token is no longer valid' } },
+          410,
+        );
+      }
+      if (call.url.includes('/events') && call.url.includes('singleEvents=true')) {
+        saw410Fallback = true;
+        const parsedUrl = new URL(call.url);
+        const timeMinMs = Date.parse(parsedUrl.searchParams.get('timeMin') ?? '');
+        const timeMaxMs = Date.parse(parsedUrl.searchParams.get('timeMax') ?? '');
+        const nowMs = h.getNow().getTime();
+        // Verify -30d to +180d bounded window
+        expect(Math.round((nowMs - timeMinMs) / 86_400_000)).toBe(30);
+        expect(Math.round((timeMaxMs - nowMs) / 86_400_000)).toBe(180);
+
+        return jsonResponse({
+          nextSyncToken: 'fresh-sync-token-after-410',
+          items: [
+            // Same etag + cedarEventId -> MUST be skipped (loop prevention!)
+            {
+              id: 'g-loop-1',
+              etag: '"etag-loop-1"',
+              status: 'confirmed',
+              summary: 'Local Cedar Event',
+              start: { dateTime: '2026-12-09T14:00:00Z' },
+              end: { dateTime: '2026-12-09T15:00:00Z' },
+              extendedProperties: { private: { cedarEventId: localEvent.id } },
+            },
+            // Cancelled event -> soft-deleted & status = 'cancelled'
+            {
+              id: 'g-cancel-1',
+              etag: '"etag-cancel-new"',
+              status: 'cancelled',
+            },
+            // Brand new external event -> created
+            {
+              id: 'g-new-1',
+              etag: '"etag-new-1"',
+              status: 'confirmed',
+              summary: 'Design review',
+              start: { dateTime: '2026-12-12T09:00:00Z' },
+              end: { dateTime: '2026-12-12T10:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const syncRes = await h.request('/v1/calendar/connections/conn-sync-1/sync', {
+      method: 'POST',
+      userId: 'user-sync',
+    });
+    expect(syncRes.status).toBe(200);
+    const syncBody = (await syncRes.json()) as SyncConnectionResult;
+    expect(refreshCalled).toBe(true);
+    expect(saw410Fallback).toBe(true);
+    expect(syncBody.status).toBe('active');
+    expect(syncBody.fullResyncPerformed).toBe(true);
+    expect(syncBody.created).toBe(1);
+    expect(syncBody.updated).toBe(0);
+    expect(syncBody.cancelled).toBe(1);
+    expect(syncBody.skipped).toBe(1);
+
+    // Re-encrypted fresh access token + fresh sync token persisted in D1
+    const updatedConn = await h.d1
+      .prepare('SELECT access_token_encrypted, sync_token FROM calendar_connections WHERE id = ?')
+      .bind('conn-sync-1')
+      .first<{ access_token_encrypted: string; sync_token: string }>();
+    expect(
+      await decryptSecretToken(updatedConn?.access_token_encrypted ?? '', TEST_TOKEN_KEY),
+    ).toBe('fresh-access-token');
+    expect(updatedConn?.sync_token).toBe('fresh-sync-token-after-410');
+
+    // Skipped event preserved exact version (no spurious write or duplicate)
+    const unchangedEvent = await calService.getEventById('user-sync', localEvent.id);
+    expect(unchangedEvent?.version).toBe(localEvent.version);
+
+    // Cancelled event is marked cancelled and soft-deleted
+    const cancelledRow = await h.d1
+      .prepare('SELECT status, deleted_at FROM calendar_events WHERE id = ?')
+      .bind('evt-to-cancel')
+      .first<{ status: string; deleted_at: string | null }>();
+    expect(cancelledRow?.status).toBe('cancelled');
+    expect(cancelledRow?.deleted_at).not.toBeNull();
+  });
+
+  it('pushes Cedar events to Google with cedarEventId + If-Match and prevents sync loops', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-push', 'jordan@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('push-access-token', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('push-refresh-token', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiresLater = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES ('conn-push', 'user-push', 'google', 'jordan@cedar.local', 'primary', 'Primary', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(encryptedAccess, encryptedRefresh, expiresLater, nowIso, nowIso)
+      .run();
+
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const created = await calService.createEvent('user-push', {
+      title: 'Deep work block',
+      description: 'Focus session',
+      startAt: '2026-12-10T15:00:00Z',
+      endAt: '2026-12-10T16:30:00Z',
+      timezone: 'UTC',
+    });
+
+    const connService = h.createService();
+
+    // 1. Push create (POST)
+    let postedBody: Record<string, unknown> | null = null;
+    h.setFetchHandler((call) => {
+      if (call.method === 'POST' && call.url.endsWith('/calendars/primary/events')) {
+        postedBody = JSON.parse(call.body ?? '{}') as Record<string, unknown>;
+        return jsonResponse({
+          id: 'g-created-77',
+          etag: '"etag-77-v1"',
+          status: 'confirmed',
+          updated: nowIso,
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const pushCreate = await connService.pushEventToGoogleConnections(
+      'user-push',
+      created,
+      'upsert',
+    );
+    expect(pushCreate).toEqual({
+      pushed: true,
+      status: 'synced',
+      connectionId: 'conn-push',
+      externalEventId: 'g-created-77',
+      externalEtag: '"etag-77-v1"',
+    });
+    expect(postedBody).toMatchObject({
+      summary: 'Deep work block',
+      extendedProperties: { private: { cedarEventId: created.id } },
+    });
+
+    // 2. Push update (PATCH with If-Match)
+    const syncedEvent = await calService.getEventById('user-push', created.id);
+    expect(syncedEvent?.externalEventId).toBe('g-created-77');
+    expect(syncedEvent?.externalEtag).toBe('"etag-77-v1"');
+
+    let receivedIfMatch: string | null = null;
+    h.setFetchHandler((call) => {
+      if (call.method === 'PATCH' && call.url.endsWith('/calendars/primary/events/g-created-77')) {
+        receivedIfMatch = call.headers.get('if-match');
+        return jsonResponse({
+          id: 'g-created-77',
+          etag: '"etag-77-v2"',
+          status: 'confirmed',
+          updated: nowIso,
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const updatedEvent = await calService.updateEvent('user-push', created.id, {
+      title: 'Deep work block (updated)',
+    });
+    const pushUpdate = await connService.pushEventToGoogleConnections(
+      'user-push',
+      updatedEvent,
+      'upsert',
+    );
+    expect(receivedIfMatch).toBe('"etag-77-v1"');
+    expect(pushUpdate.pushed).toBe(true);
+    expect(pushUpdate.externalEtag).toBe('"etag-77-v2"');
+
+    // 3. Push delete (DELETE)
+    let deleteCalled = false;
+    h.setFetchHandler((call) => {
+      if (call.method === 'DELETE' && call.url.endsWith('/calendars/primary/events/g-created-77')) {
+        deleteCalled = true;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    const refreshedBeforeDelete = await calService.getEventById('user-push', created.id);
+    expect(refreshedBeforeDelete).not.toBeNull();
+    if (!refreshedBeforeDelete) {
+      throw new Error('Expected synced event before delete push');
+    }
+    const pushDelete = await connService.pushEventToGoogleConnections(
+      'user-push',
+      refreshedBeforeDelete,
+      'delete',
+    );
+    expect(deleteCalled).toBe(true);
+    expect(pushDelete.pushed).toBe(true);
+    expect(pushDelete.status).toBe('synced');
+
+    // 3b. 412 Precondition Failed marks sync_status = 'conflict' cleanly without throwing
+    const conflictEvent = await calService.createEvent('user-push', {
+      title: 'ETag conflict event',
+      startAt: '2026-12-10T18:00:00Z',
+      endAt: '2026-12-10T19:00:00Z',
+    });
+    await h.d1
+      .prepare(
+        `UPDATE calendar_events
+         SET connection_id = 'conn-push', provider_id = 'google',
+             external_calendar_id = 'primary', external_event_id = 'g-conflict-1',
+             external_etag = '"etag-stale"', sync_status = 'synced'
+         WHERE id = ? AND user_id = ?`,
+      )
+      .bind(conflictEvent.id, 'user-push')
+      .run();
+    const conflictTarget = await calService.getEventById('user-push', conflictEvent.id);
+    if (!conflictTarget) {
+      throw new Error('Expected conflict target event');
+    }
+    h.setFetchHandler(() =>
+      jsonResponse({ error: { code: 412, message: 'Precondition Failed' } }, 412),
+    );
+    const conflictPush = await connService.pushEventToGoogleConnections(
+      'user-push',
+      conflictTarget,
+      'upsert',
+    );
+    expect(conflictPush.pushed).toBe(false);
+    expect(conflictPush.status).toBe('conflict');
+    expect((await calService.getEventById('user-push', conflictEvent.id))?.syncStatus).toBe(
+      'conflict',
+    );
+
+    // 4. Provider 500 error during push marks sync_status = 'failed' without throwing
+    const anotherEvent = await calService.createEvent('user-push', {
+      title: 'Resilient local event',
+      startAt: '2026-12-11T15:00:00Z',
+      endAt: '2026-12-11T16:00:00Z',
+    });
+    h.setFetchHandler(() => jsonResponse({ error: { code: 500, message: 'Backend down' } }, 500));
+    const failedPush = await connService.pushEventToGoogleConnections(
+      'user-push',
+      anotherEvent,
+      'upsert',
+    );
+    expect(failedPush.pushed).toBe(false);
+    expect(failedPush.status).toBe('failed');
+
+    const storedFailed = await calService.getEventById('user-push', anotherEvent.id);
+    expect(storedFailed?.syncStatus).toBe('failed');
+  });
+
+  it('marks connection needs_reauth cleanly when Google returns invalid_grant', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-reauth', 'taylor@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('revoked-access', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('revoked-refresh', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiredAt = new Date(h.getNow().getTime() - 10_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES ('conn-reauth', 'user-reauth', 'google', 'taylor@cedar.local', 'primary', 'Primary', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(encryptedAccess, encryptedRefresh, expiredAt, nowIso, nowIso)
+      .run();
+
+    h.setFetchHandler((call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        return jsonResponse(
+          { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' },
+          400,
+        );
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const syncRes = await h.request('/v1/calendar/connections/conn-reauth/sync', {
+      method: 'POST',
+      userId: 'user-reauth',
+    });
+    expect(syncRes.status).toBe(200);
+    const body = (await syncRes.json()) as SyncConnectionResult;
+    expect(body.status).toBe('needs_reauth');
+    expect(body.created).toBe(0);
+
+    const row = await h.d1
+      .prepare('SELECT status FROM calendar_connections WHERE id = ? AND user_id = ?')
+      .bind('conn-reauth', 'user-reauth')
+      .first<{ status: string }>();
+    expect(row?.status).toBe('needs_reauth');
+
+    // Also verify pushEventToGoogleConnections handles invalid_grant cleanly without breaking local write
+    await h.d1
+      .prepare(`UPDATE calendar_connections SET status = 'active' WHERE id = 'conn-reauth'`)
+      .run();
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const evt = await calService.createEvent('user-reauth', {
+      title: 'Push while revoked',
+      startAt: '2026-12-15T10:00:00Z',
+      endAt: '2026-12-15T11:00:00Z',
+    });
+    const pushRes = await h
+      .createService()
+      .pushEventToGoogleConnections('user-reauth', evt, 'upsert');
+    expect(pushRes).toEqual({
+      pushed: false,
+      status: 'needs_reauth',
+      connectionId: 'conn-reauth',
+    });
+    const rowAfterPush = await h.d1
+      .prepare('SELECT status FROM calendar_connections WHERE id = ? AND user_id = ?')
+      .bind('conn-reauth', 'user-reauth')
+      .first<{ status: string }>();
+    expect(rowAfterPush?.status).toBe('needs_reauth');
+    expect((await calService.getEventById('user-reauth', evt.id))?.syncStatus).toBe('failed');
+  });
+
+  it('verifies Google webhook channel tokens constant-time, skips sync state, triggers sync on exists, and renews expiring watches', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-hook', 'casey@cedar.local');
+
+    const channelSecret = 'webhook-channel-token-secret-999';
+    const channelHash = await hashChannelToken(channelSecret, TEST_TOKEN_KEY);
+    const encryptedAccess = await encryptSecretToken('hook-access-token', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('hook-refresh-token', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const tokenExpiresAt = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+    const watchExpiringSoon = new Date(h.getNow().getTime() + 6 * 3_600_000).toISOString(); // 6h (<24h)
+    const watchFresh = new Date(h.getNow().getTime() + 72 * 3_600_000).toISOString(); // 72h (>24h)
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           sync_token, watch_channel_id, watch_resource_id, watch_channel_token_hash,
+           watch_expires_at, status, created_at, updated_at
+         ) VALUES (
+           'conn-hook-1', 'user-hook', 'google', 'casey@cedar.local', 'primary',
+           'Primary', ?, ?, ?, 'hook-sync-tok', 'chan-1', 'res-1', ?, ?, 'active', ?, ?
+         )`,
+      )
+      .bind(
+        encryptedAccess,
+        encryptedRefresh,
+        tokenExpiresAt,
+        channelHash,
+        watchExpiringSoon,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, watch_channel_token_hash,
+           watch_expires_at, status, created_at, updated_at
+         ) VALUES (
+           'conn-hook-fresh', 'user-hook', 'google', 'casey@cedar.local', 'work',
+           'Work', ?, ?, ?, 'chan-fresh', 'res-fresh', ?, ?, 'active', ?, ?
+         )`,
+      )
+      .bind(
+        encryptedAccess,
+        encryptedRefresh,
+        tokenExpiresAt,
+        channelHash,
+        watchFresh,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    // Missing headers -> 401
+    const missingHeaders = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+    });
+    expect(missingHeaders.status).toBe(401);
+
+    // Wrong channel token -> 401
+    const wrongToken = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+      headers: {
+        'X-Goog-Channel-Id': 'chan-1',
+        'X-Goog-Channel-Token': 'wrong-token',
+        'X-Goog-Resource-State': 'exists',
+      },
+    });
+    expect(wrongToken.status).toBe(401);
+
+    // Valid token with resourceState='sync' -> 200 without triggering incremental sync
+    let eventsSyncCount = 0;
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/events/watch')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'res-renewed-1',
+          expiration: String(h.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      if (call.url.includes('/events')) {
+        eventsSyncCount += 1;
+        return jsonResponse({
+          nextSyncToken: 'hook-sync-tok-2',
+          items: [
+            {
+              id: 'g-webhook-evt-1',
+              etag: '"etag-wh-1"',
+              status: 'confirmed',
+              summary: 'Webhook pushed meeting',
+              start: { dateTime: '2026-12-13T18:00:00Z' },
+              end: { dateTime: '2026-12-13T19:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const syncHandshake = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+      headers: {
+        'X-Goog-Channel-Id': 'chan-1',
+        'X-Goog-Channel-Token': channelSecret,
+        'X-Goog-Resource-State': 'sync',
+      },
+    });
+    expect(syncHandshake.status).toBe(200);
+    expect(await syncHandshake.json()).toMatchObject({
+      received: true,
+      synced: false,
+      connectionId: 'conn-hook-1',
+      resourceState: 'sync',
+    });
+    expect(eventsSyncCount).toBe(0);
+
+    // Valid token with resourceState='exists' -> triggers incremental sync
+    const existsNotification = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+      headers: {
+        'X-Goog-Channel-Id': 'chan-1',
+        'X-Goog-Channel-Token': channelSecret,
+        'X-Goog-Resource-State': 'exists',
+      },
+    });
+    expect(existsNotification.status).toBe(200);
+    expect(await existsNotification.json()).toMatchObject({
+      received: true,
+      synced: true,
+      connectionId: 'conn-hook-1',
+    });
+    expect(eventsSyncCount).toBe(1);
+
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const { events } = await calService.listEvents('user-hook');
+    expect(events.map((e) => e.title)).toContain('Webhook pushed meeting');
+
+    // Cron renewal renews only the channel expiring within 24h (conn-hook-1), leaving conn-hook-fresh untouched
+    const service = h.createService();
+    const renewResult = await service.renewExpiringWatchChannels(h.getNow());
+    expect(renewResult).toEqual({
+      checked: 1,
+      renewed: 1,
+      needsReauth: 0,
+      failed: 0,
+    });
+
+    const renewedRow = await h.d1
+      .prepare('SELECT watch_resource_id, watch_channel_id FROM calendar_connections WHERE id = ?')
+      .bind('conn-hook-1')
+      .first<{ watch_resource_id: string; watch_channel_id: string }>();
+    expect(renewedRow?.watch_resource_id).toBe('res-renewed-1');
+    expect(renewedRow?.watch_channel_id).not.toBe('chan-1');
+  });
+
+  it('revokes token best-effort on disconnect, soft-deletes connection, and enforces strict userId isolation', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-owner', 'owner@cedar.local');
+    await seedUser(h.d1, 'user-other', 'other@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('owner-access', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('owner-refresh-to-revoke', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiresAt = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES ('conn-owner', 'user-owner', 'google', 'owner@cedar.local', 'primary', 'Owner', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(encryptedAccess, encryptedRefresh, expiresAt, nowIso, nowIso)
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES ('conn-other', 'user-other', 'google', 'other@cedar.local', 'primary', 'Other', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(encryptedAccess, encryptedRefresh, expiresAt, nowIso, nowIso)
+      .run();
+
+    // User B cannot see, sync, or delete User A's connection
+    const otherListRes = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      userId: 'user-other',
+    });
+    const otherList = (await otherListRes.json()) as ListCalendarConnectionsResult;
+    expect(otherList.connections.map((c) => c.id)).toEqual(['conn-other']);
+
+    const crossSync = await h.request('/v1/calendar/connections/conn-owner/sync', {
+      method: 'POST',
+      userId: 'user-other',
+    });
+    expect(crossSync.status).toBe(404);
+
+    const crossDelete = await h.request('/v1/calendar/connections/conn-owner', {
+      method: 'DELETE',
+      userId: 'user-other',
+    });
+    expect(crossDelete.status).toBe(404);
+
+    // Syncing User B with an external event carrying User A's cedarEventId MUST NOT modify User A's event
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const ownerEvent = await calService.createEvent('user-owner', {
+      title: 'Private Owner Event',
+      startAt: '2026-12-14T10:00:00Z',
+      endAt: '2026-12-14T11:00:00Z',
+    });
+
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/events')) {
+        return jsonResponse({
+          nextSyncToken: 'other-sync-1',
+          items: [
+            {
+              id: 'g-spoof-1',
+              etag: '"etag-spoof-1"',
+              status: 'confirmed',
+              summary: 'Hijacked Title Attempt',
+              start: { dateTime: '2026-12-14T10:00:00Z' },
+              end: { dateTime: '2026-12-14T11:00:00Z' },
+              extendedProperties: { private: { cedarEventId: ownerEvent.id } },
+            },
+          ],
+        });
+      }
+      if (call.url === 'https://oauth2.googleapis.com/revoke') {
+        return new Response('', { status: 200 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const otherSyncRes = await h.request('/v1/calendar/connections/conn-other/sync', {
+      method: 'POST',
+      userId: 'user-other',
+    });
+    expect(otherSyncRes.status).toBe(200);
+
+    // Owner's event remains completely untouched
+    const ownerEventAfter = await calService.getEventById('user-owner', ownerEvent.id);
+    expect(ownerEventAfter?.title).toBe('Private Owner Event');
+
+    // Disconnect revokes refresh token and soft-deletes connection + scrubs tokens
+    let revokedBody: string | null = null;
+    h.setFetchHandler((call) => {
+      if (call.url === 'https://oauth2.googleapis.com/revoke') {
+        revokedBody = call.body;
+        return new Response('', { status: 200 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const disconnectRes = await h.request('/v1/calendar/connections/conn-owner', {
+      method: 'DELETE',
+      userId: 'user-owner',
+    });
+    expect(disconnectRes.status).toBe(200);
+    const disconnectBody = (await disconnectRes.json()) as DisconnectConnectionResult;
+    expect(disconnectBody).toEqual({
+      disconnected: true,
+      deleted: true,
+      id: 'conn-owner',
+      revoked: true,
+    });
+    expect(revokedBody).toBe('token=owner-refresh-to-revoke');
+
+    const afterDisconnect = await h.d1
+      .prepare(
+        'SELECT status, deleted_at, access_token_encrypted, refresh_token_encrypted FROM calendar_connections WHERE id = ?',
+      )
+      .bind('conn-owner')
+      .first<{
+        status: string;
+        deleted_at: string | null;
+        access_token_encrypted: string;
+        refresh_token_encrypted: string | null;
+      }>();
+    expect(afterDisconnect?.status).toBe('disconnected');
+    expect(afterDisconnect?.deleted_at).not.toBeNull();
+    expect(afterDisconnect?.access_token_encrypted).toBe('');
+    expect(afterDisconnect?.refresh_token_encrypted).toBeNull();
+
+    // Disconnected connection no longer appears in listConnections
+    const ownerListAfterRes = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      userId: 'user-owner',
+    });
+    const ownerListAfter = (await ownerListAfterRes.json()) as ListCalendarConnectionsResult;
+    expect(ownerListAfter.connections).toHaveLength(0);
+
+    // Best-effort disconnect still succeeds even if Google revoke endpoint returns 400
+    h.setFetchHandler(() => jsonResponse({ error: 'invalid_token' }, 400));
+    const bestEffortRes = await h.request('/v1/calendar/connections/conn-other', {
+      method: 'DELETE',
+      userId: 'user-other',
+    });
+    expect(bestEffortRes.status).toBe(200);
+    expect(await bestEffortRes.json()).toEqual({
+      disconnected: true,
+      deleted: true,
+      id: 'conn-other',
+      revoked: false,
+    });
+  });
+
+  it('queries Google freeBusy through GoogleCalendarAdapter', async () => {
+    const adapter = createGoogleCalendarAdapter({
+      fetch: async (input, init) => {
+        expect(String(input)).toBe('https://www.googleapis.com/calendar/v3/freeBusy');
+        expect(init?.method).toBe('POST');
+        return jsonResponse({
+          calendars: {
+            primary: {
+              busy: [
+                { start: '2026-12-08T10:00:00Z', end: '2026-12-08T11:30:00Z' },
+                { start: '2026-12-08T14:00:00Z', end: '2026-12-08T15:00:00Z' },
+              ],
+            },
+          },
+        });
+      },
+    });
+
+    const slots = await adapter.getFreeBusy(
+      {
+        id: 'conn-fb',
+        userId: 'user-fb',
+        providerId: 'google',
+        externalCalendarId: 'primary',
+        accessToken: 'fb-access-token',
+      },
+      '2026-12-08T08:00:00Z',
+      '2026-12-08T18:00:00Z',
+    );
+
+    expect(slots).toEqual([
+      { startAt: '2026-12-08T10:00:00.000Z', endAt: '2026-12-08T11:30:00.000Z' },
+      { startAt: '2026-12-08T14:00:00.000Z', endAt: '2026-12-08T15:00:00.000Z' },
+    ]);
+  });
+});

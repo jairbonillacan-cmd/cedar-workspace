@@ -189,6 +189,27 @@ describe('resolveAppEnv', () => {
     expect(env.turnstileSiteKey).toBe('1x00000000000000000000AA');
     expect(env.vapidPublicKey).toBe('BN-test-vapid-key');
   });
+
+  it('resolves same-origin empty apiUrl in production when VITE_API_URL is missing or blank', () => {
+    expect(resolveAppEnv({ PROD: true }).apiUrl).toBe('');
+    expect(resolveAppEnv({ PROD: true, VITE_API_URL: '' }).apiUrl).toBe('');
+    expect(resolveAppEnv({ PROD: true, VITE_API_URL: '   ' }).apiUrl).toBe('');
+  });
+
+  it('resolves same-origin empty apiUrl when VITE_API_URL is "same-origin" case-insensitively', () => {
+    expect(resolveAppEnv({ VITE_API_URL: 'same-origin' }).apiUrl).toBe('');
+    expect(resolveAppEnv({ VITE_API_URL: '  SAME-ORIGIN  ', PROD: false }).apiUrl).toBe('');
+    expect(resolveAppEnv({ VITE_API_URL: 'Same-Origin', PROD: true }).apiUrl).toBe('');
+  });
+
+  it('allows an explicit VITE_API_URL to override both PROD and same-origin defaults', () => {
+    const env = resolveAppEnv({
+      PROD: true,
+      VITE_API_URL: ' https://api.example.com/// ',
+    });
+
+    expect(env.apiUrl).toBe('https://api.example.com');
+  });
 });
 
 describe('ThemeProvider and useTheme', () => {

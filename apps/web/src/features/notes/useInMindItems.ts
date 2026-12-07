@@ -1,0 +1,607 @@
+import type { CreateInMindInput, InMindItem, InMindStatus } from '@cedar/api-client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useOptionalAuth } from '../../lib/auth-context';
+import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
+
+export interface WorkspaceInMindItem {
+  readonly id: string;
+  readonly title: string;
+  readonly context: string | null;
+  readonly status: InMindStatus;
+  readonly nudgeIntervalDays: number;
+  readonly nextNudgeAt: string | null;
+  readonly nudgeCount: number;
+  readonly ignoredNudgeCount: number;
+  readonly sourceNoteId: string | null;
+  readonly sourceQuote: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateWorkspaceInMindInput {
+  readonly title: string;
+  readonly context?: string | null;
+  readonly nudgeIntervalDays?: number;
+  readonly sourceNoteId?: string | null;
+  readonly sourceQuote?: string | null;
+}
+
+export interface UseInMindItemsResult {
+  readonly items: readonly WorkspaceInMindItem[];
+  readonly isLoading: boolean;
+  readonly refresh: () => Promise<void>;
+  readonly addItem: (input: CreateWorkspaceInMindInput) => WorkspaceInMindItem | null;
+  readonly scheduleToday: (itemId: string, dueAt?: string) => Promise<void>;
+  readonly snoozeItem: (itemId: string, days?: number) => Promise<void>;
+  readonly completeItem: (itemId: string) => Promise<void>;
+  readonly deleteItem: (itemId: string) => Promise<void>;
+}
+
+export const IN_MIND_STORAGE_PREFIX = 'cedar-workspace-inmind-v1';
+export const IN_MIND_SYNC_EVENT = 'cedar-workspace-inmind-updated';
+
+const DEFAULT_NUDGE_INTERVAL_DAYS = 3;
+const MS_PER_DAY = 86_400_000;
+const VALID_IN_MIND_STATUSES: readonly InMindStatus[] = [
+  'proposed',
+  'active',
+  'snoozed',
+  'scheduled',
+  'done',
+  'archived',
+  'dismissed',
+];
+
+function buildInMindStorageKey(userId: string): string {
+  return `${IN_MIND_STORAGE_PREFIX}:${userId || 'local'}`;
+}
+
+export function generateInMindId(prefix = 'inmind'): string {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.randomUUID === 'function'
+  ) {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isInMindStatus(value: unknown): value is InMindStatus {
+  return typeof value === 'string' && (VALID_IN_MIND_STATUSES as readonly string[]).includes(value);
+}
+
+function isOpenInMindStatus(status: InMindStatus): boolean {
+  return status === 'proposed' || status === 'active' || status === 'snoozed';
+}
+
+function clampNudgeIntervalDays(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_NUDGE_INTERVAL_DAYS;
+  }
+  return Math.max(1, Math.min(60, Math.round(value)));
+}
+
+function sanitizeInMindItem(raw: unknown): WorkspaceInMindItem | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  if (typeof raw.id !== 'string' || typeof raw.title !== 'string') {
+    return null;
+  }
+  const title = raw.title.trim();
+  if (title.length === 0) {
+    return null;
+  }
+
+  const status: InMindStatus = isInMindStatus(raw.status) ? raw.status : 'active';
+  const now = new Date().toISOString();
+
+  return {
+    id: raw.id,
+    title,
+    context: typeof raw.context === 'string' && raw.context.trim().length > 0 ? raw.context : null,
+    status,
+    nudgeIntervalDays: clampNudgeIntervalDays(
+      typeof raw.nudgeIntervalDays === 'number' ? raw.nudgeIntervalDays : undefined,
+    ),
+    nextNudgeAt:
+      typeof raw.nextNudgeAt === 'string' && raw.nextNudgeAt.trim().length > 0
+        ? raw.nextNudgeAt
+        : null,
+    nudgeCount:
+      typeof raw.nudgeCount === 'number' && Number.isFinite(raw.nudgeCount) && raw.nudgeCount >= 0
+        ? Math.trunc(raw.nudgeCount)
+        : 0,
+    ignoredNudgeCount:
+      typeof raw.ignoredNudgeCount === 'number' &&
+      Number.isFinite(raw.ignoredNudgeCount) &&
+      raw.ignoredNudgeCount >= 0
+        ? Math.trunc(raw.ignoredNudgeCount)
+        : 0,
+    sourceNoteId: typeof raw.sourceNoteId === 'string' ? raw.sourceNoteId : null,
+    sourceQuote:
+      typeof raw.sourceQuote === 'string' && raw.sourceQuote.trim().length > 0
+        ? raw.sourceQuote.trim()
+        : null,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
+  };
+}
+
+function dedupeInMindItems(items: readonly WorkspaceInMindItem[]): WorkspaceInMindItem[] {
+  const seen = new Set<string>();
+  const deduped: WorkspaceInMindItem[] = [];
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      deduped.push(item);
+    }
+  }
+  return deduped;
+}
+
+function mapApiInMindToWorkspace(item: InMindItem): WorkspaceInMindItem {
+  return {
+    id: item.id,
+    title: item.title.trim(),
+    context:
+      typeof item.context === 'string' && item.context.trim().length > 0 ? item.context : null,
+    status: item.status,
+    nudgeIntervalDays: clampNudgeIntervalDays(item.nudgeIntervalDays),
+    nextNudgeAt: item.nextNudgeAt ?? null,
+    nudgeCount: item.nudgeCount,
+    ignoredNudgeCount: item.ignoredNudgeCount,
+    sourceNoteId: item.sourceNoteId ?? null,
+    sourceQuote:
+      typeof item.sourceQuote === 'string' && item.sourceQuote.trim().length > 0
+        ? item.sourceQuote.trim()
+        : null,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+export function readStoredInMindItems(userId: string): WorkspaceInMindItem[] {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(buildInMindStorageKey(userId));
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const results: WorkspaceInMindItem[] = [];
+    for (const entry of parsed) {
+      const sanitized = sanitizeInMindItem(entry);
+      if (sanitized && isOpenInMindStatus(sanitized.status) && !seen.has(sanitized.id)) {
+        seen.add(sanitized.id);
+        results.push(sanitized);
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export function writeStoredInMindItems(
+  userId: string,
+  items: readonly WorkspaceInMindItem[],
+): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const key = buildInMindStorageKey(userId);
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items));
+    window.dispatchEvent(new CustomEvent(IN_MIND_SYNC_EVENT, { detail: { key } }));
+  } catch {
+    // Ignore storage write errors in restricted browsing modes.
+  }
+}
+
+export function useInMindItems(userId: string): UseInMindItemsResult {
+  const auth = useOptionalAuth();
+  const clients = useOptionalClients();
+  const isRemoteEnabled = Boolean(
+    auth?.status === 'authenticated' &&
+      auth.user?.id &&
+      userId === auth.user.id &&
+      clients?.apiClient,
+  );
+  const apiClient = isRemoteEnabled ? (clients?.apiClient ?? null) : null;
+
+  const storageKey = buildInMindStorageKey(userId);
+  const [items, setItems] = useState<WorkspaceInMindItem[]>(() => readStoredInMindItems(userId));
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+
+  const mountedRef = useRef(true);
+  const activeUserIdRef = useRef(userId);
+  activeUserIdRef.current = userId;
+  const isRemoteEnabledRef = useRef(isRemoteEnabled);
+  isRemoteEnabledRef.current = isRemoteEnabled;
+  const mutationEpochRef = useRef(0);
+  const itemIdAliasRef = useRef<Map<string, string>>(new Map());
+  const closedItemIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    itemIdAliasRef.current.clear();
+    closedItemIdsRef.current.clear();
+    setItems(readStoredInMindItems(userId));
+  }, [userId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === storageKey) {
+        setItems(readStoredInMindItems(userId));
+      }
+    };
+    const handleInternalSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      if (!detail?.key || detail.key === storageKey) {
+        setItems(readStoredInMindItems(userId));
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(IN_MIND_SYNC_EVENT, handleInternalSync);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(IN_MIND_SYNC_EVENT, handleInternalSync);
+    };
+  }, [storageKey, userId]);
+
+  // StrictMode-safe commit: computes next state outside setState before persisting.
+  const commitItemsForUser = useCallback(
+    (
+      targetUserId: string,
+      updater: (previous: readonly WorkspaceInMindItem[]) => WorkspaceInMindItem[],
+    ): WorkspaceInMindItem[] => {
+      const current = readStoredInMindItems(targetUserId);
+      const deduped = dedupeInMindItems(updater(current)).filter((item) =>
+        isOpenInMindStatus(item.status),
+      );
+      setItems(deduped);
+      writeStoredInMindItems(targetUserId, deduped);
+      return deduped;
+    },
+    [],
+  );
+
+  const commitItems = useCallback(
+    (updater: (previous: readonly WorkspaceInMindItem[]) => WorkspaceInMindItem[]) => {
+      return commitItemsForUser(userId, updater);
+    },
+    [commitItemsForUser, userId],
+  );
+
+  const refreshInternal = useCallback(
+    async (isCancelled?: () => boolean): Promise<void> => {
+      if (!apiClient) {
+        setItems(readStoredInMindItems(userId));
+        return;
+      }
+
+      const targetUserId = userId;
+      const requestEpoch = mutationEpochRef.current;
+      if (mountedRef.current) {
+        setIsLoading(true);
+      }
+
+      try {
+        const response = await apiClient.inMind.list({ status: 'open' });
+        if (
+          isCancelled?.() ||
+          !mountedRef.current ||
+          activeUserIdRef.current !== targetUserId ||
+          !isRemoteEnabledRef.current
+        ) {
+          return;
+        }
+        if (mutationEpochRef.current !== requestEpoch) {
+          return;
+        }
+
+        const mapped = dedupeInMindItems(
+          response.items
+            .filter((entry) => entry.deletedAt === null && isOpenInMindStatus(entry.status))
+            .map(mapApiInMindToWorkspace),
+        );
+        setItems(mapped);
+        writeStoredInMindItems(targetUserId, mapped);
+      } catch {
+        // Keep optimistic/cached local items intact when offline or unreachable.
+      } finally {
+        if (!isCancelled?.() && mountedRef.current && activeUserIdRef.current === targetUserId) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [apiClient, userId],
+  );
+
+  const refresh = useCallback(async (): Promise<void> => {
+    await refreshInternal();
+  }, [refreshInternal]);
+
+  useEffect(() => {
+    if (!apiClient) {
+      setIsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    void refreshInternal(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, refreshInternal]);
+
+  useEffect(() => {
+    if (!apiClient || typeof window === 'undefined') {
+      return;
+    }
+    const handleLiveHint = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail;
+      if (!detail || detail.type !== 'SYNC_HINT') {
+        return;
+      }
+      if (detail.entityType === 'in_mind') {
+        void refreshInternal();
+      }
+    };
+
+    window.addEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+    return () => {
+      window.removeEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+    };
+  }, [apiClient, refreshInternal]);
+
+  const addItem = useCallback(
+    (input: CreateWorkspaceInMindInput): WorkspaceInMindItem | null => {
+      const cleanTitle = input.title.trim();
+      if (cleanTitle.length === 0) {
+        return null;
+      }
+
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const targetUserId = userId;
+      const nudgeIntervalDays = clampNudgeIntervalDays(input.nudgeIntervalDays);
+      const nextItem: WorkspaceInMindItem = {
+        id: generateInMindId('inmind'),
+        title: cleanTitle,
+        context: input.context?.trim() ? input.context.trim() : null,
+        status: 'active',
+        nudgeIntervalDays,
+        nextNudgeAt: new Date(nowMs + nudgeIntervalDays * MS_PER_DAY).toISOString(),
+        nudgeCount: 0,
+        ignoredNudgeCount: 0,
+        sourceNoteId: input.sourceNoteId ?? null,
+        sourceQuote: input.sourceQuote?.trim() ? input.sourceQuote.trim() : null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      mutationEpochRef.current += 1;
+      commitItems((previous) => [nextItem, ...previous]);
+
+      if (apiClient) {
+        const payload: CreateInMindInput = {
+          id: nextItem.id,
+          title: nextItem.title,
+          context: nextItem.context,
+          nudgeIntervalDays: nextItem.nudgeIntervalDays,
+          sourceNoteId: nextItem.sourceNoteId,
+          sourceQuote: nextItem.sourceQuote,
+        };
+
+        void apiClient.inMind
+          .create(payload)
+          .then((created) => {
+            if (
+              !mountedRef.current ||
+              activeUserIdRef.current !== targetUserId ||
+              !isRemoteEnabledRef.current
+            ) {
+              return;
+            }
+            if (closedItemIdsRef.current.has(nextItem.id)) {
+              return;
+            }
+            if (created.id !== nextItem.id) {
+              itemIdAliasRef.current.set(nextItem.id, created.id);
+            }
+
+            commitItemsForUser(targetUserId, (previous) => {
+              const existing = previous.find(
+                (entry) => entry.id === nextItem.id || entry.id === created.id,
+              );
+              if (!existing) {
+                return [...previous];
+              }
+              if (existing.updatedAt !== nextItem.updatedAt) {
+                const merged: WorkspaceInMindItem = { ...existing, id: created.id };
+                return previous.map((entry) => (entry.id === existing.id ? merged : entry));
+              }
+              const mapped = mapApiInMindToWorkspace(created);
+              return previous.map((entry) => (entry.id === existing.id ? mapped : entry));
+            });
+          })
+          .catch(() => {
+            // Retain optimistic local item when offline.
+          });
+      }
+
+      return nextItem;
+    },
+    [apiClient, commitItems, commitItemsForUser, userId],
+  );
+
+  const scheduleToday = useCallback(
+    async (itemId: string, dueAt?: string): Promise<void> => {
+      const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      closedItemIdsRef.current.add(itemId);
+      closedItemIdsRef.current.add(remoteId);
+      mutationEpochRef.current += 1;
+      commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
+
+      if (!apiClient) {
+        return;
+      }
+
+      try {
+        const response = await apiClient.inMind.scheduleToday(
+          remoteId,
+          dueAt !== undefined ? { dueAt } : undefined,
+        );
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(
+            new CustomEvent(LIVE_HINT_EVENT_NAME, {
+              detail: {
+                type: 'SYNC_HINT',
+                seq: response.task.syncSeq,
+                entityType: 'task',
+                entityId: response.task.id,
+              },
+            }),
+          );
+        }
+      } catch {
+        // Keep optimistic local removal when offline.
+      }
+    },
+    [apiClient, commitItems],
+  );
+
+  const snoozeItem = useCallback(
+    async (itemId: string, days?: number): Promise<void> => {
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const targetUserId = userId;
+      const current = readStoredInMindItems(targetUserId);
+      const existing = current.find((entry) => entry.id === itemId);
+      const effectiveDays = clampNudgeIntervalDays(days ?? existing?.nudgeIntervalDays);
+      const nextNudgeAt = new Date(nowMs + effectiveDays * MS_PER_DAY).toISOString();
+
+      mutationEpochRef.current += 1;
+      commitItems((previous) =>
+        previous.map((entry) =>
+          entry.id === itemId
+            ? {
+                ...entry,
+                status: 'snoozed',
+                nudgeIntervalDays: effectiveDays,
+                nextNudgeAt,
+                updatedAt: now,
+              }
+            : entry,
+        ),
+      );
+
+      if (!apiClient) {
+        return;
+      }
+
+      const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      try {
+        const updated = await apiClient.inMind.snooze(
+          remoteId,
+          days !== undefined ? { days: effectiveDays } : undefined,
+        );
+        if (
+          !mountedRef.current ||
+          activeUserIdRef.current !== targetUserId ||
+          !isRemoteEnabledRef.current
+        ) {
+          return;
+        }
+        commitItemsForUser(targetUserId, (previous) =>
+          previous.map((entry) => {
+            if (entry.id !== itemId && entry.id !== updated.id) {
+              return entry;
+            }
+            if (entry.updatedAt !== now) {
+              return entry;
+            }
+            return mapApiInMindToWorkspace(updated);
+          }),
+        );
+      } catch {
+        // Keep optimistic snooze state when offline.
+      }
+    },
+    [apiClient, commitItems, commitItemsForUser, userId],
+  );
+
+  const completeItem = useCallback(
+    async (itemId: string): Promise<void> => {
+      const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      closedItemIdsRef.current.add(itemId);
+      closedItemIdsRef.current.add(remoteId);
+      mutationEpochRef.current += 1;
+      commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
+
+      if (!apiClient) {
+        return;
+      }
+
+      try {
+        await apiClient.inMind.complete(remoteId);
+      } catch {
+        // Keep optimistic completion when offline.
+      }
+    },
+    [apiClient, commitItems],
+  );
+
+  const deleteItem = useCallback(
+    async (itemId: string): Promise<void> => {
+      const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      closedItemIdsRef.current.add(itemId);
+      closedItemIdsRef.current.add(remoteId);
+      mutationEpochRef.current += 1;
+      commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
+
+      if (!apiClient) {
+        return;
+      }
+
+      try {
+        await apiClient.inMind.delete(remoteId);
+      } catch {
+        // Keep optimistic deletion when offline.
+      }
+    },
+    [apiClient, commitItems],
+  );
+
+  return {
+    items,
+    isLoading,
+    refresh,
+    addItem,
+    scheduleToday,
+    snoozeItem,
+    completeItem,
+    deleteItem,
+  };
+}

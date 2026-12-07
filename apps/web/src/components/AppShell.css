@@ -146,9 +146,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-3);
-    padding-inline-start: max(var(--space-4), env(safe-area-inset-left, 0px));
-    padding-inline-end: max(var(--space-4), env(safe-area-inset-right, 0px));
+    gap: var(--space-2);
+    max-width: 100%;
+    padding-inline-start: max(var(--space-3), env(safe-area-inset-left, 0px));
+    padding-inline-end: max(var(--space-3), env(safe-area-inset-right, 0px));
   }
 
   .cedar-shell__mobile-dock {
@@ -199,10 +200,38 @@
     justify-content: center;
   }
 
+  .cedar-shell__mobile-notifications-anchor,
   .cedar-shell__mobile-options-anchor {
     pointer-events: auto;
     display: inline-flex;
     flex-shrink: 0;
+  }
+
+  .cedar-shell__mobile-notifications-btn {
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    box-shadow: var(--shadow-pill);
+  }
+
+  .cedar-shell__mobile-notifications-btn .cedar-notifications-trigger__icon {
+    opacity: 1;
+  }
+
+  .cedar-shell__mobile-notifications-btn .cedar-notifications-trigger__dot {
+    inset-block-start: 0.875rem;
+    inset-inline-end: 0.875rem;
+    box-shadow: 0 0 0 2px var(--bg-surface);
+  }
+
+  .cedar-shell__mobile-notifications-btn[data-state="open"],
+  .cedar-shell__mobile-notifications-btn[aria-expanded="true"] {
+    border-radius: var(--radius-control);
+    background-color: var(--bg-surface-high);
+    color: var(--text-primary);
   }
 
   .cedar-shell__mobile-options-btn {
@@ -228,6 +257,29 @@
   .cedar-shell__mobile-options-btn:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (max-width: 374px) {
+    .cedar-shell__mobile-dock {
+      height: 3rem;
+      padding: var(--space-1);
+    }
+
+    .cedar-shell__dock-link[aria-current="page"] {
+      min-width: 3.25rem;
+      padding-inline: var(--space-4);
+    }
+
+    .cedar-shell__mobile-notifications-btn,
+    .cedar-shell__mobile-options-btn {
+      width: 3rem;
+      height: 3rem;
+    }
+
+    .cedar-shell__mobile-notifications-btn .cedar-notifications-trigger__dot {
+      inset-block-start: 0.6875rem;
+      inset-inline-end: 0.6875rem;
+    }
   }
 
   /* ── Desktop Editorial Layout (>= 768px) ─────────────────────── */
@@ -295,8 +347,12 @@
         var(--ease-out);
     }
 
-    .cedar-shell__search-btn {
+    .cedar-shell__utility-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
       margin-inline-start: auto;
+      flex-shrink: 0;
     }
 
     .cedar-shell__collapse-btn:focus-visible,
@@ -358,14 +414,53 @@
 
     .cedar-shell__nav-link[aria-current="page"] {
       opacity: 1;
-      font-weight: var(--font-weight-semibold);
       transform: scale(1.06);
     }
 
+    /* The active weight eases in: a SemiBold copy of the label (pseudo-element,
+       so the text isn't duplicated for tests or assistive tech) crossfades over
+       the Medium text, reading as the weight thickening rather than snapping. */
     .cedar-shell__nav-label {
+      position: relative;
       display: block;
       white-space: nowrap;
       overflow: visible;
+      transition: color 260ms var(--ease-out);
+    }
+
+    .cedar-shell__nav-label::after {
+      content: attr(data-label);
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      font-weight: var(--font-weight-semibold);
+      /* DM Sans 600 runs ~0.014em/glyph wider than 500 (measured on every nav
+         label, es + en); tighten it so both layers' glyphs line up — no ghosting
+         mid-crossfade. */
+      letter-spacing: calc(-0.025em - 0.014em);
+      color: var(--text-primary);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 260ms var(--ease-out);
+    }
+
+    .cedar-shell__nav-link[aria-current="page"] .cedar-shell__nav-label {
+      color: transparent;
+    }
+
+    .cedar-shell__nav-link[aria-current="page"] .cedar-shell__nav-label::after {
+      opacity: 1;
+    }
+
+    @media (forced-colors: active) {
+      .cedar-shell__nav-label::after {
+        content: none;
+      }
+
+      .cedar-shell__nav-link[aria-current="page"] .cedar-shell__nav-label {
+        color: inherit;
+        font-weight: var(--font-weight-semibold);
+      }
     }
 
     /* Bare quiet text trigger for Opciones — zero box, zero bottom bar */
@@ -470,6 +565,11 @@
       color: var(--text-primary);
     }
 
+    .cedar-shell__mobile-notifications-btn:hover {
+      background-color: var(--bg-surface-low);
+      color: var(--text-primary);
+    }
+
     .cedar-shell__mobile-options-btn:hover {
       background-color: var(--action-primary-hover);
     }
@@ -485,7 +585,8 @@
     .cedar-shell__nav-link,
     .cedar-shell__options-btn,
     .cedar-shell__sync-pill,
-    .cedar-shell__dock-link {
+    .cedar-shell__dock-link,
+    .cedar-shell__mobile-notifications-btn {
       transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
     }
 
@@ -509,7 +610,8 @@
   [data-reduce-motion="true"] .cedar-shell__nav-link,
   [data-reduce-motion="true"] .cedar-shell__options-btn,
   [data-reduce-motion="true"] .cedar-shell__sync-pill,
-  [data-reduce-motion="true"] .cedar-shell__dock-link {
+  [data-reduce-motion="true"] .cedar-shell__dock-link,
+  [data-reduce-motion="true"] .cedar-shell__mobile-notifications-btn {
     transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
   }
 
@@ -534,6 +636,7 @@
     .cedar-shell__nav-link,
     .cedar-shell__options-btn,
     .cedar-shell__mobile-dock,
+    .cedar-shell__mobile-notifications-btn,
     .cedar-shell__mobile-options-btn {
       opacity: 1;
     }

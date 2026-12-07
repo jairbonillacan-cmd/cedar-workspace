@@ -21,7 +21,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import { SelectionPill } from '../../components/morph';
+import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
   type CreateWorkspaceTaskInput,
@@ -37,6 +48,59 @@ import {
 } from './useWorkspaceTasks';
 
 export type TaskDockMode = null | 'create' | 'filters' | 'archived';
+
+const CHIP_RADIUS = 10;
+const CHECK_POP = {
+  initial: { opacity: 0, scale: 0.4, width: 0, marginRight: 0 },
+  animate: { opacity: 1, scale: 1, width: 13, marginRight: 6 },
+  exit: { opacity: 0, scale: 0.4, width: 0, marginRight: 0 },
+  transition: { type: 'spring', stiffness: 520, damping: 34 },
+} as const;
+
+interface DockChoiceChipsProps<Value extends string> {
+  readonly groupId: string;
+  readonly value: Value;
+  readonly onChange: (next: Value) => void;
+  readonly options: ReadonlyArray<readonly [Value, string]>;
+}
+
+/** Single-choice chip row; the selected highlight glides between chips. */
+function DockChoiceChips<Value extends string>({
+  groupId,
+  value,
+  onChange,
+  options,
+}: DockChoiceChipsProps<Value>): ReactNode {
+  return (
+    <LayoutGroup id={groupId}>
+      <div className="cedar-dock-chip-wrap">
+        {options.map(([optionValue, label]) => {
+          const active = value === optionValue;
+          return (
+            <button
+              key={optionValue}
+              type="button"
+              aria-pressed={active}
+              data-selected={active ? 'true' : undefined}
+              className="cedar-dock-chip cedar-pressable"
+              onClick={() => onChange(optionValue)}
+            >
+              {active ? <SelectionPill layoutId="chip-pill" radius={CHIP_RADIUS} /> : null}
+              <AnimatePresence initial={false}>
+                {active ? (
+                  <motion.span key="check" className="cedar-dock-chip__check" {...CHECK_POP}>
+                    <Check size={13} strokeWidth={1.75} aria-hidden="true" />
+                  </motion.span>
+                ) : null}
+              </AnimatePresence>
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </LayoutGroup>
+  );
+}
 
 export interface TaskSideDockProps {
   readonly mode: TaskDockMode;
@@ -95,6 +159,7 @@ export function TaskSideDock({
 }: TaskSideDockProps): ReactNode {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const subtaskInputRef = useRef<HTMLInputElement | null>(null);
+  const chipGroupId = useId();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -230,6 +295,9 @@ export function TaskSideDock({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isEscapeOwnedByLayerAbove(event)) {
+          return;
+        }
         event.stopPropagation();
         onClose();
       }
@@ -638,125 +706,68 @@ export function TaskSideDock({
           <div className="cedar-dock-panel__body cedar-scroll-contain">
             <div className="cedar-dock-section">
               <span className="cedar-dock-caption">{copy.groupByHeading}</span>
-              <div className="cedar-dock-chip-wrap">
-                {(
-                  [
-                    ['none', copy.groupNone],
-                    ['tag', copy.groupTag],
-                    ['priority', copy.groupPriority],
-                    ['status', copy.groupStatus],
-                  ] as const
-                ).map(([val, label]) => {
-                  const active = groupBy === val;
-                  return (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={active}
-                      data-selected={active ? 'true' : undefined}
-                      className="cedar-dock-chip cedar-pressable"
-                      onClick={() => onGroupByChange(val)}
-                    >
-                      {active ? <Check size={13} strokeWidth={1.75} aria-hidden="true" /> : null}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <DockChoiceChips
+                groupId={`${chipGroupId}-group`}
+                value={groupBy}
+                onChange={onGroupByChange}
+                options={[
+                  ['none', copy.groupNone],
+                  ['tag', copy.groupTag],
+                  ['priority', copy.groupPriority],
+                  ['status', copy.groupStatus],
+                ]}
+              />
             </div>
 
             <div className="cedar-dock-section">
               <span className="cedar-dock-caption">{copy.sortByHeading}</span>
-              <div className="cedar-dock-chip-wrap">
-                {(
-                  [
-                    ['recent', copy.sortRecent],
-                    ['priority', copy.sortPriority],
-                    ['due', copy.sortDue],
-                    ['title', copy.sortTitle],
-                  ] as const
-                ).map(([val, label]) => {
-                  const active = sortBy === val;
-                  return (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={active}
-                      data-selected={active ? 'true' : undefined}
-                      className="cedar-dock-chip cedar-pressable"
-                      onClick={() => onSortByChange(val)}
-                    >
-                      {active ? <Check size={13} strokeWidth={1.75} aria-hidden="true" /> : null}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <DockChoiceChips
+                groupId={`${chipGroupId}-sort`}
+                value={sortBy}
+                onChange={onSortByChange}
+                options={[
+                  ['recent', copy.sortRecent],
+                  ['priority', copy.sortPriority],
+                  ['due', copy.sortDue],
+                  ['title', copy.sortTitle],
+                ]}
+              />
             </div>
 
             <div className="cedar-dock-section">
               <span className="cedar-dock-caption">{copy.filterStatusHeading}</span>
-              <div className="cedar-dock-chip-wrap">
-                {(
+              <DockChoiceChips
+                groupId={`${chipGroupId}-status`}
+                value={filterStatus}
+                onChange={onFilterStatusChange}
+                options={[
+                  ['all', counts.all > 0 ? `${copy.all} (${counts.all})` : copy.all],
                   [
-                    ['all', counts.all > 0 ? `${copy.all} (${counts.all})` : copy.all],
-                    [
-                      'pending',
-                      counts.pending > 0 ? `${copy.pending} (${counts.pending})` : copy.pending,
-                    ],
-                    [
-                      'in_progress',
-                      counts.inProgress > 0
-                        ? `${copy.inProgress} (${counts.inProgress})`
-                        : copy.inProgress,
-                    ],
-                    ['done', counts.done > 0 ? `${copy.done} (${counts.done})` : copy.done],
-                  ] as const
-                ).map(([val, label]) => {
-                  const active = filterStatus === val;
-                  return (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={active}
-                      data-selected={active ? 'true' : undefined}
-                      className="cedar-dock-chip cedar-pressable"
-                      onClick={() => onFilterStatusChange(val)}
-                    >
-                      {active ? <Check size={13} strokeWidth={1.75} aria-hidden="true" /> : null}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                    'pending',
+                    counts.pending > 0 ? `${copy.pending} (${counts.pending})` : copy.pending,
+                  ],
+                  [
+                    'in_progress',
+                    counts.inProgress > 0
+                      ? `${copy.inProgress} (${counts.inProgress})`
+                      : copy.inProgress,
+                  ],
+                  ['done', counts.done > 0 ? `${copy.done} (${counts.done})` : copy.done],
+                ]}
+              />
             </div>
 
             <div className="cedar-dock-section">
               <span className="cedar-dock-caption">{copy.completedHeading}</span>
-              <div className="cedar-dock-chip-wrap">
-                <button
-                  type="button"
-                  aria-pressed={showCompleted}
-                  data-selected={showCompleted ? 'true' : undefined}
-                  className="cedar-dock-chip cedar-pressable"
-                  onClick={() => onShowCompletedChange(true)}
-                >
-                  {showCompleted ? <Check size={13} strokeWidth={1.75} aria-hidden="true" /> : null}
-                  <span>{copy.show}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!showCompleted}
-                  data-selected={!showCompleted ? 'true' : undefined}
-                  className="cedar-dock-chip cedar-pressable"
-                  onClick={() => onShowCompletedChange(false)}
-                >
-                  {!showCompleted ? (
-                    <Check size={13} strokeWidth={1.75} aria-hidden="true" />
-                  ) : null}
-                  <span>{copy.hide}</span>
-                </button>
-              </div>
+              <DockChoiceChips
+                groupId={`${chipGroupId}-completed`}
+                value={showCompleted ? 'show' : 'hide'}
+                onChange={(next) => onShowCompletedChange(next === 'show')}
+                options={[
+                  ['show', copy.show],
+                  ['hide', copy.hide],
+                ]}
+              />
             </div>
           </div>
         </section>

@@ -1,40 +1,60 @@
 import {
+  AccountDeleteResultSchema,
+  AccountExportBundleSchema,
   AiActivityEntrySchema,
   AiExtractionOutputSchema,
+  CalendarConnectionSummarySchema,
   CalendarEventSchema,
   CreditActionTypeSchema,
   CreditLedgerEntrySchema,
   CreditSummarySchema,
   FreeBusySlotSchema,
   IdSchema,
+  InMindItemSchema,
   IsoDateTimeSchema,
   NoteAttachmentSchema,
   NoteSchema,
+  NotificationItemSchema,
+  NotificationPreferencesSchema,
   PresignAttachmentResponseSchema,
   ProposedTaskSchema,
+  PushSubscriptionSummarySchema,
   SubtaskSchema,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
   TaskSchema,
 } from '@cedar/domain';
 import type {
+  AccountDeleteResult,
+  AccountExportBundle,
+  CalendarConnectionSummary,
   CalendarEvent,
   CalendarEventStatus,
   ConfirmAttachmentInput,
+  CreateInMindInput,
   CreateNoteInput,
   CreateTaskInput,
   CreditSummary,
+  InMindItem,
+  InMindStatus,
   Locale,
   Note,
   NoteAttachment,
+  NotificationItem,
+  NotificationPreferences,
   PresignAttachmentInput,
   PresignAttachmentResponse,
+  PushSubscriptionInput,
+  PushSubscriptionSummary,
+  SnoozeInMindInput,
   Subtask,
   SyncPullResponse,
   SyncPushRequest,
   SyncPushResponse,
   TaskStatus,
+  UpdateInMindInput,
   UpdateNoteInput,
+  UpdateNotificationPreferencesInput,
   UpdateTaskInput,
 } from '@cedar/domain';
 import { z } from 'zod';
@@ -248,6 +268,78 @@ export const SearchQueryResponseSchema = z
   .passthrough();
 export type SearchQueryResponse = z.infer<typeof SearchQueryResponseSchema>;
 
+export const CalendarConnectionListResponseSchema = z
+  .object({
+    connections: z.array(CalendarConnectionSummarySchema),
+    googleConfigured: z.boolean().optional(),
+  })
+  .passthrough();
+export type CalendarConnectionListResponse = z.infer<typeof CalendarConnectionListResponseSchema>;
+
+export const GoogleCalendarConnectResponseSchema = z
+  .object({
+    url: z.string().url(),
+    state: z.string().min(1).optional(),
+  })
+  .passthrough();
+export type GoogleCalendarConnectResponse = z.infer<typeof GoogleCalendarConnectResponseSchema>;
+
+export const CalendarSyncResultResponseSchema = z
+  .object({
+    connectionId: IdSchema,
+    syncedEvents: z.number().int().nonnegative(),
+    deletedEvents: z.number().int().nonnegative(),
+    lastSyncedAt: IsoDateTimeSchema.nullable(),
+    status: z.enum(['active', 'needs_reauth', 'disconnected', 'error']),
+  })
+  .passthrough();
+export type CalendarSyncResultResponse = z.infer<typeof CalendarSyncResultResponseSchema>;
+
+export const InMindListResponseSchema = z
+  .object({
+    items: z.array(InMindItemSchema),
+  })
+  .passthrough();
+export type InMindListResponse = z.infer<typeof InMindListResponseSchema>;
+
+export const InMindScheduleTodayResponseSchema = z
+  .object({
+    item: InMindItemSchema,
+    task: ApiTaskSchema,
+  })
+  .passthrough();
+export type InMindScheduleTodayResponse = z.infer<typeof InMindScheduleTodayResponseSchema>;
+
+export const NotificationListResponseSchema = z
+  .object({
+    items: z.array(NotificationItemSchema),
+    unreadCount: z.number().int().nonnegative(),
+  })
+  .passthrough();
+export type NotificationListResponse = z.infer<typeof NotificationListResponseSchema>;
+
+export const MarkAllReadResponseSchema = z
+  .object({
+    updated: z.number().int().nonnegative(),
+  })
+  .passthrough();
+export type MarkAllReadResponse = z.infer<typeof MarkAllReadResponseSchema>;
+
+export const VapidPublicKeyResponseSchema = z
+  .object({
+    configured: z.boolean(),
+    publicKey: z.string().nullable(),
+  })
+  .passthrough();
+export type VapidPublicKeyResponse = z.infer<typeof VapidPublicKeyResponseSchema>;
+
+export const PushSubscriptionListResponseSchema = z
+  .object({
+    subscriptions: z.array(PushSubscriptionSummarySchema),
+  })
+  .passthrough();
+export type PushSubscriptionListResponse = z.infer<typeof PushSubscriptionListResponseSchema>;
+
 export interface SignInEmailInput {
   email: string;
   password: string;
@@ -365,6 +457,28 @@ export interface GetFreeBusyParams {
   to: string;
 }
 
+export interface StartGoogleCalendarConnectInput {
+  returnUrl?: string;
+}
+
+export interface ListInMindParams {
+  status?: InMindStatus | 'open';
+  limit?: number;
+}
+
+export interface ScheduleInMindTodayInput {
+  dueAt?: string;
+}
+
+export interface ListNotificationsParams {
+  unreadOnly?: boolean;
+  limit?: number;
+}
+
+export interface DeleteAccountInput {
+  confirm: true;
+}
+
 export interface CedarApiClient {
   readonly baseUrl: string;
   readonly http: HttpClient;
@@ -453,6 +567,60 @@ export interface CedarApiClient {
     ): Promise<CalendarEvent>;
     deleteEvent(eventId: string, options?: CallOptions): Promise<DeleteResourceResponse>;
     getFreeBusy(params: GetFreeBusyParams, options?: CallOptions): Promise<FreeBusyResponse>;
+    listConnections(options?: CallOptions): Promise<CalendarConnectionListResponse>;
+    startGoogleConnect(
+      input?: StartGoogleCalendarConnectInput,
+      options?: CallOptions,
+    ): Promise<GoogleCalendarConnectResponse>;
+    syncConnection(
+      connectionId: string,
+      options?: CallOptions,
+    ): Promise<CalendarSyncResultResponse>;
+    disconnectConnection(
+      connectionId: string,
+      options?: CallOptions,
+    ): Promise<DeleteResourceResponse>;
+  };
+  readonly inMind: {
+    list(params?: ListInMindParams, options?: CallOptions): Promise<InMindListResponse>;
+    create(input: CreateInMindInput, options?: CallOptions): Promise<InMindItem>;
+    update(itemId: string, patch: UpdateInMindInput, options?: CallOptions): Promise<InMindItem>;
+    scheduleToday(
+      itemId: string,
+      input?: ScheduleInMindTodayInput,
+      options?: CallOptions,
+    ): Promise<InMindScheduleTodayResponse>;
+    snooze(itemId: string, input?: SnoozeInMindInput, options?: CallOptions): Promise<InMindItem>;
+    complete(itemId: string, options?: CallOptions): Promise<InMindItem>;
+    delete(itemId: string, options?: CallOptions): Promise<DeleteResourceResponse>;
+  };
+  readonly notifications: {
+    list(
+      params?: ListNotificationsParams,
+      options?: CallOptions,
+    ): Promise<NotificationListResponse>;
+    markRead(notificationId: string, options?: CallOptions): Promise<NotificationItem>;
+    dismiss(notificationId: string, options?: CallOptions): Promise<NotificationItem>;
+    markAllRead(options?: CallOptions): Promise<MarkAllReadResponse>;
+    getVapidPublicKey(options?: CallOptions): Promise<VapidPublicKeyResponse>;
+    listPushSubscriptions(options?: CallOptions): Promise<PushSubscriptionListResponse>;
+    registerPushSubscription(
+      input: PushSubscriptionInput,
+      options?: CallOptions,
+    ): Promise<PushSubscriptionSummary>;
+    deletePushSubscription(
+      subscriptionId: string,
+      options?: CallOptions,
+    ): Promise<DeleteResourceResponse>;
+    getPreferences(options?: CallOptions): Promise<NotificationPreferences>;
+    updatePreferences(
+      patch: UpdateNotificationPreferencesInput,
+      options?: CallOptions,
+    ): Promise<NotificationPreferences>;
+  };
+  readonly account: {
+    exportData(options?: CallOptions): Promise<AccountExportBundle>;
+    deleteAccount(input: DeleteAccountInput, options?: CallOptions): Promise<AccountDeleteResult>;
   };
   readonly search: {
     query(q: string, limit?: number, options?: CallOptions): Promise<SearchQueryResponse>;
@@ -855,6 +1023,247 @@ export function createCedarApiClient(options: CedarApiClientOptions): CedarApiCl
             to: params.to,
           },
           schema: FreeBusyResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      listConnections(callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/calendar/connections',
+          schema: CalendarConnectionListResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      startGoogleConnect(input, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: '/v1/calendar/connections/google/connect',
+          body: input ?? {},
+          schema: GoogleCalendarConnectResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      syncConnection(connectionId, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/calendar/connections/${encodeURIComponent(connectionId)}/sync`,
+          body: {},
+          schema: CalendarSyncResultResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      disconnectConnection(connectionId, callOptions) {
+        return http.request({
+          method: 'DELETE',
+          path: `/v1/calendar/connections/${encodeURIComponent(connectionId)}`,
+          schema: DeleteResourceResponseSchema,
+          emptyResponseValue: { id: connectionId, deleted: true },
+          ...callOptions,
+        });
+      },
+    },
+
+    inMind: {
+      list(params, callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/in-mind',
+          query: params
+            ? {
+                status: params.status,
+                limit: params.limit,
+              }
+            : undefined,
+          schema: InMindListResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      create(input, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: '/v1/in-mind',
+          body: input,
+          schema: InMindItemSchema,
+          ...callOptions,
+        });
+      },
+
+      update(itemId, patch, callOptions) {
+        return http.request({
+          method: 'PATCH',
+          path: `/v1/in-mind/${encodeURIComponent(itemId)}`,
+          body: patch,
+          schema: InMindItemSchema,
+          ...callOptions,
+        });
+      },
+
+      scheduleToday(itemId, input, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/in-mind/${encodeURIComponent(itemId)}/schedule-today`,
+          body: input ?? {},
+          schema: InMindScheduleTodayResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      snooze(itemId, input, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/in-mind/${encodeURIComponent(itemId)}/snooze`,
+          body: input ?? {},
+          schema: InMindItemSchema,
+          ...callOptions,
+        });
+      },
+
+      complete(itemId, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/in-mind/${encodeURIComponent(itemId)}/complete`,
+          body: {},
+          schema: InMindItemSchema,
+          ...callOptions,
+        });
+      },
+
+      delete(itemId, callOptions) {
+        return http.request({
+          method: 'DELETE',
+          path: `/v1/in-mind/${encodeURIComponent(itemId)}`,
+          schema: DeleteResourceResponseSchema,
+          emptyResponseValue: { id: itemId, deleted: true },
+          ...callOptions,
+        });
+      },
+    },
+
+    notifications: {
+      list(params, callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/notifications',
+          query: params
+            ? {
+                unreadOnly: params.unreadOnly,
+                limit: params.limit,
+              }
+            : undefined,
+          schema: NotificationListResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      markRead(notificationId, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/notifications/${encodeURIComponent(notificationId)}/read`,
+          body: {},
+          schema: NotificationItemSchema,
+          ...callOptions,
+        });
+      },
+
+      dismiss(notificationId, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: `/v1/notifications/${encodeURIComponent(notificationId)}/dismiss`,
+          body: {},
+          schema: NotificationItemSchema,
+          ...callOptions,
+        });
+      },
+
+      markAllRead(callOptions) {
+        return http.request({
+          method: 'POST',
+          path: '/v1/notifications/read-all',
+          body: {},
+          schema: MarkAllReadResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      getVapidPublicKey(callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/notifications/vapid-public-key',
+          schema: VapidPublicKeyResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      listPushSubscriptions(callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/notifications/push-subscriptions',
+          schema: PushSubscriptionListResponseSchema,
+          ...callOptions,
+        });
+      },
+
+      registerPushSubscription(input, callOptions) {
+        return http.request({
+          method: 'POST',
+          path: '/v1/notifications/push-subscriptions',
+          body: input,
+          schema: PushSubscriptionSummarySchema,
+          ...callOptions,
+        });
+      },
+
+      deletePushSubscription(subscriptionId, callOptions) {
+        return http.request({
+          method: 'DELETE',
+          path: `/v1/notifications/push-subscriptions/${encodeURIComponent(subscriptionId)}`,
+          schema: DeleteResourceResponseSchema,
+          emptyResponseValue: { id: subscriptionId, deleted: true },
+          ...callOptions,
+        });
+      },
+
+      getPreferences(callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/notifications/preferences',
+          schema: NotificationPreferencesSchema,
+          ...callOptions,
+        });
+      },
+
+      updatePreferences(patch, callOptions) {
+        return http.request({
+          method: 'PATCH',
+          path: '/v1/notifications/preferences',
+          body: patch,
+          schema: NotificationPreferencesSchema,
+          ...callOptions,
+        });
+      },
+    },
+
+    account: {
+      exportData(callOptions) {
+        return http.request({
+          method: 'GET',
+          path: '/v1/account/export',
+          schema: AccountExportBundleSchema,
+          ...callOptions,
+        });
+      },
+
+      deleteAccount(input, callOptions) {
+        return http.request({
+          method: 'DELETE',
+          path: '/v1/account',
+          body: input,
+          schema: AccountDeleteResultSchema,
           ...callOptions,
         });
       },

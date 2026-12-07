@@ -13,7 +13,9 @@ import { cn } from '../../lib/cn';
 import './ToastStack.css';
 
 export type ToastTone = 'neutral' | 'success' | 'warning' | 'danger';
-export type ToastPosition = 'bottom-right' | 'bottom-center';
+export type ToastPosition = 'bottom-right' | 'bottom-center' | 'top-center';
+/** `card`: stacked cards. `pill`: compact capsule that drops in (pairs with `top-center`). */
+export type ToastVariant = 'card' | 'pill';
 
 export interface ToastAction {
   label: string;
@@ -273,6 +275,7 @@ export interface ToastStackProps extends Omit<HTMLAttributes<HTMLElement>, 'chil
   maxVisible?: number;
   defaultDuration?: number;
   position?: ToastPosition;
+  variant?: ToastVariant;
   label?: string;
   dismissLabel?: string;
   ref?: Ref<HTMLElement>;
@@ -284,6 +287,7 @@ export function ToastStack({
   maxVisible = 3,
   defaultDuration = DEFAULT_TOAST_DURATION_MS,
   position = 'bottom-right',
+  variant = 'card',
   label = 'Notificaciones',
   dismissLabel = 'Cerrar notificación',
   className,
@@ -414,7 +418,13 @@ export function ToastStack({
     <section
       ref={ref}
       aria-label={label}
-      className={cn('cedar-toast-region', `cedar-toast-region--${position}`, className)}
+      data-variant={variant}
+      className={cn(
+        'cedar-toast-region',
+        `cedar-toast-region--${position}`,
+        variant === 'pill' && 'cedar-toast-region--pill',
+        className,
+      )}
       onMouseEnter={() => setStackHovered(true)}
       onMouseLeave={() => setStackHovered(false)}
       onFocus={() => setStackFocused(true)}

@@ -23,7 +23,10 @@ storybook-static/
 .dev.vars.*
 !.dev.vars.example
 apps/api/.dev.vars
+apps/api/.dev.vars.*
+!apps/api/.dev.vars.example
 apps/web/.env.local
+apps/web/.env.production.local
 *.pem
 *.key
 *.p12
@@ -40,6 +43,8 @@ prompts/private/
 *.local.json
 *.local.toml
 *.local.jsonc
+apps/api/wrangler.deploy.jsonc
+apps/api/wrangler.local.jsonc
 .worktrees/
 
 # OS & Editor files

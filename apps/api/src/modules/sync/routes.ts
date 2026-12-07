@@ -166,7 +166,7 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
 
     const origin = c.req.header('origin');
     if (origin !== undefined) {
-      if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV) === null) {
+      if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV, c.req.url) === null) {
         return jsonError(c, 403, 'FORBIDDEN', 'Untrusted WebSocket origin');
       }
     } else if (resolveAppEnv(c.env.APP_ENV) !== 'development') {

@@ -13,15 +13,26 @@ import {
   csrfProtectionMiddleware,
   securityHeadersMiddleware,
 } from './middleware/security';
+import { type CreateAccountRoutesOptions, createAccountRoutes } from './modules/account';
 import { type AiServiceDeps, createAiRoutes } from './modules/ai';
 import {
   type CreateAttachmentsRoutesOptions,
   createAttachmentsRoutes,
 } from './modules/attachments';
 import { type AuthRoutesOptions, createAuthRoutes, requireAuth } from './modules/auth';
-import { type CreateCalendarRoutesOptions, createCalendarRoutes } from './modules/calendar';
+import {
+  type CreateCalendarRoutesOptions,
+  type CreateGoogleCalendarPublicRoutesOptions,
+  createCalendarRoutes,
+  createGoogleCalendarPublicRoutes,
+} from './modules/calendar';
 import { createCreditsRoutes } from './modules/credits';
+import { type CreateInMindRoutesOptions, createInMindRoutes } from './modules/in-mind';
 import { type CreateNotesRoutesOptions, createNotesRoutes } from './modules/notes';
+import {
+  type CreateNotificationsRoutesOptions,
+  createNotificationsRoutes,
+} from './modules/notifications';
 import { createSearchRoutes } from './modules/search';
 import { createSyncRoutes } from './modules/sync';
 import { type CreateTasksRoutesOptions, createTasksRoutes } from './modules/tasks';
@@ -37,6 +48,10 @@ export interface CreateAppOptions {
   ai?: AiServiceDeps;
   tasks?: CreateTasksRoutesOptions;
   calendar?: CreateCalendarRoutesOptions;
+  calendarPublic?: CreateGoogleCalendarPublicRoutesOptions;
+  inMind?: CreateInMindRoutesOptions;
+  notifications?: CreateNotificationsRoutesOptions;
+  account?: CreateAccountRoutesOptions;
   now?: () => Date;
 }
 
@@ -108,6 +123,15 @@ export function createApp(options: CreateAppOptions = {}) {
   // BetterAuth routes mounted at `/api/auth` so BetterAuth receives full `/api/auth/*` URLs
   app.route('/api/auth', createAuthRoutes(options.auth));
 
+  // Public Google Calendar OAuth callback & webhook routes (verified via HMAC state / channel token)
+  app.route(
+    '/api/calendar',
+    createGoogleCalendarPublicRoutes({
+      ...options.calendarPublic,
+      now: options.calendarPublic?.now ?? options.now,
+    }),
+  );
+
   // Protect all `/v1/*` routes behind BetterAuth session middleware + CSRF guard EXCEPT
   // `PUT /v1/attachments/:id/upload`, which is authorized via constant-time HMAC `?token=`.
   app.use('/v1/*', async (c, next) => {
@@ -146,7 +170,28 @@ export function createApp(options: CreateAppOptions = {}) {
   app.route('/v1/sync', createSyncRoutes());
   app.route('/v1/ai', createAiRoutes(aiDeps));
   app.route('/v1/tasks', createTasksRoutes({ now: options.tasks?.now ?? options.now }));
-  app.route('/v1/calendar', createCalendarRoutes({ now: options.calendar?.now ?? options.now }));
+  app.route(
+    '/v1/calendar',
+    createCalendarRoutes({
+      ...options.calendar,
+      now: options.calendar?.now ?? options.now,
+    }),
+  );
+  app.route('/v1/in-mind', createInMindRoutes({ now: options.inMind?.now ?? options.now }));
+  app.route(
+    '/v1/notifications',
+    createNotificationsRoutes({
+      ...options.notifications,
+      now: options.notifications?.now ?? options.now,
+    }),
+  );
+  app.route(
+    '/v1/account',
+    createAccountRoutes({
+      ...options.account,
+      now: options.account?.now ?? options.now,
+    }),
+  );
   app.route('/v1/search', createSearchRoutes());
 
   app.notFound((c) => {

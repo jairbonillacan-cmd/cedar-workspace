@@ -1,8 +1,13 @@
-import type { ApiErrorCode, ApiErrorResponse } from '@cedar/domain';
+import type { ApiErrorCode, ApiErrorResponse, CalendarEvent } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
 import { requireAuth } from '../auth';
+import { createCalendarConnectionsService } from './connections';
+import {
+  type CreateCalendarConnectionRoutesOptions,
+  createCalendarConnectionRoutes,
+} from './connections-routes';
 import {
   CalendarError,
   CreateCalendarEventInputSchema,
@@ -12,6 +17,45 @@ import {
 
 export interface CreateCalendarRoutesOptions {
   now?: () => Date;
+  connections?: CreateCalendarConnectionRoutesOptions;
+}
+
+function safeWaitUntil(c: Context<AppContextEnv>, promise: Promise<unknown>): void {
+  const swallowed = promise.catch(() => undefined);
+  try {
+    const executionCtx = c.executionCtx;
+    if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+      executionCtx.waitUntil(swallowed);
+      return;
+    }
+  } catch {
+    // Hono throws when accessing executionCtx outside Workers runtime (e.g., unit tests).
+  }
+  void swallowed;
+}
+
+function scheduleGooglePush(
+  c: Context<AppContextEnv>,
+  options: CreateCalendarRoutesOptions,
+  userId: string,
+  event: CalendarEvent,
+  op: 'upsert' | 'delete',
+): void {
+  if (!c.env.TOKEN_ENCRYPTION_KEY?.trim() || !c.env.GOOGLE_CLIENT_ID?.trim()) {
+    return;
+  }
+  const connectionsService = createCalendarConnectionsService({
+    d1: c.env.DB,
+    env: c.env,
+    fetch: options.connections?.fetch,
+    googleAdapter: options.connections?.googleAdapter,
+    now: options.connections?.now ?? options.now,
+    callbackPath: options.connections?.callbackPath,
+    webhookPath: options.connections?.webhookPath,
+    googleRedirectUri: options.connections?.googleRedirectUri,
+    googleWebhookUrl: options.connections?.googleWebhookUrl,
+  });
+  safeWaitUntil(c, connectionsService.pushEventToGoogleConnections(userId, event, op));
 }
 
 function errorResponse(
@@ -149,6 +193,7 @@ export function createCalendarRoutes(
         now: options.now,
       });
       const created = await service.createEvent(userId, parsed.data);
+      scheduleGooglePush(c, options, userId, created, 'upsert');
       return c.json(created, 201);
     } catch (error) {
       return handleCalendarError(c, error);
@@ -184,6 +229,7 @@ export function createCalendarRoutes(
         now: options.now,
       });
       const updated = await service.updateEvent(userId, eventId, parsed.data);
+      scheduleGooglePush(c, options, userId, updated, 'upsert');
       return c.json(updated, 200);
     } catch (error) {
       return handleCalendarError(c, error);
@@ -206,7 +252,11 @@ export function createCalendarRoutes(
         d1: c.env.DB,
         now: options.now,
       });
+      const existingBeforeDelete = await service.getEventById(userId, eventId);
       const deleted = await service.deleteEvent(userId, eventId);
+      if (existingBeforeDelete) {
+        scheduleGooglePush(c, options, userId, existingBeforeDelete, 'delete');
+      }
       return c.json(deleted, 200);
     } catch (error) {
       return handleCalendarError(c, error);
@@ -241,6 +291,14 @@ export function createCalendarRoutes(
       return handleCalendarError(c, error);
     }
   });
+
+  app.route(
+    '/connections',
+    createCalendarConnectionRoutes({
+      ...options.connections,
+      now: options.connections?.now ?? options.now,
+    }),
+  );
 
   return app;
 }

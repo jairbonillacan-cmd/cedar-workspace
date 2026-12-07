@@ -1,3 +1,32 @@
+export {
+  type CalendarConnectionsEnv,
+  CalendarConnectionsService,
+  type CalendarConnectionsServiceDeps,
+  DEFAULT_CALENDAR_RETURN_URL,
+  DEFAULT_GOOGLE_CALLBACK_PATH,
+  DEFAULT_GOOGLE_WEBHOOK_PATH,
+  type DisconnectConnectionResult,
+  type HandleGoogleCallbackInput,
+  type HandleGoogleCallbackResult,
+  type HandleGoogleWebhookInput,
+  type HandleGoogleWebhookResult,
+  type ListCalendarConnectionsResult,
+  type PushEventToGoogleResult,
+  type RegisterWatchChannelResult,
+  type RenewWatchChannelsResult,
+  type StartGoogleConnectResult,
+  type SyncConnectionResult,
+  createCalendarConnectionsService,
+  isGoogleCalendarConfigured,
+  isSafeRelativeReturnUrl,
+  sanitizeReturnUrl,
+} from './connections';
+export {
+  type CreateCalendarConnectionRoutesOptions,
+  type CreateGoogleCalendarPublicRoutesOptions,
+  createCalendarConnectionRoutes,
+  createGoogleCalendarPublicRoutes,
+} from './connections-routes';
 export { type CreateCalendarRoutesOptions, createCalendarRoutes } from './routes';
 export {
   type BusyIntervalInput,

@@ -481,4 +481,112 @@ describe('Cedar API Wave 1 route wiring through createApp()', () => {
     });
     expect(otherUserExtract.status).toBe(404);
   });
+
+  it('mounts Sprint 4/5 routes (/v1/calendar/connections, /v1/in-mind, /v1/notifications, /v1/account, /api/calendar) behind auth & same-origin guards', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = createHarness(openDbs);
+    const { cookie } = await signUp(h, {
+      name: 'Clara Mendez',
+      email: 'clara@cedar.local',
+      password: 'ClaraWiringPassword123!',
+    });
+
+    // 1. Unauthenticated requests blocked on new /v1 routes
+    const unauthChecks = await Promise.all([
+      h.request('/v1/calendar/connections', { method: 'GET' }),
+      h.request('/v1/in-mind', { method: 'GET' }),
+      h.request('/v1/notifications', { method: 'GET' }),
+      h.request('/v1/account/export', { method: 'GET' }),
+    ]);
+    for (const res of unauthChecks) {
+      expect(res.status).toBe(401);
+    }
+
+    // 2. Public Google webhook verifies channel token and rejects missing headers with 401
+    const badWebhook = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+    });
+    expect(badWebhook.status).toBe(401);
+
+    // 3. Authenticated calendar connections listing works
+    const connRes = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      headers: { cookie },
+    });
+    expect(connRes.status).toBe(200);
+    const connBody = (await connRes.json()) as {
+      connections: unknown[];
+      googleConfigured: boolean;
+    };
+    expect(connBody.connections).toEqual([]);
+
+    // 4. In-Mind create + schedule-today end-to-end (including same-origin single-domain Origin header)
+    const createImRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:8787',
+        cookie,
+      },
+      body: JSON.stringify({ title: 'Renovar licencia anual', nudgeIntervalDays: 3 }),
+    });
+    expect(createImRes.status).toBe(201);
+    const createdIm = (await createImRes.json()) as { id: string; title: string };
+
+    const scheduleRes = await h.request(`/v1/in-mind/${createdIm.id}/schedule-today`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: TRUSTED_ORIGIN,
+        cookie,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(scheduleRes.status).toBe(200);
+
+    // 5. Notifications inbox + preferences
+    const notifRes = await h.request('/v1/notifications', {
+      method: 'GET',
+      headers: { cookie },
+    });
+    expect(notifRes.status).toBe(200);
+
+    const prefsRes = await h.request('/v1/notifications/preferences', {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        origin: TRUSTED_ORIGIN,
+        cookie,
+      },
+      body: JSON.stringify({
+        timezone: 'America/Mexico_City',
+        quietHoursStart: '22:00',
+        quietHoursEnd: '07:00',
+      }),
+    });
+    expect(prefsRes.status).toBe(200);
+
+    // 6. Account export + cascade deletion
+    const exportRes = await h.request('/v1/account/export', {
+      method: 'GET',
+      headers: { cookie },
+    });
+    expect(exportRes.status).toBe(200);
+    const exported = (await exportRes.json()) as { inMindItems: unknown[]; tasks: unknown[] };
+    expect(exported.inMindItems).toHaveLength(1);
+    expect(exported.tasks).toHaveLength(1);
+
+    const deleteRes = await h.request('/v1/account', {
+      method: 'DELETE',
+      headers: {
+        'content-type': 'application/json',
+        origin: TRUSTED_ORIGIN,
+        cookie,
+      },
+      body: JSON.stringify({ confirm: true }),
+    });
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.headers.get('clear-site-data')).toContain('cookies');
+  });
 });

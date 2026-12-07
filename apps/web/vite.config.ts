@@ -117,6 +117,7 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-push.js'],
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
           navigateFallback: '/index.html',
@@ -124,7 +125,9 @@ export default defineConfig(({ mode }) => {
           runtimeCaching: [
             {
               urlPattern: ({ url }) =>
-                url.pathname.startsWith('/api/') || url.pathname.startsWith('/v1/'),
+                url.pathname.startsWith('/api/') ||
+                url.pathname.startsWith('/v1/') ||
+                url.pathname === '/health',
               handler: 'NetworkOnly',
             },
             {

@@ -1,4 +1,6 @@
+import type { CalendarConnectionSummary } from '@cedar/api-client';
 import {
+  Button,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -7,6 +9,7 @@ import {
   cn,
 } from '@cedar/ui';
 import {
+  AlertCircle,
   Calendar as CalendarIcon,
   Check,
   CheckCircle2,
@@ -16,6 +19,7 @@ import {
   Clock,
   MapPin,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,7 +34,10 @@ import {
   useState,
 } from 'react';
 import { useAuth } from '../../lib/auth-context';
+import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
+import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { useI18n } from '../../lib/i18n';
+import { type RouterContextValue, useRouter } from '../../lib/router';
 import { TimePickerPopover } from '../notes/DateTimePickers';
 import '../notes/NotesWorkspace.css';
 import { type WorkspaceTaskItem, useWorkspaceTasks } from '../notes/useWorkspaceTasks';
@@ -636,17 +643,122 @@ function IsoDatePickerPopover({
   );
 }
 
+function useOptionalRouter(): RouterContextValue | null {
+  try {
+    return useRouter();
+  } catch {
+    return null;
+  }
+}
+
 export function CalendarWorkspace({
   now: controlledNow,
   initialView = 'week',
   className,
 }: CalendarWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
-  const { user } = useAuth();
+  const { user, status } = useAuth();
+  const clients = useOptionalClients();
+  const apiClient = clients?.apiClient ?? null;
+  const router = useOptionalRouter();
   const userId = user?.id ?? 'local';
 
   const { events, addEvent, updateEvent, deleteEvent } = useWorkspaceEvents(userId);
   const { tasks, toggleTaskDone } = useWorkspaceTasks(userId);
+
+  const [calendarConnections, setCalendarConnections] = useState<
+    readonly CalendarConnectionSummary[]
+  >([]);
+  const [isSyncingGoogle, setIsSyncingGoogle] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'authenticated' || apiClient === null) {
+      setCalendarConnections([]);
+      return;
+    }
+
+    let cancelled = false;
+    void apiClient.calendar
+      .listConnections()
+      .then((response) => {
+        if (!cancelled && mountedRef.current) {
+          setCalendarConnections(response.connections);
+        }
+      })
+      .catch(() => {
+        // Silently ignore connection check failures so the calendar remains calm and usable.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, status]);
+
+  const activeGoogleConnection = useMemo(
+    () =>
+      calendarConnections.find(
+        (conn) => conn.providerId === 'google' && conn.status === 'active',
+      ) ?? null,
+    [calendarConnections],
+  );
+
+  const needsReauthConnection = useMemo(
+    () => calendarConnections.find((conn) => conn.status === 'needs_reauth') ?? null,
+    [calendarConnections],
+  );
+
+  const handleSyncGoogleCalendar = useCallback(async () => {
+    if (!apiClient || !activeGoogleConnection || isSyncingGoogle) {
+      return;
+    }
+    setIsSyncingGoogle(true);
+    try {
+      const result = await apiClient.calendar.syncConnection(activeGoogleConnection.id);
+      if (!mountedRef.current) {
+        return;
+      }
+      setCalendarConnections((prev) =>
+        prev.map((conn) =>
+          conn.id === activeGoogleConnection.id
+            ? {
+                ...conn,
+                status: result.status,
+                lastSyncedAt: result.lastSyncedAt ?? conn.lastSyncedAt,
+              }
+            : conn,
+        ),
+      );
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent(LIVE_HINT_EVENT_NAME, {
+            detail: { type: 'SYNC_HINT', entityType: 'calendar_event' },
+          }),
+        );
+      }
+    } catch {
+      // Keep calendar surface uninterrupted on transient sync failures.
+    } finally {
+      if (mountedRef.current) {
+        setIsSyncingGoogle(false);
+      }
+    }
+  }, [activeGoogleConnection, apiClient, isSyncingGoogle]);
+
+  const handleNavigateReconnect = useCallback(() => {
+    if (router) {
+      router.push('/settings', { query: { tab: 'preferences' } });
+    } else if (typeof window !== 'undefined') {
+      window.location.assign('/settings?tab=preferences');
+    }
+  }, [router]);
 
   const [liveClock, setLiveClock] = useState<Date>(() => controlledNow ?? new Date());
 
@@ -713,6 +825,9 @@ export function CalendarWorkspace({
             pendingLabel: 'Pending',
             slotLabelPrefix: 'Create event',
             dayButtonPrefix: 'Focus day',
+            syncGoogleCalendar: 'Sync Google Calendar',
+            googleReauthBanner: 'Your Google Calendar connection expired',
+            googleReconnect: 'Reconnect',
             toneLabels: {
               accent: 'Accent',
               neutral: 'Graphite',
@@ -750,6 +865,9 @@ export function CalendarWorkspace({
             pendingLabel: 'Pendiente',
             slotLabelPrefix: 'Crear evento',
             dayButtonPrefix: 'Ver día',
+            syncGoogleCalendar: 'Sincronizar Google Calendar',
+            googleReauthBanner: 'Tu conexión con Google Calendar venció',
+            googleReconnect: 'Reconectar',
             toneLabels: {
               accent: 'Acento',
               neutral: 'Grafito',
@@ -984,6 +1102,9 @@ export function CalendarWorkspace({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isEscapeOwnedByLayerAbove(event)) {
+          return;
+        }
         event.stopPropagation();
         closeDock();
       }
@@ -1131,6 +1252,30 @@ export function CalendarWorkspace({
               layoutId="cedar-calendar-workspace-view"
             />
 
+            {activeGoogleConnection !== null ? (
+              <button
+                type="button"
+                aria-label={copy.syncGoogleCalendar}
+                title={copy.syncGoogleCalendar}
+                aria-busy={isSyncingGoogle || undefined}
+                disabled={isSyncingGoogle}
+                data-syncing={isSyncingGoogle ? 'true' : undefined}
+                data-testid="calendar-google-sync-btn"
+                className="cedar-cal-sync-btn cedar-pressable"
+                onClick={() => void handleSyncGoogleCalendar()}
+              >
+                <RefreshCw
+                  size={15}
+                  strokeWidth={1.5}
+                  className={cn(
+                    'cedar-cal-sync-btn__icon',
+                    isSyncingGoogle && 'cedar-cal-sync-btn__icon--spinning',
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : null}
+
             <button
               type="button"
               aria-label={copy.newEvent}
@@ -1142,6 +1287,27 @@ export function CalendarWorkspace({
             </button>
           </div>
         </header>
+
+        {needsReauthConnection !== null ? (
+          <output
+            className="cedar-cal-reauth-banner cedar-flow-in"
+            data-testid="calendar-reauth-banner"
+          >
+            <span className="cedar-cal-reauth-banner__copy">
+              <AlertCircle size={15} strokeWidth={1.5} aria-hidden="true" />
+              <span>{copy.googleReauthBanner}</span>
+            </span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              pill
+              onClick={handleNavigateReconnect}
+            >
+              {copy.googleReconnect}
+            </Button>
+          </output>
+        ) : null}
 
         {/* ── Main Schedule Surface ────────────────────────────── */}
         <div

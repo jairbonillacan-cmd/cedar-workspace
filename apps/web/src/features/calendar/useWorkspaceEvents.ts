@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import type {
+  CalendarEvent,
+  CreateCalendarEventInput,
+  UpdateCalendarEventInput,
+} from '@cedar/api-client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useOptionalAuth } from '../../lib/auth-context';
+import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 
 export type CalendarEventMinute = 0 | 15 | 30 | 45;
 export type CalendarEventTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
@@ -158,6 +165,94 @@ function isCalendarEventTone(value: unknown): value is CalendarEventTone {
   return typeof value === 'string' && (VALID_TONES as readonly string[]).includes(value);
 }
 
+function resolveLocalTimezone(): string {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (typeof tz === 'string' && tz.trim().length > 0) {
+        return tz.trim().slice(0, 64);
+      }
+    }
+  } catch {
+    // Fall back to UTC if environment Intl lacks timezone support.
+  }
+  return 'UTC';
+}
+
+function buildEventIsoWindow(
+  dateIso: string,
+  startHour: number,
+  startMinute: number,
+  durationMinutes: number,
+): { readonly startAt: string; readonly endAt: string; readonly timezone: string } | null {
+  const baseDate = parseLocalDateIso(dateIso);
+  if (baseDate === null) {
+    return null;
+  }
+  const start = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate(),
+    clampHour(startHour),
+    snapMinuteToQuarter(startMinute),
+    0,
+    0,
+  );
+  const safeDuration = clampDurationMinutes(durationMinutes);
+  const end = new Date(start.getTime() + safeDuration * 60_000);
+  return {
+    startAt: start.toISOString(),
+    endAt: end.toISOString(),
+    timezone: resolveLocalTimezone(),
+  };
+}
+
+function mapApiEventToWorkspaceEvent(
+  apiEvent: CalendarEvent,
+  existingLocal?: WorkspaceCalendarEvent,
+): WorkspaceCalendarEvent | null {
+  if (
+    apiEvent.deletedAt !== null ||
+    apiEvent.status === 'cancelled' ||
+    apiEvent.status === 'dismissed'
+  ) {
+    return null;
+  }
+  const title = apiEvent.title.trim();
+  if (title.length === 0) {
+    return null;
+  }
+  const startDate = new Date(apiEvent.startAt);
+  if (Number.isNaN(startDate.getTime())) {
+    return null;
+  }
+  const endDate = new Date(apiEvent.endAt);
+  const rawDurationMinutes =
+    !Number.isNaN(endDate.getTime()) && endDate.getTime() > startDate.getTime()
+      ? Math.round((endDate.getTime() - startDate.getTime()) / 60_000)
+      : 60;
+
+  return {
+    id: apiEvent.id,
+    title,
+    dateIso: toLocalDateIso(startDate),
+    startHour: clampHour(startDate.getHours()),
+    startMinute: snapMinuteToQuarter(startDate.getMinutes()),
+    durationMinutes: clampDurationMinutes(rawDurationMinutes),
+    notes:
+      typeof apiEvent.description === 'string' && apiEvent.description.trim().length > 0
+        ? apiEvent.description.trim()
+        : null,
+    location:
+      typeof apiEvent.location === 'string' && apiEvent.location.trim().length > 0
+        ? apiEvent.location.trim()
+        : null,
+    colorTone: isCalendarEventTone(existingLocal?.colorTone) ? existingLocal.colorTone : 'accent',
+    createdAt: apiEvent.createdAt,
+    updatedAt: apiEvent.updatedAt,
+  };
+}
+
 function sanitizeEvent(raw: unknown): WorkspaceCalendarEvent | null {
   if (!isRecord(raw)) {
     return null;
@@ -217,6 +312,18 @@ function sortEventsChronologically(
   });
 }
 
+function dedupeAndSortEvents(events: readonly WorkspaceCalendarEvent[]): WorkspaceCalendarEvent[] {
+  const seen = new Set<string>();
+  const deduped: WorkspaceCalendarEvent[] = [];
+  for (const item of events) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      deduped.push(item);
+    }
+  }
+  return sortEventsChronologically(deduped);
+}
+
 export function readStoredWorkspaceEvents(userId: string): WorkspaceCalendarEvent[] {
   if (typeof window === 'undefined') {
     return [];
@@ -262,12 +369,42 @@ export function writeStoredWorkspaceEvents(
 }
 
 export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
+  const auth = useOptionalAuth();
+  const clients = useOptionalClients();
+  const isRemoteEnabled = Boolean(
+    auth?.status === 'authenticated' &&
+      auth.user?.id &&
+      userId === auth.user.id &&
+      clients?.apiClient,
+  );
+  const apiClient = isRemoteEnabled ? (clients?.apiClient ?? null) : null;
+
   const storageKey = buildEventsStorageKey(userId);
   const [events, setEvents] = useState<WorkspaceCalendarEvent[]>(() =>
     readStoredWorkspaceEvents(userId),
   );
 
+  const mountedRef = useRef(true);
+  const activeUserIdRef = useRef(userId);
+  activeUserIdRef.current = userId;
+  const isRemoteEnabledRef = useRef(isRemoteEnabled);
+  isRemoteEnabledRef.current = isRemoteEnabled;
+  const mutationEpochRef = useRef(0);
+  const eventIdAliasRef = useRef<Map<string, string>>(new Map());
+  const deletedEventIdsRef = useRef<Set<string>>(new Set());
+  const eventVersionsRef = useRef<Map<string, number>>(new Map());
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    eventIdAliasRef.current.clear();
+    deletedEventIdsRef.current.clear();
+    eventVersionsRef.current.clear();
     setEvents(readStoredWorkspaceEvents(userId));
   }, [userId]);
 
@@ -296,24 +433,100 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
   }, [storageKey, userId]);
 
   // StrictMode-safe commit: reads latest storage snapshot outside setState, deduplicates by id, then writes.
+  const commitEventsForUser = useCallback(
+    (
+      targetUserId: string,
+      updater: (previous: readonly WorkspaceCalendarEvent[]) => WorkspaceCalendarEvent[],
+    ): WorkspaceCalendarEvent[] => {
+      const current = readStoredWorkspaceEvents(targetUserId);
+      const sorted = dedupeAndSortEvents(updater(current));
+      setEvents(sorted);
+      writeStoredWorkspaceEvents(targetUserId, sorted);
+      return sorted;
+    },
+    [],
+  );
+
   const commitEvents = useCallback(
     (updater: (previous: readonly WorkspaceCalendarEvent[]) => WorkspaceCalendarEvent[]) => {
-      const current = readStoredWorkspaceEvents(userId);
-      const next = updater(current);
-      const seen = new Set<string>();
-      const deduped: WorkspaceCalendarEvent[] = [];
-      for (const item of next) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          deduped.push(item);
-        }
-      }
-      const sorted = sortEventsChronologically(deduped);
-      setEvents(sorted);
-      writeStoredWorkspaceEvents(userId, sorted);
+      return commitEventsForUser(userId, updater);
     },
-    [userId],
+    [commitEventsForUser, userId],
   );
+
+  const hydrateFromServer = useCallback(
+    async (isCancelled?: () => boolean): Promise<void> => {
+      if (!apiClient) {
+        return;
+      }
+      const targetUserId = userId;
+      const requestEpoch = mutationEpochRef.current;
+
+      try {
+        const response = await apiClient.calendar.listEvents();
+        if (
+          isCancelled?.() ||
+          !mountedRef.current ||
+          activeUserIdRef.current !== targetUserId ||
+          !isRemoteEnabledRef.current
+        ) {
+          return;
+        }
+        if (mutationEpochRef.current !== requestEpoch) {
+          return;
+        }
+
+        const localById = new Map(
+          readStoredWorkspaceEvents(targetUserId).map((item) => [item.id, item] as const),
+        );
+        const mapped: WorkspaceCalendarEvent[] = [];
+        for (const apiEvent of response.events) {
+          eventVersionsRef.current.set(apiEvent.id, apiEvent.version);
+          const converted = mapApiEventToWorkspaceEvent(apiEvent, localById.get(apiEvent.id));
+          if (converted !== null) {
+            mapped.push(converted);
+          }
+        }
+        const sorted = dedupeAndSortEvents(mapped);
+        setEvents(sorted);
+        writeStoredWorkspaceEvents(targetUserId, sorted);
+      } catch {
+        // Keep optimistic/cached local events intact when offline or unreachable.
+      }
+    },
+    [apiClient, userId],
+  );
+
+  useEffect(() => {
+    if (!apiClient) {
+      return;
+    }
+    let cancelled = false;
+    void hydrateFromServer(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, hydrateFromServer]);
+
+  useEffect(() => {
+    if (!apiClient || typeof window === 'undefined') {
+      return;
+    }
+    const handleLiveHint = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail;
+      if (!detail || detail.type !== 'SYNC_HINT') {
+        return;
+      }
+      if (detail.entityType === 'calendar_event') {
+        void hydrateFromServer();
+      }
+    };
+
+    window.addEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+    return () => {
+      window.removeEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+    };
+  }, [apiClient, hydrateFromServer]);
 
   const addEvent = useCallback(
     (input: CreateWorkspaceEventInput): WorkspaceCalendarEvent | null => {
@@ -327,6 +540,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       }
 
       const now = new Date().toISOString();
+      const targetUserId = userId;
       const nextEvent: WorkspaceCalendarEvent = {
         id: generateEventId('evt'),
         title: cleanTitle,
@@ -341,15 +555,89 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         updatedAt: now,
       };
 
+      mutationEpochRef.current += 1;
       commitEvents((previous) => [...previous, nextEvent]);
+
+      if (apiClient) {
+        const windowSpec = buildEventIsoWindow(
+          nextEvent.dateIso,
+          nextEvent.startHour,
+          nextEvent.startMinute,
+          nextEvent.durationMinutes,
+        );
+        if (windowSpec !== null) {
+          const payload: CreateCalendarEventInput = {
+            id: nextEvent.id,
+            title: nextEvent.title,
+            description: nextEvent.notes ?? null,
+            startAt: windowSpec.startAt,
+            endAt: windowSpec.endAt,
+            allDay: false,
+            timezone: windowSpec.timezone,
+            location: nextEvent.location ?? null,
+            status: 'confirmed',
+          };
+
+          void apiClient.calendar
+            .createEvent(payload)
+            .then((created) => {
+              if (
+                !mountedRef.current ||
+                activeUserIdRef.current !== targetUserId ||
+                !isRemoteEnabledRef.current
+              ) {
+                return;
+              }
+              eventVersionsRef.current.set(created.id, created.version);
+
+              if (deletedEventIdsRef.current.has(nextEvent.id)) {
+                void apiClient.calendar.deleteEvent(created.id).catch(() => undefined);
+                return;
+              }
+
+              if (created.id !== nextEvent.id) {
+                eventIdAliasRef.current.set(nextEvent.id, created.id);
+              }
+
+              commitEventsForUser(targetUserId, (previous) => {
+                const existing = previous.find(
+                  (item) => item.id === nextEvent.id || item.id === created.id,
+                );
+                if (!existing) {
+                  return [...previous];
+                }
+                if (existing.updatedAt !== nextEvent.updatedAt) {
+                  const merged: WorkspaceCalendarEvent = {
+                    ...existing,
+                    id: created.id,
+                  };
+                  return previous.map((item) => (item.id === existing.id ? merged : item));
+                }
+                const mapped = mapApiEventToWorkspaceEvent(created, existing);
+                if (mapped === null) {
+                  return previous.filter((item) => item.id !== existing.id);
+                }
+                return previous.map((item) => (item.id === existing.id ? mapped : item));
+              });
+            })
+            .catch(() => {
+              // Keep optimistic local event when offline.
+            });
+        }
+      }
+
       return nextEvent;
     },
-    [commitEvents],
+    [apiClient, commitEvents, commitEventsForUser, userId],
   );
 
   const updateEvent = useCallback(
     (eventId: string, patch: UpdateWorkspaceEventPatch) => {
       const now = new Date().toISOString();
+      const targetUserId = userId;
+      let updatedEvent: WorkspaceCalendarEvent | null = null;
+
+      mutationEpochRef.current += 1;
       commitEvents((previous) =>
         previous.map((item) => {
           if (item.id !== eventId) {
@@ -388,7 +676,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
               ? patch.colorTone
               : item.colorTone;
 
-          return {
+          const nextItem: WorkspaceCalendarEvent = {
             ...item,
             title: nextTitle,
             dateIso: nextDate,
@@ -400,17 +688,107 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
             colorTone: nextTone,
             updatedAt: now,
           };
+          updatedEvent = nextItem;
+          return nextItem;
         }),
       );
+
+      if (!apiClient || updatedEvent === null) {
+        return;
+      }
+
+      const resolvedUpdatedEvent: WorkspaceCalendarEvent = updatedEvent;
+      const apiPatch: UpdateCalendarEventInput = {
+        clientUpdatedAt: now,
+      };
+      let hasServerField = false;
+
+      if (patch.title !== undefined) {
+        apiPatch.title = resolvedUpdatedEvent.title;
+        hasServerField = true;
+      }
+      if (patch.notes !== undefined) {
+        apiPatch.description = resolvedUpdatedEvent.notes ?? null;
+        hasServerField = true;
+      }
+      if (patch.location !== undefined) {
+        apiPatch.location = resolvedUpdatedEvent.location ?? null;
+        hasServerField = true;
+      }
+      if (
+        patch.dateIso !== undefined ||
+        patch.startHour !== undefined ||
+        patch.startMinute !== undefined ||
+        patch.durationMinutes !== undefined
+      ) {
+        const windowSpec = buildEventIsoWindow(
+          resolvedUpdatedEvent.dateIso,
+          resolvedUpdatedEvent.startHour,
+          resolvedUpdatedEvent.startMinute,
+          resolvedUpdatedEvent.durationMinutes,
+        );
+        if (windowSpec !== null) {
+          apiPatch.startAt = windowSpec.startAt;
+          apiPatch.endAt = windowSpec.endAt;
+          apiPatch.timezone = windowSpec.timezone;
+          hasServerField = true;
+        }
+      }
+
+      if (!hasServerField) {
+        return;
+      }
+
+      const remoteId = eventIdAliasRef.current.get(eventId) ?? eventId;
+      void apiClient.calendar
+        .updateEvent(remoteId, apiPatch)
+        .then((serverEvent) => {
+          if (
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          eventVersionsRef.current.set(serverEvent.id, serverEvent.version);
+          commitEventsForUser(targetUserId, (previous) =>
+            previous
+              .map((item) => {
+                if (item.id !== eventId && item.id !== serverEvent.id) {
+                  return item;
+                }
+                if (item.updatedAt !== now) {
+                  return item;
+                }
+                return mapApiEventToWorkspaceEvent(serverEvent, item);
+              })
+              .filter((item): item is WorkspaceCalendarEvent => item !== null),
+          );
+        })
+        .catch(() => {
+          // Keep optimistic local update when offline.
+        });
     },
-    [commitEvents],
+    [apiClient, commitEvents, commitEventsForUser, userId],
   );
 
   const deleteEvent = useCallback(
     (eventId: string) => {
+      const remoteId = eventIdAliasRef.current.get(eventId) ?? eventId;
+      deletedEventIdsRef.current.add(eventId);
+      deletedEventIdsRef.current.add(remoteId);
+      mutationEpochRef.current += 1;
       commitEvents((previous) => previous.filter((item) => item.id !== eventId));
+
+      if (!apiClient) {
+        return;
+      }
+
+      void apiClient.calendar.deleteEvent(remoteId).catch(() => {
+        // Keep optimistic local deletion when offline.
+      });
     },
-    [commitEvents],
+    [apiClient, commitEvents],
   );
 
   return {

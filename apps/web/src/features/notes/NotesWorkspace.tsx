@@ -208,10 +208,12 @@ export function NotesWorkspace({
     (notice: {
       readonly title: string;
       readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
+      readonly action?: { readonly label: string; readonly onClick: () => void };
     }) => {
       pushToast({
         tone: notice.tone ?? 'neutral',
         title: notice.title,
+        ...(notice.action ? { action: notice.action } : {}),
       });
     },
     [pushToast],
@@ -482,6 +484,8 @@ export function NotesWorkspace({
       <ToastStack
         toasts={toasts}
         onDismiss={dismissToast}
+        position="top-center"
+        variant="pill"
         label={locale === 'en' ? 'Notifications' : 'Notificaciones'}
         dismissLabel={locale === 'en' ? 'Dismiss notification' : 'Cerrar notificación'}
       />

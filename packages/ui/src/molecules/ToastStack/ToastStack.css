@@ -24,6 +24,33 @@
   }
 }
 
+/* Pill: squeezes out of the top edge like a capsule inflating, then settles. */
+@keyframes cedar-toast-pill-enter {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(-16px) scale(0.55, 0.7);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cedar-toast-pill-exit {
+  from {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(-10px) scale(0.7, 0.8);
+  }
+}
+
 @keyframes cedar-toast-fade-in {
   from {
     opacity: 0;
@@ -264,6 +291,111 @@
     }
   }
 
+  /* ── Top-center pill variant ─────────────────────────────── */
+  .cedar-toast-region--top-center {
+    top: max(var(--space-3), env(safe-area-inset-top, 0px));
+    bottom: auto;
+    inset-inline: 0;
+    margin-inline: auto;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-list {
+    align-items: center;
+    gap: var(--space-1-5, 0.375rem);
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item {
+    align-items: center;
+    gap: var(--space-2);
+    max-inline-size: 100%;
+    min-block-size: 2.25rem;
+    padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+    border-radius: var(--radius-pill, 9999px);
+    border-color: transparent;
+    background-color: var(--bg-inverse, var(--text-primary));
+    color: var(--text-inverse, var(--bg-canvas));
+    box-shadow: 0 10px 30px -8px rgb(0 0 0 / 0.35);
+    transform-origin: 50% 0;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__icon {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    background: none;
+    color: inherit;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__body {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--space-2);
+    flex: 0 1 auto;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__title {
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: inherit;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__description {
+    color: inherit;
+    opacity: 0.72;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__action {
+    min-height: 1.75rem;
+    background-color: color-mix(in srgb, currentColor 14%, transparent);
+    color: inherit;
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item__close {
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    color: inherit;
+    opacity: 0.7;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-toast-region--pill .cedar-toast-item__action:hover:not(:disabled),
+    .cedar-toast-region--pill .cedar-toast-item__close:hover:not(:disabled) {
+      background-color: color-mix(in srgb, currentColor 22%, transparent);
+      color: inherit;
+      opacity: 1;
+    }
+  }
+
+  /* Solid deep red in both themes: white text stays ≥ 4.5:1 (dark --status-danger is too light). */
+  .cedar-toast-region--pill .cedar-toast-item--danger {
+    background-color: #c4211f;
+    color: #fff;
+    box-shadow: 0 10px 30px -8px rgb(196 33 31 / 0.55);
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item--success .cedar-toast-item__icon {
+    color: var(--status-success);
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item--warning .cedar-toast-item__icon {
+    color: var(--status-warning);
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item[data-state="open"] {
+    animation: cedar-toast-pill-enter 420ms
+      var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)) backwards;
+  }
+
+  @supports (transition-timing-function: linear(0, 1)) {
+    .cedar-toast-region--pill .cedar-toast-item[data-state="open"] {
+      animation-timing-function: var(--ease-spring-bounce);
+      animation-duration: var(--dur-spring-bounce, 600ms);
+    }
+  }
+
+  .cedar-toast-region--pill .cedar-toast-item[data-state="closed"] {
+    animation: cedar-toast-pill-exit var(--dur-fast) cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+
   @media (forced-colors: active) {
     .cedar-toast-item,
     .cedar-toast-item__action {
@@ -273,14 +405,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cedar-toast-item[data-state="open"] {
+  .cedar-toast-item[data-state="open"],
+  .cedar-toast-region--pill .cedar-toast-item[data-state="open"] {
     animation: cedar-toast-fade-in var(--dur-micro) ease forwards;
     transform: none;
     filter: none;
     will-change: auto;
   }
 
-  .cedar-toast-item[data-state="closed"] {
+  .cedar-toast-item[data-state="closed"],
+  .cedar-toast-region--pill .cedar-toast-item[data-state="closed"] {
     animation: cedar-toast-fade-out var(--dur-micro) ease forwards;
     transform: none;
     filter: none;

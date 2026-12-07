@@ -1,13 +1,15 @@
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
-import { AnimatePresence, type Transition, type Variants, motion } from 'motion/react';
+import { AnimatePresence, LayoutGroup, type Transition, type Variants, motion } from 'motion/react';
 import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useId,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { SelectionPill } from '../../components/morph';
 
 /** Slight overshoot so the hand "lands" on the hour like a physical dial. */
 const HAND_SPRING: Transition = { type: 'spring', stiffness: 320, damping: 22, mass: 0.8 };
@@ -341,7 +343,28 @@ export interface TimePickerPopoverProps {
 }
 
 const CLOCK_HOURS = [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
-const MINUTE_PRESETS = [0, 15, 30, 45] as const;
+const CLOCK_MINUTES = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55] as const;
+const DIAL_CENTER = 84;
+const DIAL_RADIUS = 64;
+
+type DialMode = 'hour' | 'minute';
+
+/** Face labels swap hour ↔ minute with a zoom-through blur, like flipping a dial ring. */
+const DIAL_FACE_VARIANTS: Variants = {
+  enter: { opacity: 0, scale: 0.86, filter: 'blur(4px)' },
+  center: {
+    opacity: 1,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: { type: 'spring', stiffness: 380, damping: 32, opacity: { duration: 0.16 } },
+  },
+  exit: {
+    opacity: 0,
+    scale: 1.12,
+    filter: 'blur(4px)',
+    transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
+  },
+};
 
 function parseTimeParts(value: string): { hour24: number; minute: number } {
   const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
@@ -369,12 +392,15 @@ export function TimePickerPopover({
   const parsed = useMemo(() => parseTimeParts(value), [value]);
   const [hour24, setHour24] = useState(parsed.hour24);
   const [minute, setMinute] = useState(parsed.minute);
+  const [dialMode, setDialMode] = useState<DialMode>('hour');
+  const pillScope = useId();
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       const next = parseTimeParts(value);
       setHour24(next.hour24);
       setMinute(next.minute);
+      setDialMode('hour');
     }
     setOpen(nextOpen);
   };
@@ -403,28 +429,34 @@ export function TimePickerPopover({
   };
 
   // Unwrap the angle so the hand always takes the short way round (11 → 12 is +30°, not -330°).
-  const targetAngle = (hour12 % 12) * 30;
+  const targetAngle = dialMode === 'hour' ? (hour12 % 12) * 30 : minute * 6;
   const handAngleRef = useRef(targetAngle);
   const previousAngle = handAngleRef.current;
   const delta = ((((targetAngle - previousAngle) % 360) + 540) % 360) - 180;
   const handAngleDeg = previousAngle + delta;
   handAngleRef.current = handAngleDeg;
 
-  // Drag across the dial to scrub hours, like a physical clock face.
+  // Drag across the dial to scrub, like a physical clock face (hours snap, minutes go 1 by 1).
   const isScrubbingRef = useRef(false);
-  const hourFromPointer = (event: ReactPointerEvent<HTMLDivElement>): number => {
+  const degreesFromPointer = (event: ReactPointerEvent<HTMLDivElement>): number => {
     const box = event.currentTarget.getBoundingClientRect();
     const dx = event.clientX - (box.left + box.width / 2);
     const dy = event.clientY - (box.top + box.height / 2);
-    const degrees = (Math.atan2(dx, -dy) * 180) / Math.PI;
-    const index = (Math.round(degrees / 30) + 12) % 12;
-    return CLOCK_HOURS[index] ?? 12;
+    return (Math.atan2(dx, -dy) * 180) / Math.PI;
   };
 
   const scrubTo = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const nextHour = hourFromPointer(event);
-    if (nextHour !== hour12) {
-      selectClockHour(nextHour);
+    const degrees = degreesFromPointer(event);
+    if (dialMode === 'hour') {
+      const nextHour = CLOCK_HOURS[(Math.round(degrees / 30) + 12) % 12] ?? 12;
+      if (nextHour !== hour12) {
+        selectClockHour(nextHour);
+      }
+      return;
+    }
+    const nextMinute = (Math.round(degrees / 6) + 60) % 60;
+    if (nextMinute !== minute) {
+      commit(hour24, nextMinute);
     }
   };
 
@@ -443,9 +475,35 @@ export function TimePickerPopover({
     }
   };
 
-  const handleDialPointerEnd = () => {
+  // Letting go of the hour hand flows straight into picking minutes.
+  const handleDialPointerUp = () => {
+    if (isScrubbingRef.current && dialMode === 'hour') {
+      setDialMode('minute');
+    }
     isScrubbingRef.current = false;
   };
+
+  const handleDialPointerCancel = () => {
+    isScrubbingRef.current = false;
+  };
+
+  const faceLabels =
+    dialMode === 'hour'
+      ? CLOCK_HOURS.map((num) => ({
+          key: `h-${num}`,
+          label: String(num),
+          selected: hour12 === num,
+          onSelect: () => {
+            selectClockHour(num);
+            setDialMode('minute');
+          },
+        }))
+      : CLOCK_MINUTES.map((num) => ({
+          key: `m-${num}`,
+          label: String(num).padStart(2, '0'),
+          selected: minute === num,
+          onSelect: () => commit(hour24, num),
+        }));
 
   const labels =
     locale === 'en'
@@ -454,12 +512,18 @@ export function TimePickerPopover({
           clear: 'Clear time',
           done: 'Done',
           dialogLabel: 'Select time',
+          editHours: 'Edit hours',
+          editMinutes: 'Edit minutes',
+          meridiem: 'AM or PM',
         }
       : {
           triggerFallback: placeholder ?? 'Hora',
           clear: 'Quitar hora',
           done: 'Listo',
           dialogLabel: 'Seleccionar hora',
+          editHours: 'Editar horas',
+          editMinutes: 'Editar minutos',
+          meridiem: 'AM o PM',
         };
 
   return (
@@ -484,25 +548,45 @@ export function TimePickerPopover({
         aria-label={labels.dialogLabel}
         className="cedar-time-popover"
       >
-        <div className="cedar-time-popover__readout cedar-tabular">
-          <span className="cedar-time-popover__digit">
-            <RollingDigits value={String(hour24).padStart(2, '0')} />
-          </span>
-          <span className="cedar-time-popover__colon" aria-hidden="true">
-            :
-          </span>
-          <span className="cedar-time-popover__digit">
-            <RollingDigits value={String(minute).padStart(2, '0')} />
-          </span>
-        </div>
+        {/* Tappable hour : minute segments; the highlight glides to the one the dial edits */}
+        <LayoutGroup id={`${pillScope}-segments`}>
+          <div className="cedar-time-popover__readout cedar-tabular">
+            <button
+              type="button"
+              aria-label={labels.editHours}
+              aria-pressed={dialMode === 'hour'}
+              data-active={dialMode === 'hour' ? 'true' : undefined}
+              className="cedar-time-popover__digit cedar-pressable"
+              onClick={() => setDialMode('hour')}
+            >
+              {dialMode === 'hour' ? <SelectionPill layoutId="segment-pill" radius={10} /> : null}
+              <RollingDigits value={String(hour12).padStart(2, '0')} />
+            </button>
+            <span className="cedar-time-popover__colon" aria-hidden="true">
+              :
+            </span>
+            <button
+              type="button"
+              aria-label={labels.editMinutes}
+              aria-pressed={dialMode === 'minute'}
+              data-active={dialMode === 'minute' ? 'true' : undefined}
+              className="cedar-time-popover__digit cedar-pressable"
+              onClick={() => setDialMode('minute')}
+            >
+              {dialMode === 'minute' ? <SelectionPill layoutId="segment-pill" radius={10} /> : null}
+              <RollingDigits value={String(minute).padStart(2, '0')} />
+            </button>
+          </div>
+        </LayoutGroup>
 
-        {/* Interactive circular 12-hour analog dial: tap an hour or drag around the face */}
+        {/* Analog dial: tap a number or drag around the face; hours hand off to minutes */}
         <div
           className="cedar-time-popover__dial"
+          data-mode={dialMode}
           onPointerDown={handleDialPointerDown}
           onPointerMove={handleDialPointerMove}
-          onPointerUp={handleDialPointerEnd}
-          onPointerCancel={handleDialPointerEnd}
+          onPointerUp={handleDialPointerUp}
+          onPointerCancel={handleDialPointerCancel}
         >
           <motion.div
             className="cedar-time-popover__hand"
@@ -512,66 +596,62 @@ export function TimePickerPopover({
             aria-hidden="true"
           />
           <span className="cedar-time-popover__center-dot" aria-hidden="true" />
-          {CLOCK_HOURS.map((num, idx) => {
-            const angleRad = ((idx * 30 - 90) * Math.PI) / 180;
-            const radius = 64;
-            const left = 84 + radius * Math.cos(angleRad);
-            const top = 84 + radius * Math.sin(angleRad);
-            const isSelected = hour12 === num;
-            return (
-              <button
-                key={num}
-                type="button"
-                aria-pressed={isSelected}
-                data-selected={isSelected ? 'true' : undefined}
-                className="cedar-time-popover__hour-btn cedar-tabular"
-                style={{ left: `${left}px`, top: `${top}px` }}
-                onClick={() => selectClockHour(num)}
-              >
-                {num}
-              </button>
-            );
-          })}
+          <AnimatePresence initial={false}>
+            <motion.div
+              key={dialMode}
+              className="cedar-time-popover__face"
+              variants={DIAL_FACE_VARIANTS}
+              initial="enter"
+              animate="center"
+              exit="exit"
+            >
+              {faceLabels.map((face, idx) => {
+                const angleRad = ((idx * 30 - 90) * Math.PI) / 180;
+                const left = DIAL_CENTER + DIAL_RADIUS * Math.cos(angleRad);
+                const top = DIAL_CENTER + DIAL_RADIUS * Math.sin(angleRad);
+                return (
+                  <button
+                    key={face.key}
+                    type="button"
+                    aria-pressed={face.selected}
+                    data-selected={face.selected ? 'true' : undefined}
+                    className="cedar-time-popover__hour-btn cedar-tabular"
+                    style={{ left: `${left}px`, top: `${top}px` }}
+                    onClick={face.onSelect}
+                  >
+                    {face.label}
+                  </button>
+                );
+              })}
+            </motion.div>
+          </AnimatePresence>
         </div>
 
-        {/* Minute presets + AM/PM toggle */}
-        <div className="cedar-time-popover__controls">
-          <div className="cedar-time-popover__minutes">
-            {MINUTE_PRESETS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                aria-pressed={minute === m}
-                data-selected={minute === m ? 'true' : undefined}
-                className="cedar-time-popover__chip cedar-tabular cedar-pressable"
-                onClick={() => commit(hour24, m)}
-              >
-                :{String(m).padStart(2, '0')}
-              </button>
-            ))}
-          </div>
-
-          <div className="cedar-time-popover__meridiem">
-            <button
-              type="button"
-              aria-pressed={!isPm}
-              data-selected={!isPm ? 'true' : undefined}
-              className="cedar-time-popover__chip cedar-pressable"
-              onClick={() => toggleMeridiem(false)}
-            >
-              AM
-            </button>
-            <button
-              type="button"
-              aria-pressed={isPm}
-              data-selected={isPm ? 'true' : undefined}
-              className="cedar-time-popover__chip cedar-pressable"
-              onClick={() => toggleMeridiem(true)}
-            >
-              PM
-            </button>
-          </div>
-        </div>
+        <LayoutGroup id={`${pillScope}-meridiem`}>
+          <fieldset className="cedar-time-popover__meridiem" aria-label={labels.meridiem}>
+            {(
+              [
+                [false, 'AM'],
+                [true, 'PM'],
+              ] as const
+            ).map(([pm, label]) => {
+              const selected = isPm === pm;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={selected}
+                  data-selected={selected ? 'true' : undefined}
+                  className="cedar-time-popover__chip cedar-pressable"
+                  onClick={() => toggleMeridiem(pm)}
+                >
+                  {selected ? <SelectionPill layoutId="meridiem-pill" radius={999} /> : null}
+                  {label}
+                </button>
+              );
+            })}
+          </fieldset>
+        </LayoutGroup>
 
         <div className="cedar-date-popover__footer">
           {value ? (

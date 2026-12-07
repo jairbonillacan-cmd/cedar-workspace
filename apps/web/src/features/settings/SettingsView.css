@@ -1,3 +1,16 @@
+/* Registered so the account spotlight position can transition smoothly. */
+@property --cedar-spot-x {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 50%;
+}
+
+@property --cedar-spot-y {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
 @layer components {
   .cedar-settings {
     width: 100%;
@@ -84,8 +97,15 @@
   }
 
   @media (max-width: 479px) {
-    .cedar-settings__tabs .cedar-segmented-tabs__icon {
+    .cedar-settings__tabs .cedar-segmented-tabs__icon,
+    .cedar-settings__theme-bar .cedar-segmented-tabs__icon {
       display: none;
+    }
+
+    .cedar-settings__theme-bar .cedar-segmented-tabs__tab {
+      padding-inline: 0.5rem;
+      font-size: var(--text-xs);
+      line-height: var(--leading-xs);
     }
   }
 
@@ -140,6 +160,51 @@
   @media (min-width: 640px) {
     .cedar-settings__account-hero {
       padding: var(--space-6) var(--space-8);
+    }
+  }
+
+  /* Tall identity card: monochrome spotlight that drifts toward the pointer
+     (no hue, no neon — just light falling on matte), identity anchored low. */
+  .cedar-settings__account-hero--spotlight {
+    min-block-size: 17rem;
+  }
+
+  .cedar-settings__account-hero--spotlight .cedar-settings__account-top {
+    margin-block-end: auto;
+  }
+
+  .cedar-settings__account-hero--spotlight::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(
+      75% 65% at var(--cedar-spot-x) var(--cedar-spot-y),
+      color-mix(in srgb, var(--text-primary) 11%, transparent),
+      transparent 72%
+    );
+    transition: --cedar-spot-x 700ms var(--ease-out), --cedar-spot-y 700ms var(--ease-out);
+  }
+
+  .cedar-settings__account-hero--spotlight .cedar-settings__account-name {
+    font-size: clamp(1.75rem, 2.6vw, 2.25rem);
+    line-height: 1.15;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cedar-settings__account-hero--spotlight::after {
+      transition: none;
+    }
+  }
+
+  [data-reduce-motion="true"] .cedar-settings__account-hero--spotlight::after {
+    transition: none;
+  }
+
+  @media (forced-colors: active) {
+    .cedar-settings__account-hero--spotlight::after {
+      display: none;
     }
   }
 
@@ -319,6 +384,333 @@
     flex-shrink: 0;
   }
 
+  /* ── Account Data & Privacy, Connected Calendars, Notifications ─ */
+  .cedar-settings__privacy-card {
+    gap: var(--space-4);
+  }
+
+  .cedar-settings__privacy-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .cedar-settings__delete-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .cedar-settings__card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .cedar-settings__status-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    min-width: 0;
+  }
+
+  .cedar-settings__status-banner--success {
+    border-color: color-mix(in srgb, var(--status-success) 26%, transparent);
+    background-color: var(--status-success-soft);
+    color: var(--status-success);
+  }
+
+  .cedar-settings__status-banner--danger {
+    border-color: color-mix(in srgb, var(--status-danger) 28%, transparent);
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+  }
+
+  .cedar-settings__status-banner--neutral {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .cedar-settings__status-banner-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .cedar-settings__banner-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: currentColor;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color var(--dur-micro) var(--ease-out), opacity var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-settings__banner-dismiss:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-settings__guest-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    min-width: 0;
+  }
+
+  .cedar-settings__guest-note {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+    color: var(--text-muted);
+    min-width: 0;
+  }
+
+  .cedar-settings__integration-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .cedar-settings__integration-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    min-width: 0;
+  }
+
+  .cedar-settings__integration-item[data-status="needs_reauth"] {
+    border-color: color-mix(in srgb, var(--status-warning) 32%, var(--border-subtle));
+  }
+
+  .cedar-settings__integration-item[data-status="error"] {
+    border-color: color-mix(in srgb, var(--status-danger) 32%, var(--border-subtle));
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__integration-item {
+      flex-direction: row;
+      align-items: center;
+    }
+  }
+
+  .cedar-settings__integration-info {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .cedar-settings__integration-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .cedar-settings__integration-name {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .cedar-settings__integration-meta {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-muted);
+  }
+
+  .cedar-settings__reauth-hint {
+    margin: var(--space-1) 0 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+    color: var(--status-warning);
+  }
+
+  .cedar-settings__integration-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+  }
+
+  .cedar-settings__integration-empty {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .cedar-settings__privacy-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__privacy-icon {
+    flex-shrink: 0;
+    margin-block-start: 0.125rem;
+    color: var(--text-muted);
+  }
+
+  .cedar-settings__notif-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .cedar-settings__quiet-fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .cedar-settings__field-legend {
+    padding: 0;
+    margin-block-end: var(--space-1);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
+
+  .cedar-settings__time-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    padding-block-start: var(--space-1);
+  }
+
+  @media (max-width: 340px) {
+    .cedar-settings__time-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .cedar-settings__time-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .cedar-settings__time-label {
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__time-input {
+    width: 100%;
+    min-width: 0;
+    min-block-size: var(--control-height-md);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-control);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: max(1rem, var(--text-sm));
+    line-height: var(--leading-sm);
+    box-sizing: border-box;
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__time-input {
+      font-size: var(--text-sm);
+    }
+  }
+
+  .cedar-settings__time-input:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+    border-color: var(--accent);
+  }
+
+  .cedar-settings__notif-divider {
+    block-size: 1px;
+    background-color: var(--border-subtle);
+  }
+
+  .cedar-settings__timezone-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .cedar-settings__timezone-meta {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-0-5);
+    min-width: 0;
+  }
+
+  .cedar-settings__notif-footer {
+    display: flex;
+    justify-content: flex-start;
+    padding-block-start: var(--space-1);
+  }
+
   /* ── Usage & Credits sub-blocks ───────────────────────────────── */
   .cedar-settings__credits-skeleton {
     display: flex;
@@ -477,9 +869,24 @@
   :root[data-theme="dark"] .cedar-settings__empty,
   [data-theme="dark"] .cedar-settings__empty,
   :root[data-theme="dark"] .cedar-settings__theme-bar .cedar-segmented-tabs,
-  [data-theme="dark"] .cedar-settings__theme-bar .cedar-segmented-tabs {
+  [data-theme="dark"] .cedar-settings__theme-bar .cedar-segmented-tabs,
+  :root[data-theme="dark"] .cedar-settings__integration-item,
+  [data-theme="dark"] .cedar-settings__integration-item,
+  :root[data-theme="dark"] .cedar-settings__guest-row,
+  [data-theme="dark"] .cedar-settings__guest-row,
+  :root[data-theme="dark"] .cedar-settings__privacy-note,
+  [data-theme="dark"] .cedar-settings__privacy-note,
+  :root[data-theme="dark"] .cedar-settings__status-banner--neutral,
+  [data-theme="dark"] .cedar-settings__status-banner--neutral,
+  :root[data-theme="dark"] .cedar-settings__time-input,
+  [data-theme="dark"] .cedar-settings__time-input {
     background-color: var(--bg-surface-low);
     border-color: var(--border-subtle);
+  }
+
+  :root[data-theme="dark"] .cedar-settings__time-input,
+  [data-theme="dark"] .cedar-settings__time-input {
+    border-color: var(--border-control);
   }
 
   @media (prefers-color-scheme: dark) {
@@ -503,9 +910,18 @@
 
     :root:not([data-theme="light"]) .cedar-settings__table-region,
     :root:not([data-theme="light"]) .cedar-settings__empty,
-    :root:not([data-theme="light"]) .cedar-settings__theme-bar .cedar-segmented-tabs {
+    :root:not([data-theme="light"]) .cedar-settings__theme-bar .cedar-segmented-tabs,
+    :root:not([data-theme="light"]) .cedar-settings__integration-item,
+    :root:not([data-theme="light"]) .cedar-settings__guest-row,
+    :root:not([data-theme="light"]) .cedar-settings__privacy-note,
+    :root:not([data-theme="light"]) .cedar-settings__status-banner--neutral,
+    :root:not([data-theme="light"]) .cedar-settings__time-input {
       background-color: var(--bg-surface-low);
       border-color: var(--border-subtle);
+    }
+
+    :root:not([data-theme="light"]) .cedar-settings__time-input {
+      border-color: var(--border-control);
     }
   }
 
@@ -516,6 +932,14 @@
 
     .cedar-settings__signin-link:hover {
       background-color: var(--action-primary-hover);
+    }
+
+    .cedar-settings__banner-dismiss:hover {
+      background-color: color-mix(in srgb, currentColor 12%, transparent);
+    }
+
+    .cedar-settings__time-input:hover {
+      border-color: var(--border-strong);
     }
   }
 
@@ -622,21 +1046,31 @@
   }
 
   @media (pointer: coarse) {
-    .cedar-settings__signin-link {
+    .cedar-settings__signin-link,
+    .cedar-settings__time-input {
       min-height: var(--tap-target-min);
+    }
+
+    .cedar-settings__banner-dismiss {
+      min-inline-size: var(--tap-target-min);
+      min-block-size: var(--tap-target-min);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .cedar-settings__signin-link,
-    .cedar-settings__table tbody tr {
-      transition: background-color var(--dur-micro) ease;
+    .cedar-settings__table tbody tr,
+    .cedar-settings__banner-dismiss,
+    .cedar-settings__time-input {
+      transition: none;
     }
   }
 
   [data-reduce-motion="true"] .cedar-settings__signin-link,
-  [data-reduce-motion="true"] .cedar-settings__table tbody tr {
-    transition: background-color var(--dur-micro) ease;
+  [data-reduce-motion="true"] .cedar-settings__table tbody tr,
+  [data-reduce-motion="true"] .cedar-settings__banner-dismiss,
+  [data-reduce-motion="true"] .cedar-settings__time-input {
+    transition: none;
   }
 
   @media (forced-colors: active) {
@@ -644,7 +1078,12 @@
     .cedar-settings__account-hero,
     .cedar-settings__surface-card,
     .cedar-settings__table-region,
-    .cedar-settings__empty {
+    .cedar-settings__empty,
+    .cedar-settings__integration-item,
+    .cedar-settings__guest-row,
+    .cedar-settings__privacy-note,
+    .cedar-settings__status-banner,
+    .cedar-settings__time-input {
       border: 1px solid CanvasText;
     }
   }

@@ -8,6 +8,7 @@ import { type SupportedLocale, formatCredits } from '@cedar/i18n';
 import { CreditMeter, cn } from '@cedar/ui';
 import { Activity, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useMemo } from 'react';
+import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import './AiFeatures.css';
 import type { SelectionQuickActionType } from './aiLocalExtractor';
 
@@ -200,6 +201,9 @@ export function AiActivityPanel({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isEscapeOwnedByLayerAbove(event)) {
+          return;
+        }
         event.stopPropagation();
         onClose();
       }

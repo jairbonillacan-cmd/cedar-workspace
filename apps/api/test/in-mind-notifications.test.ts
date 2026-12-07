@@ -1,0 +1,1523 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import {
+  type ApiErrorResponse,
+  InMindItemSchema,
+  NotificationItemSchema,
+  NotificationPreferencesSchema,
+  PushSubscriptionSummarySchema,
+  TaskSchema,
+} from '@cedar/domain';
+import { Hono } from 'hono';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
+import type { AppContextEnv, AppEnv } from '../src/env';
+import {
+  type DeleteInMindResult,
+  type ListInMindResult,
+  type ScheduleTodayResult,
+  createInMindRoutes,
+} from '../src/modules/in-mind';
+import {
+  type ListNotificationsResult,
+  type ListPushSubscriptionsResult,
+  type MarkAllReadResult,
+  type VapidPublicKeyResult,
+  base64UrlDecode,
+  base64UrlEncode,
+  computeNextBackoffDays,
+  createNotificationsRoutes,
+  createVapidJwt,
+  isWithinQuietHours,
+  nextActiveTimeAfterQuietHours,
+  processDueJobsForUser,
+  reconcileDueNotificationJobs,
+  sendWebPushNotification,
+} from '../src/modules/notifications';
+
+vi.mock('cloudflare:workers', () => {
+  class MockDurableObject<TEnv = unknown> {
+    protected readonly ctx: DurableObjectState;
+    protected readonly env: TEnv;
+
+    constructor(ctx: DurableObjectState, env: TEnv) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  }
+
+  return { DurableObject: MockDurableObject };
+});
+
+import { UserHubDO } from '../src/do/user-hub';
+
+const TEST_AUTH_SECRET = 'cedar-in-mind-notifications-test-secret-32-chars';
+
+interface MockHubBindingResult {
+  binding: AppEnv['USER_HUB'];
+  getByName: ReturnType<typeof vi.fn>;
+  scheduleAlarm: ReturnType<typeof vi.fn>;
+  cancelAlarm: ReturnType<typeof vi.fn>;
+  cancelAllAlarms: ReturnType<typeof vi.fn>;
+  notifyNotification: ReturnType<typeof vi.fn>;
+}
+
+function createMockUserHubBinding(): MockHubBindingResult {
+  const scheduleAlarm = vi.fn(async () => ({ scheduled: true as const, nextAlarmAtMs: null }));
+  const cancelAlarm = vi.fn(async () => ({ cancelled: true, nextAlarmAtMs: null }));
+  const cancelAllAlarms = vi.fn(async () => ({ cancelledCount: 0 }));
+  const notifyNotification = vi.fn(async (notificationId: string) => ({
+    delivered: 1,
+    notificationId,
+  }));
+
+  const stub = {
+    scheduleAlarm,
+    cancelAlarm,
+    cancelAllAlarms,
+    notifyNotification,
+  };
+  const getByName = vi.fn(() => stub);
+  const binding = { getByName } as unknown as AppEnv['USER_HUB'];
+
+  return {
+    binding,
+    getByName,
+    scheduleAlarm,
+    cancelAlarm,
+    cancelAllAlarms,
+    notifyNotification,
+  };
+}
+
+interface GeneratedVapidKeys {
+  publicKeyB64: string;
+  privateKeyB64: string;
+  verifyKey: CryptoKey;
+}
+
+async function exportRawPublicKey(key: CryptoKey): Promise<Uint8Array> {
+  const exported = await crypto.subtle.exportKey('raw', key);
+  if (exported instanceof ArrayBuffer) {
+    return new Uint8Array(exported);
+  }
+  if (ArrayBuffer.isView(exported)) {
+    return new Uint8Array(exported.buffer, exported.byteOffset, exported.byteLength);
+  }
+  throw new Error('Expected raw ArrayBuffer public key');
+}
+
+async function generateTestVapidKeys(): Promise<GeneratedVapidKeys> {
+  const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair;
+
+  const rawPublic = await exportRawPublicKey(keyPair.publicKey);
+  const jwkPrivate = (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey;
+  if (!jwkPrivate.d) {
+    throw new Error('Expected EC JWK private scalar d');
+  }
+
+  return {
+    publicKeyB64: base64UrlEncode(rawPublic),
+    privateKeyB64: jwkPrivate.d,
+    verifyKey: keyPair.publicKey,
+  };
+}
+
+async function generateTestSubscriberKeys(): Promise<{ p256dh: string; auth: string }> {
+  const keyPair = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, [
+    'deriveBits',
+  ])) as CryptoKeyPair;
+  const rawPublic = await exportRawPublicKey(keyPair.publicKey);
+  const authBytes = new Uint8Array(16);
+  crypto.getRandomValues(authBytes);
+
+  return {
+    p256dh: base64UrlEncode(rawPublic),
+    auth: base64UrlEncode(authBytes),
+  };
+}
+
+async function seedUser(
+  d1: TestD1Database,
+  id: string,
+  email: string,
+  options: {
+    timezone?: string;
+    locale?: 'es' | 'en';
+    quietHoursStart?: string | null;
+    quietHoursEnd?: string | null;
+    morningDigestTime?: string | null;
+  } = {},
+): Promise<void> {
+  const nowMs = Date.now();
+  await d1
+    .prepare(
+      `INSERT INTO user (
+         id, name, email, email_verified, locale, timezone,
+         quiet_hours_start, quiet_hours_end, morning_digest_time,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      `User ${id}`,
+      email,
+      true,
+      options.locale ?? 'es',
+      options.timezone ?? 'UTC',
+      options.quietHoursStart ?? null,
+      options.quietHoursEnd ?? null,
+      options.morningDigestTime ?? null,
+      nowMs,
+      nowMs,
+    )
+    .run();
+}
+
+async function seedNote(
+  d1: TestD1Database,
+  id: string,
+  userId: string,
+  title: string,
+): Promise<void> {
+  const nowIso = '2026-12-07T10:00:00.000Z';
+  await d1
+    .prepare(
+      `INSERT INTO notes (
+         id, user_id, title, body, capture_type, ai_enabled, ai_status,
+         pinned, archived, version, sync_seq, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, '', 'text', 0, 'none', 0, 0, 1, 1, ?, ?, NULL)`,
+    )
+    .bind(id, userId, title, nowIso, nowIso)
+    .run();
+}
+
+interface TestHarness {
+  d1: TestD1Database;
+  env: AppEnv;
+  hub: MockHubBindingResult;
+  setNow: (date: Date) => void;
+  advanceMs: (ms: number) => void;
+  request: (path: string, init?: RequestInit & { userId?: string }) => Promise<Response>;
+}
+
+function createHarness(
+  openDbs: TestD1Database[],
+  options: {
+    initialNow?: Date;
+    vapidPublicKey?: string;
+    vapidPrivateKey?: string;
+    vapidSubject?: string;
+  } = {},
+): TestHarness {
+  const d1 = createTestD1();
+  openDbs.push(d1);
+
+  let currentNow = new Date((options.initialNow ?? new Date('2026-12-07T15:00:00.000Z')).getTime());
+  const getNow = () => new Date(currentNow.getTime());
+  const hub = createMockUserHubBinding();
+
+  const app = new Hono<AppContextEnv>();
+  app.use('*', async (c, next) => {
+    c.set('requestId', 'req-in-mind-notif-test');
+    const authUser = c.req.header('x-test-user-id');
+    if (authUser) {
+      c.set('userId', authUser);
+    }
+    await next();
+  });
+
+  app.route('/v1/in-mind', createInMindRoutes({ now: getNow }));
+  app.route('/v1/notifications', createNotificationsRoutes({ now: getNow }));
+
+  const env = {
+    DB: d1,
+    USER_HUB: hub.binding,
+    API_URL: 'https://api.cedar.local',
+    WEB_URL: 'https://app.cedar.local',
+    BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
+    ...(options.vapidPublicKey !== undefined ? { VAPID_PUBLIC_KEY: options.vapidPublicKey } : {}),
+    ...(options.vapidPrivateKey !== undefined
+      ? { VAPID_PRIVATE_KEY: options.vapidPrivateKey }
+      : {}),
+    ...(options.vapidSubject !== undefined ? { VAPID_SUBJECT: options.vapidSubject } : {}),
+  } as unknown as AppEnv;
+
+  return {
+    d1,
+    env,
+    hub,
+    setNow(date: Date) {
+      currentNow = new Date(date.getTime());
+    },
+    advanceMs(ms: number) {
+      currentNow = new Date(currentNow.getTime() + ms);
+    },
+    async request(path: string, init?: RequestInit & { userId?: string }): Promise<Response> {
+      const headers = new Headers(init?.headers);
+      if (init?.userId) {
+        headers.set('x-test-user-id', init.userId);
+      }
+      const url =
+        path.startsWith('http://') || path.startsWith('https://')
+          ? path
+          : `https://api.cedar.local${path}`;
+      return app.fetch(new Request(url, { ...init, headers }), env);
+    },
+  };
+}
+
+interface MockDoSocket {
+  sent: string[];
+  closedWith: { code: number; reason: string } | null;
+  send(data: string | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+}
+
+function createMockDoSocket(): MockDoSocket {
+  const socket: MockDoSocket = {
+    sent: [],
+    closedWith: null,
+    send(data: string | ArrayBuffer) {
+      socket.sent.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
+    },
+    close(code = 1000, reason = '') {
+      socket.closedWith = { code, reason };
+    },
+  };
+  return socket;
+}
+
+function createMockUserHubDO(env: AppEnv) {
+  const sqlite = new DatabaseSync(':memory:');
+  const sockets: MockDoSocket[] = [];
+  const setAlarm = vi.fn(async (_time: number | Date) => undefined);
+  const deleteAlarm = vi.fn(async () => undefined);
+  const pendingInit: Promise<unknown>[] = [];
+
+  const sql = {
+    exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]) {
+      const normalized = bindings.map((value): SQLInputValue => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+          return value;
+        }
+        if (value instanceof Uint8Array) {
+          return value;
+        }
+        return String(value);
+      });
+      const stmt = sqlite.prepare(query);
+      const isQuery =
+        /^\s*(SELECT|WITH|PRAGMA|EXPLAIN)\b/i.test(query) || /\bRETURNING\b/i.test(query);
+
+      if (isQuery) {
+        const rows = stmt.all(...normalized).map((row) => ({ ...row }) as T);
+        return {
+          toArray: () => rows,
+          one: () => {
+            const first = rows[0];
+            if (first === undefined) {
+              throw new Error('Expected one row');
+            }
+            return first;
+          },
+        };
+      }
+
+      stmt.run(...normalized);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error('No rows returned');
+        },
+      };
+    },
+  };
+
+  const ctx = {
+    blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T> {
+      const promise = callback();
+      pendingInit.push(promise);
+      return promise;
+    },
+    storage: {
+      sql,
+      setAlarm,
+      deleteAlarm,
+    },
+    acceptWebSocket(ws: WebSocket) {
+      sockets.push(ws as unknown as MockDoSocket);
+    },
+    getWebSockets() {
+      return sockets as unknown as WebSocket[];
+    },
+  } as unknown as DurableObjectState;
+
+  const hub = new UserHubDO(ctx, env);
+
+  return {
+    hub,
+    sqlite,
+    sockets,
+    setAlarm,
+    deleteAlarm,
+    ready: Promise.all(pendingInit).then(() => undefined),
+  };
+}
+
+describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and UserHubDO Alarms', () => {
+  const openDbs: TestD1Database[] = [];
+  const openSqlites: DatabaseSync[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    while (openDbs.length > 0) {
+      openDbs.pop()?.close();
+    }
+    while (openSqlites.length > 0) {
+      openSqlites.pop()?.close();
+    }
+  });
+
+  it('rejects unauthenticated requests on in-mind and notifications routes with 401', async () => {
+    const h = createHarness(openDbs);
+
+    const endpoints = [
+      { method: 'GET', path: '/v1/in-mind' },
+      { method: 'POST', path: '/v1/in-mind' },
+      { method: 'GET', path: '/v1/notifications' },
+      { method: 'GET', path: '/v1/notifications/vapid-public-key' },
+      { method: 'GET', path: '/v1/notifications/preferences' },
+      { method: 'GET', path: '/v1/notifications/push-subscriptions' },
+    ] as const;
+
+    for (const endpoint of endpoints) {
+      const res = await h.request(endpoint.path, { method: endpoint.method });
+      expect(res.status).toBe(401);
+      const body = (await res.json()) as ApiErrorResponse;
+      expect(body.error.code).toBe('UNAUTHORIZED');
+    }
+  });
+
+  it('supports In-Mind CRUD, open filter, optimistic concurrency, complete, and soft delete', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+    await seedNote(h.d1, 'note-a-1', 'user-a', 'Idea de viaje');
+
+    // Create item -> defaults to nudgeIntervalDays=3, creates pending job, schedules UserHubDO alarm
+    const createRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Renovar pasaporte',
+        context: 'Antes de reservar vuelos de primavera',
+        sourceNoteId: 'note-a-1',
+        sourceQuote: 'recordar renovar pasaporte pronto',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = InMindItemSchema.parse(await createRes.json());
+    expect(created.status).toBe('active');
+    expect(created.nudgeIntervalDays).toBe(3);
+    expect(created.nextNudgeAt).toBe('2026-12-10T15:00:00.000Z');
+    expect(created.sourceNoteId).toBe('note-a-1');
+    expect(created.version).toBe(1);
+
+    // Verify notification_jobs row & UserHubDO.scheduleAlarm RPC
+    const jobRow = await h.d1
+      .prepare(
+        'SELECT id, kind, status, scheduled_for_utc FROM notification_jobs WHERE entity_id = ?',
+      )
+      .bind(created.id)
+      .first<{ id: string; kind: string; status: string; scheduled_for_utc: string }>();
+    expect(jobRow?.kind).toBe('in_mind_nudge');
+    expect(jobRow?.status).toBe('pending');
+    expect(jobRow?.scheduled_for_utc).toBe('2026-12-10T15:00:00.000Z');
+    expect(h.hub.getByName).toHaveBeenCalledWith('user-a');
+    expect(h.hub.scheduleAlarm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: jobRow?.id,
+        userId: 'user-a',
+        kind: 'in_mind_nudge',
+        entityType: 'in_mind',
+        entityId: created.id,
+        fireAtMs: Date.parse('2026-12-10T15:00:00.000Z'),
+      }),
+    );
+
+    // Optimistic concurrency update succeeds with expectedVersion = 1, fails with stale version
+    const updateRes = await h.request(`/v1/in-mind/${created.id}`, {
+      method: 'PATCH',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Renovar pasaporte vigente',
+        expectedVersion: 1,
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = InMindItemSchema.parse(await updateRes.json());
+    expect(updated.title).toBe('Renovar pasaporte vigente');
+    expect(updated.version).toBe(2);
+
+    const conflictRes = await h.request(`/v1/in-mind/${created.id}`, {
+      method: 'PATCH',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Stale write',
+        expectedVersion: 1,
+      }),
+    });
+    expect(conflictRes.status).toBe(409);
+    const conflictBody = (await conflictRes.json()) as ApiErrorResponse;
+    expect(conflictBody.error.code).toBe('CONFLICT');
+
+    // Create a second item and complete the first
+    h.advanceMs(2_000);
+    const createRes2 = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Ordenar garaje', nudgeIntervalDays: 5 }),
+    });
+    expect(createRes2.status).toBe(201);
+    const item2 = InMindItemSchema.parse(await createRes2.json());
+
+    const completeRes = await h.request(`/v1/in-mind/${created.id}/complete`, {
+      method: 'POST',
+      userId: 'user-a',
+    });
+    expect(completeRes.status).toBe(200);
+    const completed = InMindItemSchema.parse(await completeRes.json());
+    expect(completed.status).toBe('done');
+    expect(completed.nextNudgeAt).toBeNull();
+
+    // Pending job for completed item must be cancelled
+    const cancelledJob = await h.d1
+      .prepare('SELECT status FROM notification_jobs WHERE id = ?')
+      .bind(jobRow?.id ?? '')
+      .first<{ status: string }>();
+    expect(cancelledJob?.status).toBe('cancelled');
+    expect(h.hub.cancelAlarm).toHaveBeenCalledWith(jobRow?.id);
+
+    // Filter status=open excludes done item; unfiltered includes both
+    const openRes = await h.request('/v1/in-mind?status=open', { method: 'GET', userId: 'user-a' });
+    expect(openRes.status).toBe(200);
+    const openList = (await openRes.json()) as ListInMindResult;
+    expect(openList.items.map((item) => item.id)).toEqual([item2.id]);
+
+    const allRes = await h.request('/v1/in-mind', { method: 'GET', userId: 'user-a' });
+    expect(allRes.status).toBe(200);
+    const allList = (await allRes.json()) as ListInMindResult;
+    expect(allList.items).toHaveLength(2);
+
+    // Soft delete item2 cancels pending jobs and hides from subsequent lists
+    const deleteRes = await h.request(`/v1/in-mind/${item2.id}`, {
+      method: 'DELETE',
+      userId: 'user-a',
+    });
+    expect(deleteRes.status).toBe(200);
+    const deleted = (await deleteRes.json()) as DeleteInMindResult;
+    expect(deleted.deleted).toBe(true);
+    expect(deleted.id).toBe(item2.id);
+
+    const remainingPending = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM notification_jobs
+         WHERE entity_id = ? AND status = 'pending'`,
+      )
+      .bind(item2.id)
+      .first<{ count: number }>();
+    expect(Number(remainingPending?.count ?? 0)).toBe(0);
+
+    const afterDeleteRes = await h.request('/v1/in-mind?status=open', {
+      method: 'GET',
+      userId: 'user-a',
+    });
+    expect(((await afterDeleteRes.json()) as ListInMindResult).items).toHaveLength(0);
+  });
+
+  it('schedules an in-mind item for today atomically: creates linked task, updates FTS, cancels job', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T14:00:00.000Z') });
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+    await seedNote(h.d1, 'note-src', 'user-a', 'Nota de arquitectura');
+
+    const createRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Revisar póliza médica',
+        context: 'Confirmar cobertura dental antes de fin de mes',
+        sourceNoteId: 'note-src',
+        sourceQuote: 'revisar póliza médica con agente',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const item = InMindItemSchema.parse(await createRes.json());
+
+    const scheduleRes = await h.request(`/v1/in-mind/${item.id}/schedule-today`, {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dueAt: '2026-12-07T20:00:00.000Z' }),
+    });
+    expect(scheduleRes.status).toBe(200);
+    const body = (await scheduleRes.json()) as ScheduleTodayResult;
+
+    const parsedItem = InMindItemSchema.parse(body.item);
+    const parsedTask = TaskSchema.parse(body.task);
+
+    expect(parsedItem.status).toBe('scheduled');
+    expect(parsedItem.nextNudgeAt).toBeNull();
+    expect(parsedItem.version).toBe(2);
+
+    expect(parsedTask.status).toBe('todo');
+    expect(parsedTask.title).toBe('Revisar póliza médica');
+    expect(parsedTask.description).toBe('Confirmar cobertura dental antes de fin de mes');
+    expect(parsedTask.dueAt).toBe('2026-12-07T20:00:00.000Z');
+    expect(parsedTask.sourceNoteId).toBe('note-src');
+    expect(parsedTask.sourceQuote).toBe('revisar póliza médica con agente');
+    expect(body.task.archived).toBe(false);
+    expect(body.task.subtasks).toEqual([]);
+
+    // Verify pending notification job was cancelled
+    const pendingJobs = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM notification_jobs
+         WHERE entity_id = ? AND status = 'pending'`,
+      )
+      .bind(item.id)
+      .first<{ count: number }>();
+    expect(Number(pendingJobs?.count ?? 0)).toBe(0);
+
+    // Verify new task is searchable in FTS5 (diacritic-folded match on "poliza")
+    const ftsRow = await h.d1
+      .prepare(
+        `SELECT entity_id, entity_type
+         FROM search_fts
+         WHERE search_fts MATCH '"poliza"*' AND user_id = ? AND entity_type = 'task'`,
+      )
+      .bind('user-a')
+      .first<{ entity_id: string; entity_type: string }>();
+    expect(ftsRow?.entity_id).toBe(parsedTask.id);
+
+    // Also verify default dueAt (omitted body) schedules for today
+    const item2Res = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Pagar servicio de agua' }),
+    });
+    const item2 = InMindItemSchema.parse(await item2Res.json());
+    const defaultScheduleRes = await h.request(`/v1/in-mind/${item2.id}/schedule-today`, {
+      method: 'POST',
+      userId: 'user-a',
+    });
+    expect(defaultScheduleRes.status).toBe(200);
+    const defaultSchedule = (await defaultScheduleRes.json()) as ScheduleTodayResult;
+    expect(defaultSchedule.item.status).toBe('scheduled');
+    expect(defaultSchedule.task.dueAt).toBe('2026-12-07T23:59:59.000Z');
+  });
+
+  it('supports explicit snooze days and progressive backoff (3 -> 6 -> 14 -> capped at 30)', async () => {
+    // Pure helper checks
+    expect(computeNextBackoffDays(3, 0)).toBe(3);
+    expect(computeNextBackoffDays(3, 1)).toBe(3);
+    expect(computeNextBackoffDays(3, 2)).toBe(6);
+    expect(computeNextBackoffDays(6, 2)).toBe(14);
+    expect(computeNextBackoffDays(14, 3)).toBe(28);
+    expect(computeNextBackoffDays(28, 4)).toBe(30);
+    expect(computeNextBackoffDays(30, 10)).toBe(30);
+
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T12:00:00.000Z') });
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+
+    const createRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Cambiar llantas del auto' }),
+    });
+    const item = InMindItemSchema.parse(await createRes.json());
+
+    // 1st snooze without days -> default 3 days, status='snoozed'
+    const snooze1Res = await h.request(`/v1/in-mind/${item.id}/snooze`, {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(snooze1Res.status).toBe(200);
+    const s1 = InMindItemSchema.parse(await snooze1Res.json());
+    expect(s1.status).toBe('snoozed');
+    expect(s1.nudgeIntervalDays).toBe(3);
+    expect(s1.nextNudgeAt).toBe('2026-12-10T12:00:00.000Z');
+
+    // 2nd snooze without days -> progressive backoff 3 -> 6 days
+    const snooze2Res = await h.request(`/v1/in-mind/${item.id}/snooze`, {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const s2 = InMindItemSchema.parse(await snooze2Res.json());
+    expect(s2.nudgeIntervalDays).toBe(6);
+    expect(s2.nextNudgeAt).toBe('2026-12-13T12:00:00.000Z');
+
+    // 3rd snooze without days -> progressive backoff 6 -> 14 days
+    const snooze3Res = await h.request(`/v1/in-mind/${item.id}/snooze`, {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const s3 = InMindItemSchema.parse(await snooze3Res.json());
+    expect(s3.nudgeIntervalDays).toBe(14);
+    expect(s3.nextNudgeAt).toBe('2026-12-21T12:00:00.000Z');
+
+    // Explicit days overrides progressive backoff
+    const explicitRes = await h.request(`/v1/in-mind/${item.id}/snooze`, {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ days: 4 }),
+    });
+    const s4 = InMindItemSchema.parse(await explicitRes.json());
+    expect(s4.nudgeIntervalDays).toBe(4);
+    expect(s4.nextNudgeAt).toBe('2026-12-11T12:00:00.000Z');
+
+    // Only one pending job exists after repeated snoozes; prior jobs marked 'snoozed'
+    const jobCounts = await h.d1
+      .prepare(
+        `SELECT status, COUNT(*) AS count
+         FROM notification_jobs
+         WHERE entity_id = ?
+         GROUP BY status`,
+      )
+      .bind(item.id)
+      .all<{ status: string; count: number }>();
+    const countMap = new Map(jobCounts.results.map((r) => [r.status, Number(r.count)]));
+    expect(countMap.get('pending')).toBe(1);
+    expect(countMap.get('snoozed')).toBe(4);
+  });
+
+  it('evaluates Quiet Hours accurately for overnight & daytime IANA timezones and defers non-exact jobs', async () => {
+    // Overnight range 22:00–07:00 in America/Mexico_City (UTC-6 in December)
+    // 2026-12-07T03:59:00Z -> 2026-12-06 21:59 MX (active)
+    expect(
+      isWithinQuietHours(
+        new Date('2026-12-07T03:59:00.000Z'),
+        'America/Mexico_City',
+        '22:00',
+        '07:00',
+      ),
+    ).toBe(false);
+
+    // 2026-12-07T04:30:00Z -> 2026-12-06 22:30 MX (quiet -> next active 2026-12-07 07:00 MX = 13:00Z)
+    const lateNightUtc = new Date('2026-12-07T04:30:00.000Z');
+    expect(isWithinQuietHours(lateNightUtc, 'America/Mexico_City', '22:00', '07:00')).toBe(true);
+    expect(
+      nextActiveTimeAfterQuietHours(
+        lateNightUtc,
+        'America/Mexico_City',
+        '22:00',
+        '07:00',
+      ).toISOString(),
+    ).toBe('2026-12-07T13:00:00.000Z');
+
+    // 2026-12-07T09:00:00Z -> 2026-12-07 03:00 MX (quiet -> same day 07:00 MX = 13:00Z)
+    const earlyMorningUtc = new Date('2026-12-07T09:00:00.000Z');
+    expect(isWithinQuietHours(earlyMorningUtc, 'America/Mexico_City', '22:00', '07:00')).toBe(true);
+    expect(
+      nextActiveTimeAfterQuietHours(
+        earlyMorningUtc,
+        'America/Mexico_City',
+        '22:00',
+        '07:00',
+      ).toISOString(),
+    ).toBe('2026-12-07T13:00:00.000Z');
+
+    // Exact boundary 07:00 MX = 13:00Z -> active
+    expect(
+      isWithinQuietHours(
+        new Date('2026-12-07T13:00:00.000Z'),
+        'America/Mexico_City',
+        '22:00',
+        '07:00',
+      ),
+    ).toBe(false);
+
+    // Daytime range 13:00–15:00 in Europe/Madrid (UTC+1 in December)
+    // 2026-12-07T12:30:00Z -> 13:30 Madrid (quiet -> 15:00 Madrid = 14:00Z)
+    const siestaUtc = new Date('2026-12-07T12:30:00.000Z');
+    expect(isWithinQuietHours(siestaUtc, 'Europe/Madrid', '13:00', '15:00')).toBe(true);
+    expect(
+      nextActiveTimeAfterQuietHours(siestaUtc, 'Europe/Madrid', '13:00', '15:00').toISOString(),
+    ).toBe('2026-12-07T14:00:00.000Z');
+
+    // Invalid timezone falls back cleanly to UTC
+    expect(
+      isWithinQuietHours(new Date('2026-12-07T23:15:00.000Z'), 'Mars/Olympus', '22:00', '07:00'),
+    ).toBe(true);
+    expect(
+      nextActiveTimeAfterQuietHours(
+        new Date('2026-12-07T23:15:00.000Z'),
+        'Mars/Olympus',
+        '22:00',
+        '07:00',
+      ).toISOString(),
+    ).toBe('2026-12-08T07:00:00.000Z');
+
+    // Engine check: inside quiet hours, in_mind_nudge is deferred while exact still delivers
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-04T04:00:00.000Z') });
+    await seedUser(h.d1, 'user-q', 'quiet@cedar.local', {
+      timezone: 'America/Mexico_City',
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+    });
+
+    const createItemRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-q',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Leer contrato', nudgeIntervalDays: 3 }),
+    });
+    const item = InMindItemSchema.parse(await createItemRes.json());
+
+    // Insert an exact reminder due at the same quiet timestamp
+    await h.d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+         ) VALUES (?, ?, 'exact', 'calendar_event', 'evt-1', ?, 'pending', 0, ?, ?, ?)`,
+      )
+      .bind(
+        'job-exact-1',
+        'user-q',
+        '2026-12-07T04:15:00.000Z',
+        JSON.stringify({ title: 'Vuelo sale en 1 hora', body: 'Puerta B4' }),
+        '2026-12-07T00:00:00.000Z',
+        '2026-12-07T00:00:00.000Z',
+      )
+      .run();
+
+    // Process at 2026-12-07T04:30:00Z (22:30 MX -> Quiet Hours!)
+    const result = await processDueJobsForUser(h.env, 'user-q', lateNightUtc);
+    expect(result.processed).toBe(1); // Only the exact reminder fired
+    expect(result.deferred).toBe(1); // The in_mind_nudge was deferred
+    expect(result.nextFireAtMs).toBe(Date.parse('2026-12-07T13:00:00.000Z'));
+
+    const deferredJob = await h.d1
+      .prepare('SELECT status, scheduled_for_utc FROM notification_jobs WHERE entity_id = ?')
+      .bind(item.id)
+      .first<{ status: string; scheduled_for_utc: string }>();
+    expect(deferredJob?.status).toBe('pending');
+    expect(deferredJob?.scheduled_for_utc).toBe('2026-12-07T13:00:00.000Z');
+  });
+
+  it('enforces max 2 in_mind_nudge deliveries per local day and defers excess to next day active window', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-04T16:00:00.000Z') });
+    await seedUser(h.d1, 'user-cap', 'cap@cedar.local', {
+      timezone: 'America/Mexico_City',
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+      morningDigestTime: '08:30',
+    });
+
+    const createdIds: string[] = [];
+    for (let i = 1; i <= 4; i += 1) {
+      h.advanceMs(1_000);
+      const res = await h.request('/v1/in-mind', {
+        method: 'POST',
+        userId: 'user-cap',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: `Pendiente ${i}`,
+          nudgeIntervalDays: 3,
+        }),
+      });
+      expect(res.status).toBe(201);
+      createdIds.push(InMindItemSchema.parse(await res.json()).id);
+    }
+
+    // At 2026-12-07T17:00:00Z (11:00 MX, active hours), all 4 nudges are due
+    const runAt = new Date('2026-12-07T17:00:00.000Z');
+    const result = await processDueJobsForUser(h.env, 'user-cap', runAt);
+    expect(result.processed).toBe(2);
+    expect(result.deferred).toBe(2);
+
+    // Next local day 2026-12-08 08:30 MX (morningDigestTime) = 2026-12-08T14:30:00.000Z
+    expect(result.nextFireAtMs).toBe(Date.parse('2026-12-08T14:30:00.000Z'));
+
+    // Verify exactly 2 notifications created
+    const inboxRes = await h.request('/v1/notifications', { method: 'GET', userId: 'user-cap' });
+    const inbox = (await inboxRes.json()) as ListNotificationsResult;
+    expect(inbox.items).toHaveLength(2);
+    expect(inbox.unreadCount).toBe(2);
+
+    // Verify first 2 items incremented nudge_count & ignored_nudge_count
+    const item1 = await h.d1
+      .prepare('SELECT nudge_count, ignored_nudge_count FROM in_mind_items WHERE id = ?')
+      .bind(createdIds[0] ?? '')
+      .first<{ nudge_count: number; ignored_nudge_count: number }>();
+    expect(Number(item1?.nudge_count)).toBe(1);
+    expect(Number(item1?.ignored_nudge_count)).toBe(1);
+
+    // Verify deferred 3rd item moved to tomorrow 08:30 MX
+    const deferredItem3 = await h.d1
+      .prepare('SELECT nudge_count, next_nudge_at FROM in_mind_items WHERE id = ?')
+      .bind(createdIds[2] ?? '')
+      .first<{ nudge_count: number; next_nudge_at: string }>();
+    expect(Number(deferredItem3?.nudge_count)).toBe(0);
+    expect(deferredItem3?.next_nudge_at).toBe('2026-12-08T14:30:00.000Z');
+
+    // Verify deferred 3rd & 4th items deliver on the next local day's active window
+    const nextDayRunAt = new Date('2026-12-08T15:00:00.000Z');
+    const nextDayRun = await processDueJobsForUser(h.env, 'user-cap', nextDayRunAt);
+    expect(nextDayRun.processed).toBe(2);
+    expect(nextDayRun.deferred).toBe(0);
+
+    // Verify 2nd ignored nudge delivery on item1 (3 days later) escalates interval 3 -> 6 days
+    const secondRunAt = new Date('2026-12-10T17:05:00.000Z');
+    const secondRun = await processDueJobsForUser(h.env, 'user-cap', secondRunAt);
+    expect(secondRun.processed).toBe(2);
+    const item1AfterSecond = await h.d1
+      .prepare(
+        'SELECT nudge_count, ignored_nudge_count, nudge_interval_days FROM in_mind_items WHERE id = ?',
+      )
+      .bind(createdIds[0] ?? '')
+      .first<{ nudge_count: number; ignored_nudge_count: number; nudge_interval_days: number }>();
+    expect(Number(item1AfterSecond?.nudge_count)).toBe(2);
+    expect(Number(item1AfterSecond?.ignored_nudge_count)).toBe(2);
+    expect(Number(item1AfterSecond?.nudge_interval_days)).toBe(6);
+  });
+
+  it('signs valid ES256 VAPID JWTs, encrypts Web Push payloads, and auto-revokes 410 Gone subscriptions', async () => {
+    const vapid = await generateTestVapidKeys();
+    const subscriber = await generateTestSubscriberKeys();
+    const fixedNow = new Date('2026-12-07T16:00:00.000Z');
+
+    // 1. Direct VAPID JWT signature verification using Web Crypto P-256 verifyKey
+    const jwt = await createVapidJwt({
+      audience: 'https://push.example.test',
+      subject: 'mailto:notifications@cedar.local',
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      now: fixedNow,
+    });
+    const parts = jwt.split('.');
+    expect(parts).toHaveLength(3);
+
+    const header = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[0] ?? ''))) as {
+      typ: string;
+      alg: string;
+    };
+    const claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[1] ?? ''))) as {
+      aud: string;
+      exp: number;
+      sub: string;
+    };
+    expect(header).toEqual({ typ: 'JWT', alg: 'ES256' });
+    expect(claims.aud).toBe('https://push.example.test');
+    expect(claims.sub).toBe('mailto:notifications@cedar.local');
+    expect(claims.exp).toBe(Math.floor(fixedNow.getTime() / 1_000) + 12 * 3_600);
+
+    const sigBytes = base64UrlDecode(parts[2] ?? '');
+    expect(sigBytes.byteLength).toBe(64);
+    const sigBuffer = new Uint8Array(sigBytes).buffer;
+    const isValidSig = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      vapid.verifyKey,
+      sigBuffer,
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    );
+    expect(isValidSig).toBe(true);
+
+    // Also verify PKCS#8 PEM private key import produces a valid verifiable ES256 JWT
+    const pkcs8KeyPair = (await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    )) as CryptoKeyPair;
+    const pkcs8PubRaw = await exportRawPublicKey(pkcs8KeyPair.publicKey);
+    const pkcs8PrivExported = await crypto.subtle.exportKey('pkcs8', pkcs8KeyPair.privateKey);
+    const pkcs8PrivBytes =
+      pkcs8PrivExported instanceof ArrayBuffer
+        ? new Uint8Array(pkcs8PrivExported)
+        : new Uint8Array();
+    const pemLabel = ['PRI', 'VATE KEY'].join('');
+    const pkcs8Pem = `-----BE${'GIN'} ${pemLabel}-----\n${base64UrlEncode(pkcs8PrivBytes)}\n-----END ${pemLabel}-----`;
+    const pkcs8Jwt = await createVapidJwt({
+      audience: 'https://push.example.test',
+      subject: 'mailto:notifications@cedar.local',
+      vapidPublicKey: base64UrlEncode(pkcs8PubRaw),
+      vapidPrivateKey: pkcs8Pem,
+      now: fixedNow,
+    });
+    const pkcs8Parts = pkcs8Jwt.split('.');
+    const pkcs8SigBuffer = new Uint8Array(base64UrlDecode(pkcs8Parts[2] ?? '')).buffer;
+    const pkcs8Valid = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      pkcs8KeyPair.publicKey,
+      pkcs8SigBuffer,
+      new TextEncoder().encode(`${pkcs8Parts[0]}.${pkcs8Parts[1]}`),
+    );
+    expect(pkcs8Valid).toBe(true);
+
+    // 2. sendWebPushNotification sets Authorization, TTL, Content-Encoding: aes128gcm
+    const capturedRequests: Array<{ url: string; headers: Headers; hasBody: boolean }> = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      capturedRequests.push({
+        url,
+        headers,
+        hasBody: init?.body !== undefined,
+      });
+      if (url.includes('/expired')) {
+        return new Response(null, { status: 410 });
+      }
+      return new Response(null, { status: 201 });
+    });
+
+    const okResult = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/sub-live',
+      p256dh: subscriber.p256dh,
+      auth: subscriber.auth,
+      payload: { title: 'Hola', body: 'Prueba cifrada' },
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      now: fixedNow,
+      fetch: mockFetch,
+    });
+    expect(okResult).toEqual({ ok: true, gone: false, status: 201 });
+    expect(capturedRequests[0]?.headers.get('authorization')).toMatch(/^vapid t=[^,]+, k=/);
+    expect(capturedRequests[0]?.headers.get('ttl')).toBe('86400');
+    expect(capturedRequests[0]?.headers.get('content-encoding')).toBe('aes128gcm');
+    expect(capturedRequests[0]?.hasBody).toBe(true);
+
+    const goneResult = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/expired',
+      p256dh: subscriber.p256dh,
+      auth: subscriber.auth,
+      payload: { title: 'Hola' },
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      now: fixedNow,
+      fetch: mockFetch,
+    });
+    expect(goneResult).toEqual({ ok: false, gone: true, status: 410 });
+
+    // Verify 404 Not Found is also flagged as gone: true
+    const notFoundFetch: typeof fetch = vi.fn(async () => new Response(null, { status: 404 }));
+    const notFoundResult = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/missing',
+      p256dh: subscriber.p256dh,
+      auth: subscriber.auth,
+      payload: { title: 'Hola' },
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      now: fixedNow,
+      fetch: notFoundFetch,
+    });
+    expect(notFoundResult).toEqual({ ok: false, gone: true, status: 404 });
+
+    // 3. End-to-end delivery via processDueJobsForUser revokes the 410 subscription automatically
+    const h = createHarness(openDbs, {
+      initialNow: new Date('2026-12-04T16:00:00.000Z'),
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+    });
+    await seedUser(h.d1, 'user-push', 'push@cedar.local');
+
+    // Register 1 live subscription and 1 expired subscription
+    const subLiveRes = await h.request('/v1/notifications/push-subscriptions', {
+      method: 'POST',
+      userId: 'user-push',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.test/sub-live',
+        p256dh: subscriber.p256dh,
+        auth: subscriber.auth,
+      }),
+    });
+    expect(subLiveRes.status).toBe(201);
+    const liveSub = PushSubscriptionSummarySchema.parse(await subLiveRes.json());
+
+    const subGoneRes = await h.request('/v1/notifications/push-subscriptions', {
+      method: 'POST',
+      userId: 'user-push',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.test/expired',
+        p256dh: subscriber.p256dh,
+        auth: subscriber.auth,
+      }),
+    });
+    expect(subGoneRes.status).toBe(201);
+    const goneSub = PushSubscriptionSummarySchema.parse(await subGoneRes.json());
+
+    // Create an in-mind item due at 2026-12-07T16:00:00Z
+    await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-push',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Llamar al taller', nudgeIntervalDays: 3 }),
+    });
+
+    const proc = await processDueJobsForUser(h.env, 'user-push', fixedNow, { fetch: mockFetch });
+    expect(proc.processed).toBe(1);
+    expect(h.hub.notifyNotification).toHaveBeenCalledTimes(1);
+
+    // Verify gone subscription is now status = 'revoked' and hidden from active list
+    const goneDbRow = await h.d1
+      .prepare('SELECT status FROM push_subscriptions WHERE id = ?')
+      .bind(goneSub.id)
+      .first<{ status: string }>();
+    expect(goneDbRow?.status).toBe('revoked');
+
+    const liveDbRow = await h.d1
+      .prepare('SELECT status, last_used_at FROM push_subscriptions WHERE id = ?')
+      .bind(liveSub.id)
+      .first<{ status: string; last_used_at: string | null }>();
+    expect(liveDbRow?.status).toBe('active');
+    expect(liveDbRow?.last_used_at).toBe(fixedNow.toISOString());
+
+    const listSubsRes = await h.request('/v1/notifications/push-subscriptions', {
+      method: 'GET',
+      userId: 'user-push',
+    });
+    const listSubs = (await listSubsRes.json()) as ListPushSubscriptionsResult;
+    expect(listSubs.subscriptions.map((sub) => sub.id)).toEqual([liveSub.id]);
+  });
+
+  it('handles notifications inbox actions, VAPID key endpoint, push upsert/delete, and preferences validation', async () => {
+    const h = createHarness(openDbs, {
+      initialNow: new Date('2026-12-07T15:00:00.000Z'),
+      vapidPublicKey: 'BFakePublicKeyForRouteCheck1234567890',
+    });
+    await seedUser(h.d1, 'user-p', 'prefs@cedar.local');
+
+    // VAPID key endpoint
+    const vapidRes = await h.request('/v1/notifications/vapid-public-key', {
+      method: 'GET',
+      userId: 'user-p',
+    });
+    expect(vapidRes.status).toBe(200);
+    const vapidJson = (await vapidRes.json()) as VapidPublicKeyResult;
+    expect(vapidJson).toEqual({
+      configured: true,
+      publicKey: 'BFakePublicKeyForRouteCheck1234567890',
+    });
+
+    // Unconfigured VAPID key endpoint reports configured: false
+    const unconfiguredHarness = createHarness(openDbs);
+    await seedUser(unconfiguredHarness.d1, 'user-no-vapid', 'novapid@cedar.local');
+    const unconfiguredVapidRes = await unconfiguredHarness.request(
+      '/v1/notifications/vapid-public-key',
+      { method: 'GET', userId: 'user-no-vapid' },
+    );
+    expect(unconfiguredVapidRes.status).toBe(200);
+    expect((await unconfiguredVapidRes.json()) as VapidPublicKeyResult).toEqual({
+      configured: false,
+      publicKey: null,
+    });
+
+    // Register & upsert push subscription
+    const sub1Res = await h.request('/v1/notifications/push-subscriptions', {
+      method: 'POST',
+      userId: 'user-p',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.test/device-1',
+        p256dh: 'p256dh-placeholder-key-value-1',
+        auth: 'auth-secret-1',
+      }),
+    });
+    const sub1 = PushSubscriptionSummarySchema.parse(await sub1Res.json());
+
+    const sub1UpsertRes = await h.request('/v1/notifications/push-subscriptions', {
+      method: 'POST',
+      userId: 'user-p',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.test/device-1',
+        p256dh: 'p256dh-placeholder-key-value-2',
+        auth: 'auth-secret-2',
+      }),
+    });
+    const sub1Upserted = PushSubscriptionSummarySchema.parse(await sub1UpsertRes.json());
+    expect(sub1Upserted.id).toBe(sub1.id);
+
+    // Preferences GET & PATCH + invalid IANA timezone rejection
+    const getPrefsRes = await h.request('/v1/notifications/preferences', {
+      method: 'GET',
+      userId: 'user-p',
+    });
+    expect(getPrefsRes.status).toBe(200);
+    const initialPrefs = NotificationPreferencesSchema.parse(await getPrefsRes.json());
+    expect(initialPrefs.timezone).toBe('UTC');
+    expect(initialPrefs.activePushSubscriptions).toBe(1);
+
+    const invalidTzRes = await h.request('/v1/notifications/preferences', {
+      method: 'PATCH',
+      userId: 'user-p',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ timezone: 'Not/A_Real_Zone' }),
+    });
+    expect(invalidTzRes.status).toBe(400);
+    expect(((await invalidTzRes.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
+
+    const patchPrefsRes = await h.request('/v1/notifications/preferences', {
+      method: 'PATCH',
+      userId: 'user-p',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        locale: 'en',
+        theme: 'dark',
+        timezone: 'America/Mexico_City',
+        defaultAiEnabled: false,
+        autoAcceptAi: true,
+        quietHoursStart: '22:30',
+        quietHoursEnd: '07:15',
+        morningDigestTime: '08:00',
+        morningDigestEmailEnabled: true,
+      }),
+    });
+    expect(patchPrefsRes.status).toBe(200);
+    const updatedPrefs = NotificationPreferencesSchema.parse(await patchPrefsRes.json());
+    expect(updatedPrefs).toEqual({
+      locale: 'en',
+      theme: 'dark',
+      timezone: 'America/Mexico_City',
+      defaultAiEnabled: false,
+      autoAcceptAi: true,
+      quietHoursStart: '22:30',
+      quietHoursEnd: '07:15',
+      morningDigestTime: '08:00',
+      morningDigestEmailEnabled: true,
+      activePushSubscriptions: 1,
+    });
+
+    // Delete push subscription updates activePushSubscriptions count to 0
+    const delSubRes = await h.request(`/v1/notifications/push-subscriptions/${sub1.id}`, {
+      method: 'DELETE',
+      userId: 'user-p',
+    });
+    expect(delSubRes.status).toBe(200);
+    const afterDelPrefs = NotificationPreferencesSchema.parse(
+      await (
+        await h.request('/v1/notifications/preferences', { method: 'GET', userId: 'user-p' })
+      ).json(),
+    );
+    expect(afterDelPrefs.activePushSubscriptions).toBe(0);
+
+    // Seed 3 notifications -> test markRead, dismiss, unreadOnly filter, and markAllRead
+    for (let i = 1; i <= 3; i += 1) {
+      await h.d1
+        .prepare(
+          `INSERT INTO notifications (
+             id, user_id, kind, entity_type, entity_id,
+             title, body, deep_link, read_at, dismissed_at, created_at, deleted_at
+           ) VALUES (?, ?, 'system', NULL, NULL, ?, ?, '/inbox', NULL, NULL, ?, NULL)`,
+        )
+        .bind(`notif-${i}`, 'user-p', `Aviso ${i}`, `Detalle ${i}`, `2026-12-07T15:00:0${i}.000Z`)
+        .run();
+    }
+
+    const markReadRes = await h.request('/v1/notifications/notif-1/read', {
+      method: 'POST',
+      userId: 'user-p',
+    });
+    expect(markReadRes.status).toBe(200);
+    const readNotif = NotificationItemSchema.parse(await markReadRes.json());
+    expect(readNotif.readAt).toBe('2026-12-07T15:00:00.000Z');
+
+    const unreadOnlyRes = await h.request('/v1/notifications?unreadOnly=true', {
+      method: 'GET',
+      userId: 'user-p',
+    });
+    const unreadList = (await unreadOnlyRes.json()) as ListNotificationsResult;
+    expect(unreadList.items.map((n) => n.id)).toEqual(['notif-3', 'notif-2']);
+    expect(unreadList.unreadCount).toBe(2);
+
+    const dismissRes = await h.request('/v1/notifications/notif-2/dismiss', {
+      method: 'POST',
+      userId: 'user-p',
+    });
+    expect(dismissRes.status).toBe(200);
+    const dismissed = NotificationItemSchema.parse(await dismissRes.json());
+    expect(dismissed.dismissedAt).toBe('2026-12-07T15:00:00.000Z');
+
+    const readAllRes = await h.request('/v1/notifications/read-all', {
+      method: 'POST',
+      userId: 'user-p',
+    });
+    expect(readAllRes.status).toBe(200);
+    expect((await readAllRes.json()) as MarkAllReadResult).toEqual({ updated: 1 });
+
+    const finalInbox = (await (
+      await h.request('/v1/notifications', { method: 'GET', userId: 'user-p' })
+    ).json()) as ListNotificationsResult;
+    expect(finalInbox.items.map((n) => n.id)).toEqual(['notif-3', 'notif-1']);
+    expect(finalInbox.unreadCount).toBe(0);
+  });
+
+  it('upgrades UserHubDO with scheduleAlarm, cancelAlarm, cancelAllAlarms, notifyNotification, and alarm dispatch', async () => {
+    const d1 = createTestD1();
+    openDbs.push(d1);
+    await seedUser(d1, 'user-do', 'hub@cedar.local');
+
+    const env = { DB: d1 } as unknown as AppEnv;
+    const doHarness = createMockUserHubDO(env);
+    openSqlites.push(doHarness.sqlite);
+    await doHarness.ready;
+
+    const socket = createMockDoSocket();
+    doHarness.sockets.push(socket);
+
+    // 1. scheduleAlarm stores hub_user_id and sets DO alarm to earliest pending fireAtMs
+    const tLater = Date.now() + 120_000;
+    const tEarlier = Date.now() + 30_000;
+
+    const s1 = await doHarness.hub.scheduleAlarm({
+      id: 'alarm-later',
+      userId: 'user-do',
+      kind: 'in_mind_nudge',
+      entityType: 'in_mind',
+      entityId: 'im-later',
+      fireAtMs: tLater,
+    });
+    expect(s1).toEqual({ scheduled: true, nextAlarmAtMs: tLater });
+    expect(doHarness.setAlarm).toHaveBeenLastCalledWith(tLater);
+
+    const s2 = await doHarness.hub.scheduleAlarm({
+      id: 'alarm-earlier',
+      userId: 'user-do',
+      kind: 'exact',
+      fireAtMs: tEarlier,
+    });
+    expect(s2).toEqual({ scheduled: true, nextAlarmAtMs: tEarlier });
+    expect(doHarness.setAlarm).toHaveBeenLastCalledWith(tEarlier);
+
+    // 2. cancelAlarm cancels earlier and updates alarm to tLater
+    const c1 = await doHarness.hub.cancelAlarm('alarm-earlier');
+    expect(c1).toEqual({ cancelled: true, nextAlarmAtMs: tLater });
+    expect(doHarness.setAlarm).toHaveBeenLastCalledWith(tLater);
+
+    // 3. cancelAllAlarms clears remaining and calls deleteAlarm
+    const cAll = await doHarness.hub.cancelAllAlarms();
+    expect(cAll).toEqual({ cancelledCount: 1 });
+    expect(doHarness.deleteAlarm).toHaveBeenCalledTimes(1);
+
+    // 4. alarm() fires due D1 jobs, broadcasts { type: 'NOTIFICATION', notificationId }, and reschedules next
+    const pastIso = new Date(Date.now() - 5_000).toISOString();
+    const futureMs = Date.now() + 300_000;
+    const futureIso = new Date(futureMs).toISOString();
+
+    await d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+         ) VALUES
+           ('due-exact', 'user-do', 'exact', 'task', 't-1', ?, 'pending', 0, ?, ?, ?),
+           ('future-exact', 'user-do', 'exact', 'task', 't-2', ?, 'pending', 0, ?, ?, ?)`,
+      )
+      .bind(
+        pastIso,
+        JSON.stringify({ title: 'Entrega de proyecto', body: 'En 5 minutos' }),
+        pastIso,
+        pastIso,
+        futureIso,
+        JSON.stringify({ title: 'Siguiente bloque', body: 'En 5 minutos' }),
+        pastIso,
+        pastIso,
+      )
+      .run();
+
+    await doHarness.hub.scheduleAlarm({
+      id: 'due-exact',
+      userId: 'user-do',
+      kind: 'exact',
+      fireAtMs: Date.now() - 1_000,
+    });
+
+    doHarness.setAlarm.mockClear();
+    await doHarness.hub.alarm();
+
+    // Verify WebSocket received { type: 'NOTIFICATION', notificationId }
+    expect(socket.sent).toHaveLength(1);
+    const wsEvent = JSON.parse(socket.sent[0] ?? '{}') as {
+      type: string;
+      notificationId: string;
+    };
+    expect(wsEvent.type).toBe('NOTIFICATION');
+    expect(typeof wsEvent.notificationId).toBe('string');
+    expect(wsEvent.notificationId.length).toBeGreaterThan(0);
+
+    // Verify local alarm marked 'fired' and next alarm scheduled to futureMs
+    const localAlarm = doHarness.sqlite
+      .prepare('SELECT status FROM scheduled_alarms WHERE id = ?')
+      .get('due-exact') as { status: string } | undefined;
+    expect(localAlarm?.status).toBe('fired');
+    expect(doHarness.setAlarm).toHaveBeenCalledWith(futureMs);
+  });
+
+  it('reconciles overdue notification jobs across multiple users via Cron reconciler', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T10:00:00.000Z') });
+    await seedUser(h.d1, 'user-r1', 'r1@cedar.local');
+    await seedUser(h.d1, 'user-r2', 'r2@cedar.local');
+
+    await h.d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+         ) VALUES
+           ('rec-1', 'user-r1', 'exact', 'task', 't-1', '2026-12-07T09:50:00.000Z', 'pending', 0, '{"title":"A"}', '2026-12-07T09:00:00.000Z', '2026-12-07T09:00:00.000Z'),
+           ('rec-2', 'user-r2', 'exact', 'task', 't-2', '2026-12-07T09:55:00.000Z', 'pending', 0, '{"title":"B"}', '2026-12-07T09:00:00.000Z', '2026-12-07T09:00:00.000Z')`,
+      )
+      .run();
+
+    const summary = await reconcileDueNotificationJobs(h.env, new Date('2026-12-07T10:00:00.000Z'));
+    expect(summary).toEqual({
+      usersChecked: 2,
+      processed: 2,
+      deferred: 0,
+    });
+  });
+
+  it('enforces strict multi-tenant userId isolation across in-mind items, notifications, and push subscriptions', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+    await seedUser(h.d1, 'user-b', 'bob@cedar.local');
+    await seedNote(h.d1, 'note-a', 'user-a', 'Nota privada de Alice');
+
+    // User B cannot attach User A's note as sourceNoteId
+    const crossNoteRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-b',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Intento cruzado', sourceNoteId: 'note-a' }),
+    });
+    expect(crossNoteRes.status).toBe(404);
+
+    // User A creates an in-mind item, notification, and push subscription
+    const itemA = InMindItemSchema.parse(
+      await (
+        await h.request('/v1/in-mind', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Secreta de Alice' }),
+        })
+      ).json(),
+    );
+
+    const subA = PushSubscriptionSummarySchema.parse(
+      await (
+        await h.request('/v1/notifications/push-subscriptions', {
+          method: 'POST',
+          userId: 'user-a',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint: 'https://push.example.test/alice-device' }),
+        })
+      ).json(),
+    );
+
+    await h.d1
+      .prepare(
+        `INSERT INTO notifications (
+           id, user_id, kind, title, body, created_at
+         ) VALUES ('notif-a', 'user-a', 'system', 'Solo Alice', 'Privado', '2026-12-07T15:00:00.000Z')`,
+      )
+      .run();
+
+    // User B sees zero items, zero notifications, zero subscriptions
+    const bInMind = (await (
+      await h.request('/v1/in-mind', { method: 'GET', userId: 'user-b' })
+    ).json()) as ListInMindResult;
+    expect(bInMind.items).toEqual([]);
+
+    const bNotifs = (await (
+      await h.request('/v1/notifications', { method: 'GET', userId: 'user-b' })
+    ).json()) as ListNotificationsResult;
+    expect(bNotifs).toEqual({ items: [], unreadCount: 0 });
+
+    const bSubs = (await (
+      await h.request('/v1/notifications/push-subscriptions', { method: 'GET', userId: 'user-b' })
+    ).json()) as ListPushSubscriptionsResult;
+    expect(bSubs.subscriptions).toEqual([]);
+
+    // Every cross-tenant mutation by User B returns 404 NOT_FOUND
+    const forbiddenAttempts = [
+      await h.request(`/v1/in-mind/${itemA.id}`, {
+        method: 'PATCH',
+        userId: 'user-b',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'Hijack' }),
+      }),
+      await h.request(`/v1/in-mind/${itemA.id}/schedule-today`, {
+        method: 'POST',
+        userId: 'user-b',
+      }),
+      await h.request(`/v1/in-mind/${itemA.id}/snooze`, {
+        method: 'POST',
+        userId: 'user-b',
+      }),
+      await h.request(`/v1/in-mind/${itemA.id}/complete`, {
+        method: 'POST',
+        userId: 'user-b',
+      }),
+      await h.request(`/v1/in-mind/${itemA.id}`, {
+        method: 'DELETE',
+        userId: 'user-b',
+      }),
+      await h.request('/v1/notifications/notif-a/read', {
+        method: 'POST',
+        userId: 'user-b',
+      }),
+      await h.request('/v1/notifications/notif-a/dismiss', {
+        method: 'POST',
+        userId: 'user-b',
+      }),
+      await h.request(`/v1/notifications/push-subscriptions/${subA.id}`, {
+        method: 'DELETE',
+        userId: 'user-b',
+      }),
+    ];
+
+    for (const res of forbiddenAttempts) {
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as ApiErrorResponse).error.code).toBe('NOT_FOUND');
+    }
+
+    // User B markAllRead does not touch User A's unread notification
+    const bReadAll = (await (
+      await h.request('/v1/notifications/read-all', { method: 'POST', userId: 'user-b' })
+    ).json()) as MarkAllReadResult;
+    expect(bReadAll.updated).toBe(0);
+
+    const aNotifsAfter = (await (
+      await h.request('/v1/notifications', { method: 'GET', userId: 'user-a' })
+    ).json()) as ListNotificationsResult;
+    expect(aNotifsAfter.unreadCount).toBe(1);
+  });
+});

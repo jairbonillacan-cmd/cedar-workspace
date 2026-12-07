@@ -1,0 +1,1564 @@
+import type {
+  CalendarConnectionStatus,
+  CalendarConnectionSummary,
+  CalendarEvent,
+  CalendarProviderId,
+  CalendarSyncStatus,
+} from '@cedar/domain';
+import { and, asc, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { z } from 'zod';
+import { type CedarDb, createDb } from '../../db/client';
+import { calendarConnections, calendarEvents } from '../../db/schema';
+import type { AppEnv } from '../../env';
+import {
+  CalendarProviderApiError,
+  CalendarProviderAuthError,
+  type CalendarProviderConnection,
+  type ExternalCalendarEvent,
+  type FetchLike,
+  type GoogleCalendarAdapter,
+  OAUTH_STATE_TTL_MS,
+  buildGoogleCalendarAuthUrl,
+  createGoogleCalendarAdapter,
+  decryptSecretToken,
+  encryptSecretToken,
+  exchangeGoogleAuthCode,
+  generateRandomToken,
+  hashChannelToken,
+  refreshGoogleAccessToken,
+  signOAuthState,
+  verifyChannelTokenHash,
+  verifyOAuthState,
+} from '../../integrations/calendar';
+import { CalendarError } from './service';
+
+export const DEFAULT_CALENDAR_RETURN_URL = '/settings';
+export const DEFAULT_GOOGLE_CALLBACK_PATH = '/api/calendar/google/callback';
+export const DEFAULT_GOOGLE_WEBHOOK_PATH = '/api/calendar/webhooks/google-calendar';
+
+const TOKEN_REFRESH_BUFFER_MS = 60_000;
+const WATCH_RENEWAL_HORIZON_MS = 24 * 60 * 60 * 1000;
+const FALLBACK_EVENT_DURATION_MS = 30 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_RETURN_URL_LENGTH = 512;
+
+const EmailSchema = z.string().email();
+
+export type CalendarConnectionsEnv = Pick<
+  AppEnv,
+  | 'API_URL'
+  | 'WEB_URL'
+  | 'GOOGLE_CLIENT_ID'
+  | 'GOOGLE_CLIENT_SECRET'
+  | 'TOKEN_ENCRYPTION_KEY'
+  | 'BETTER_AUTH_SECRET'
+>;
+
+export interface CalendarConnectionsServiceDeps {
+  d1: D1Database;
+  env: CalendarConnectionsEnv;
+  fetch?: FetchLike;
+  googleAdapter?: GoogleCalendarAdapter;
+  now?: () => Date;
+  callbackPath?: string;
+  webhookPath?: string;
+  googleRedirectUri?: string;
+  googleWebhookUrl?: string;
+}
+
+export interface ListCalendarConnectionsResult {
+  connections: CalendarConnectionSummary[];
+  googleConfigured: boolean;
+}
+
+export interface StartGoogleConnectResult {
+  url: string;
+  state: string;
+}
+
+export interface HandleGoogleCallbackInput {
+  code: string;
+  state: string;
+}
+
+export interface SyncConnectionResult {
+  connectionId: string;
+  status: CalendarConnectionStatus;
+  created: number;
+  updated: number;
+  cancelled: number;
+  skipped: number;
+  fullResyncPerformed: boolean;
+  lastSyncedAt: string | null;
+}
+
+export interface HandleGoogleCallbackResult {
+  connectionId: string;
+  userId: string;
+  returnUrl: string;
+  sync: SyncConnectionResult;
+}
+
+export interface PushEventToGoogleResult {
+  pushed: boolean;
+  status: CalendarSyncStatus | 'needs_reauth' | 'skipped';
+  connectionId?: string;
+  externalEventId?: string | null;
+  externalEtag?: string | null;
+  reason?: string;
+}
+
+export interface DisconnectConnectionResult {
+  disconnected: true;
+  id: string;
+  revoked: boolean;
+}
+
+export interface RegisterWatchChannelResult {
+  connectionId: string;
+  status: 'active' | 'needs_reauth';
+  channelId?: string;
+  resourceId?: string;
+  expiresAt?: string;
+}
+
+export interface HandleGoogleWebhookInput {
+  channelId: string;
+  channelToken: string;
+  resourceState?: string;
+}
+
+export interface HandleGoogleWebhookResult {
+  accepted: boolean;
+  synced: boolean;
+  connectionId?: string;
+  resourceState?: string;
+  reason?: 'unauthorized' | 'unconfigured';
+  sync?: SyncConnectionResult;
+}
+
+export interface RenewWatchChannelsResult {
+  checked: number;
+  renewed: number;
+  needsReauth: number;
+  failed: number;
+}
+
+interface ResolvedGoogleConfig {
+  clientId: string;
+  clientSecret: string;
+  tokenEncryptionKey: string;
+}
+
+type ConnectionRow = typeof calendarConnections.$inferSelect;
+type EventRow = typeof calendarEvents.$inferSelect;
+
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a returnUrl string is a safe in-app relative path (no protocol,
+ * no protocol-relative `//`, no backslashes, no ASCII control characters).
+ */
+export function isSafeRelativeReturnUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_RETURN_URL_LENGTH) {
+    return false;
+  }
+  if (hasControlCharacters(trimmed)) {
+    return false;
+  }
+  if (trimmed.includes('\\')) {
+    return false;
+  }
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(trimmed, 'https://cedar.invalid');
+    if (parsed.origin !== 'https://cedar.invalid') {
+      return false;
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      return false;
+    }
+    if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sanitizes an untrusted redirect target into a safe relative path (default `/settings`)
+ * to prevent open-redirect vulnerabilities in OAuth flows.
+ */
+export function sanitizeReturnUrl(
+  raw: string | undefined | null,
+  fallback: string = DEFAULT_CALENDAR_RETURN_URL,
+): string {
+  if (!raw || !isSafeRelativeReturnUrl(raw)) {
+    return fallback;
+  }
+  const parsed = new URL(raw.trim(), 'https://cedar.invalid');
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+export function isGoogleCalendarConfigured(env: CalendarConnectionsEnv): boolean {
+  return Boolean(
+    env.GOOGLE_CLIENT_ID?.trim() &&
+      env.GOOGLE_CLIENT_SECRET?.trim() &&
+      env.TOKEN_ENCRYPTION_KEY?.trim(),
+  );
+}
+
+function mapConnectionSummary(row: ConnectionRow): CalendarConnectionSummary {
+  return {
+    id: row.id,
+    userId: row.userId,
+    providerId: row.providerId,
+    externalAccountEmail: row.externalAccountEmail,
+    externalCalendarId: row.externalCalendarId,
+    calendarName: row.calendarName,
+    status: row.status,
+    lastSyncedAt: row.lastSyncedAt,
+    watchExpiresAt: row.watchExpiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function clampString(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  return value.slice(0, maxLength);
+}
+
+function clampNullableString(value: string | null, maxLength: number): string | null {
+  if (value === null) {
+    return null;
+  }
+  return clampString(value, maxLength);
+}
+
+function buildEventFtsBody(
+  description: string | null,
+  location: string | null,
+  sourceQuote: string | null,
+): string {
+  return [description, location, sourceQuote]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n');
+}
+
+function normalizeSyncedInterval(
+  extEvent: ExternalCalendarEvent,
+): { startAt: string; endAt: string } | null {
+  if (!extEvent.startAt) {
+    return null;
+  }
+  const startMs = Date.parse(extEvent.startAt);
+  if (!Number.isFinite(startMs)) {
+    return null;
+  }
+
+  let endMs = extEvent.endAt ? Date.parse(extEvent.endAt) : Number.NaN;
+  if (!Number.isFinite(endMs) || endMs <= startMs) {
+    endMs = startMs + (extEvent.allDay ? DAY_MS : FALLBACK_EVENT_DURATION_MS);
+  }
+
+  return {
+    startAt: new Date(startMs).toISOString(),
+    endAt: new Date(endMs).toISOString(),
+  };
+}
+
+function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
+  const trimmed = raw?.trim();
+  const value = trimmed && trimmed.length > 0 ? trimmed : fallback;
+  return value.replace(/\/+$/, '');
+}
+
+function normalizePath(path: string): string {
+  const trimmed = path.trim();
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+export class CalendarConnectionsService {
+  private readonly d1: D1Database;
+  private readonly db: CedarDb;
+  private readonly env: CalendarConnectionsEnv;
+  private readonly fetchFn: FetchLike;
+  private readonly googleAdapter: GoogleCalendarAdapter;
+  private readonly now: () => Date;
+  private readonly callbackPath: string;
+  private readonly webhookPath: string;
+  private readonly googleRedirectUriOverride?: string;
+  private readonly googleWebhookUrlOverride?: string;
+
+  constructor(deps: CalendarConnectionsServiceDeps) {
+    this.d1 = deps.d1;
+    this.db = createDb(deps.d1);
+    this.env = deps.env;
+    this.now = deps.now ?? (() => new Date());
+    this.fetchFn = deps.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.googleAdapter =
+      deps.googleAdapter ??
+      createGoogleCalendarAdapter({
+        fetch: this.fetchFn,
+        now: this.now,
+      });
+    this.callbackPath = normalizePath(deps.callbackPath ?? DEFAULT_GOOGLE_CALLBACK_PATH);
+    this.webhookPath = normalizePath(deps.webhookPath ?? DEFAULT_GOOGLE_WEBHOOK_PATH);
+    this.googleRedirectUriOverride = deps.googleRedirectUri;
+    this.googleWebhookUrlOverride = deps.googleWebhookUrl;
+  }
+
+  getGoogleRedirectUri(): string {
+    if (this.googleRedirectUriOverride) {
+      return this.googleRedirectUriOverride;
+    }
+    const apiBase = normalizeBaseUrl(this.env.API_URL, 'http://localhost:8787');
+    return `${apiBase}${this.callbackPath}`;
+  }
+
+  getGoogleWebhookUrl(): string {
+    if (this.googleWebhookUrlOverride) {
+      return this.googleWebhookUrlOverride;
+    }
+    const apiBase = normalizeBaseUrl(this.env.API_URL, 'http://localhost:8787');
+    return `${apiBase}${this.webhookPath}`;
+  }
+
+  /**
+   * Lists non-deleted external calendar connections for `userId`.
+   * Returns only `CalendarConnectionSummary` metadata — never encrypted or plaintext tokens.
+   */
+  async listConnections(userId: string): Promise<ListCalendarConnectionsResult> {
+    const rows = await this.db
+      .select()
+      .from(calendarConnections)
+      .where(and(eq(calendarConnections.userId, userId), isNull(calendarConnections.deletedAt)))
+      .orderBy(asc(calendarConnections.createdAt), asc(calendarConnections.id));
+
+    return {
+      connections: rows.map(mapConnectionSummary),
+      googleConfigured: isGoogleCalendarConfigured(this.env),
+    };
+  }
+
+  /**
+   * Generates a Google OAuth incremental-consent URL with an HMAC-SHA256 signed state
+   * bound to `userId` and a sanitized relative `returnUrl`.
+   */
+  async startGoogleConnect(userId: string, returnUrl?: string): Promise<StartGoogleConnectResult> {
+    const config = this.requireGoogleConfig();
+    const safeReturnUrl = sanitizeReturnUrl(returnUrl, DEFAULT_CALENDAR_RETURN_URL);
+    const nowMs = this.now().getTime();
+
+    const state = await signOAuthState(
+      {
+        userId,
+        returnUrl: safeReturnUrl,
+        exp: nowMs + OAUTH_STATE_TTL_MS,
+        nonce: generateRandomToken(16),
+      },
+      config.tokenEncryptionKey,
+    );
+
+    const url = buildGoogleCalendarAuthUrl({
+      clientId: config.clientId,
+      redirectUri: this.getGoogleRedirectUri(),
+      state,
+    });
+
+    return { url, state };
+  }
+
+  /**
+   * Completes the Google OAuth callback: verifies signed state, exchanges authorization code,
+   * encrypts tokens with AES-256-GCM, upserts the connection for `userId`, registers a webhook
+   * channel when HTTPS is available, and triggers the initial incremental sync.
+   */
+  async handleGoogleCallback(
+    input: HandleGoogleCallbackInput,
+  ): Promise<HandleGoogleCallbackResult> {
+    const config = this.requireGoogleConfig();
+    const trimmedCode = input.code?.trim() ?? '';
+    const trimmedState = input.state?.trim() ?? '';
+
+    if (trimmedCode.length === 0 || trimmedState.length === 0) {
+      throw new CalendarError('VALIDATION_ERROR', 400, 'Missing OAuth code or state');
+    }
+
+    const verified = await verifyOAuthState(
+      trimmedState,
+      config.tokenEncryptionKey,
+      this.now().getTime(),
+    );
+    if (!verified.valid) {
+      throw new CalendarError(
+        'UNAUTHORIZED',
+        401,
+        verified.reason === 'expired' ? 'OAuth state has expired' : 'Invalid OAuth state',
+      );
+    }
+
+    const userId = verified.payload.userId;
+    const safeReturnUrl = sanitizeReturnUrl(
+      verified.payload.returnUrl,
+      DEFAULT_CALENDAR_RETURN_URL,
+    );
+
+    let tokens: Awaited<ReturnType<typeof exchangeGoogleAuthCode>>;
+    try {
+      tokens = await exchangeGoogleAuthCode(
+        {
+          code: trimmedCode,
+          clientId: config.clientId,
+          clientSecret: config.clientSecret,
+          redirectUri: this.getGoogleRedirectUri(),
+          now: this.now,
+        },
+        this.fetchFn,
+      );
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        throw new CalendarError('UNAUTHORIZED', 401, 'Google OAuth authorization code rejected');
+      }
+      throw new CalendarError('INTERNAL_ERROR', 502, 'Failed to exchange Google OAuth code');
+    }
+
+    // Best-effort primary calendar metadata discovery
+    let externalCalendarId = 'primary';
+    let calendarName: string | null = 'Google Calendar';
+    let externalAccountEmail: string | null = null;
+
+    try {
+      const calendars = await this.googleAdapter.listCalendars({
+        id: 'pending',
+        userId,
+        providerId: 'google',
+        externalCalendarId: 'primary',
+        accessToken: tokens.accessToken,
+      });
+      const primaryCal = calendars.find((cal) => cal.primary) ?? calendars[0];
+      if (primaryCal) {
+        externalCalendarId = clampString(primaryCal.id, 255);
+        calendarName = clampString(primaryCal.summary, 200);
+        const parsedEmail = EmailSchema.safeParse(primaryCal.id);
+        if (parsedEmail.success) {
+          externalAccountEmail = parsedEmail.data;
+        }
+      }
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        throw new CalendarError('UNAUTHORIZED', 401, 'Google access token rejected');
+      }
+      // Non-auth failure falls back cleanly to default `'primary'` calendar metadata.
+    }
+
+    const accessTokenEncrypted = await encryptSecretToken(
+      tokens.accessToken,
+      config.tokenEncryptionKey,
+    );
+    const refreshTokenEncrypted = tokens.refreshToken
+      ? await encryptSecretToken(tokens.refreshToken, config.tokenEncryptionKey)
+      : null;
+
+    const nowIso = this.now().toISOString();
+
+    const [existing] = await this.db
+      .select()
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.userId, userId),
+          eq(calendarConnections.providerId, 'google'),
+          eq(calendarConnections.externalCalendarId, externalCalendarId),
+        ),
+      )
+      .orderBy(desc(calendarConnections.updatedAt))
+      .limit(1);
+
+    let connectionId: string;
+    if (existing) {
+      connectionId = existing.id;
+      const nextRefreshEncrypted =
+        refreshTokenEncrypted ??
+        (existing.deletedAt === null ? existing.refreshTokenEncrypted : null);
+      const nextSyncToken = existing.deletedAt === null ? existing.syncToken : null;
+
+      await this.db
+        .update(calendarConnections)
+        .set({
+          externalAccountEmail: externalAccountEmail ?? existing.externalAccountEmail,
+          calendarName: calendarName ?? existing.calendarName,
+          accessTokenEncrypted,
+          refreshTokenEncrypted: nextRefreshEncrypted,
+          tokenExpiresAt: tokens.expiresAt,
+          syncToken: nextSyncToken,
+          status: 'active',
+          updatedAt: nowIso,
+          deletedAt: null,
+        })
+        .where(
+          and(eq(calendarConnections.id, connectionId), eq(calendarConnections.userId, userId)),
+        );
+    } else {
+      connectionId = crypto.randomUUID();
+      await this.db.insert(calendarConnections).values({
+        id: connectionId,
+        userId,
+        providerId: 'google',
+        externalAccountEmail,
+        externalCalendarId,
+        calendarName,
+        accessTokenEncrypted,
+        refreshTokenEncrypted,
+        tokenExpiresAt: tokens.expiresAt,
+        syncToken: null,
+        watchChannelId: null,
+        watchResourceId: null,
+        watchChannelTokenHash: null,
+        watchExpiresAt: null,
+        status: 'active',
+        lastSyncedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      });
+    }
+
+    // Best-effort push webhook registration when an HTTPS webhook endpoint is configured.
+    const webhookUrl = this.getGoogleWebhookUrl();
+    if (webhookUrl.startsWith('https://')) {
+      try {
+        await this.registerWatchChannel(userId, connectionId);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'calendar.google.watch_register_best_effort_failed',
+            userId,
+            connectionId,
+            errorName: error instanceof Error ? error.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    const sync = await this.syncConnection(userId, connectionId);
+
+    return {
+      connectionId,
+      userId,
+      returnUrl: safeReturnUrl,
+      sync,
+    };
+  }
+
+  /**
+   * Runs an incremental (or 410-fallback bounded full) sync for a user's Google Calendar connection.
+   * Refreshes access tokens expiring within 60s, applies loop-safe event upserts/cancellations,
+   * and marks the connection `needs_reauth` cleanly when Google responds with `invalid_grant` / 401.
+   */
+  async syncConnection(userId: string, connectionId: string): Promise<SyncConnectionResult> {
+    const connection = await this.getOwnedConnection(userId, connectionId);
+    if (!connection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+    if (connection.providerId !== 'google') {
+      throw new CalendarError('VALIDATION_ERROR', 400, 'Unsupported calendar provider');
+    }
+
+    const config = this.requireGoogleConfig();
+
+    let tokenState: { accessToken: string; refreshToken: string | null; refreshed: boolean };
+    try {
+      tokenState = await this.resolveActiveAccessToken(connection, config, { forceRefresh: false });
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        await this.markConnectionNeedsReauth(userId, connection.id);
+        return {
+          connectionId: connection.id,
+          status: 'needs_reauth',
+          created: 0,
+          updated: 0,
+          cancelled: 0,
+          skipped: 0,
+          fullResyncPerformed: false,
+          lastSyncedAt: connection.lastSyncedAt,
+        };
+      }
+      throw error;
+    }
+
+    const buildProviderConn = (accessToken: string): CalendarProviderConnection => ({
+      id: connection.id,
+      userId: connection.userId,
+      providerId: 'google',
+      externalCalendarId: connection.externalCalendarId,
+      accessToken,
+      refreshToken: tokenState.refreshToken,
+      tokenExpiresAt: connection.tokenExpiresAt,
+    });
+
+    let syncResult: Awaited<ReturnType<GoogleCalendarAdapter['incrementalSync']>>;
+    try {
+      syncResult = await this.googleAdapter.incrementalSync(
+        buildProviderConn(tokenState.accessToken),
+        connection.syncToken,
+      );
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        // Attempt a single token refresh retry if we haven't already refreshed in this call.
+        if (!tokenState.refreshed && tokenState.refreshToken) {
+          try {
+            tokenState = await this.resolveActiveAccessToken(connection, config, {
+              forceRefresh: true,
+            });
+            syncResult = await this.googleAdapter.incrementalSync(
+              buildProviderConn(tokenState.accessToken),
+              connection.syncToken,
+            );
+          } catch (retryError) {
+            if (retryError instanceof CalendarProviderAuthError) {
+              await this.markConnectionNeedsReauth(userId, connection.id);
+              return {
+                connectionId: connection.id,
+                status: 'needs_reauth',
+                created: 0,
+                updated: 0,
+                cancelled: 0,
+                skipped: 0,
+                fullResyncPerformed: false,
+                lastSyncedAt: connection.lastSyncedAt,
+              };
+            }
+            throw retryError;
+          }
+        } else {
+          await this.markConnectionNeedsReauth(userId, connection.id);
+          return {
+            connectionId: connection.id,
+            status: 'needs_reauth',
+            created: 0,
+            updated: 0,
+            cancelled: 0,
+            skipped: 0,
+            fullResyncPerformed: false,
+            lastSyncedAt: connection.lastSyncedAt,
+          };
+        }
+      } else {
+        throw error;
+      }
+    }
+
+    const nowIso = this.now().toISOString();
+    let created = 0;
+    let updated = 0;
+    let cancelled = 0;
+    let skipped = 0;
+
+    for (const extEvent of syncResult.events) {
+      const outcome = await this.applyPulledEvent(userId, connection, extEvent, nowIso);
+      switch (outcome) {
+        case 'created':
+          created += 1;
+          break;
+        case 'updated':
+          updated += 1;
+          break;
+        case 'cancelled':
+          cancelled += 1;
+          break;
+        case 'skipped':
+          skipped += 1;
+          break;
+      }
+    }
+
+    const nextSyncToken = syncResult.nextSyncToken ?? connection.syncToken;
+    await this.db
+      .update(calendarConnections)
+      .set({
+        syncToken: nextSyncToken,
+        lastSyncedAt: nowIso,
+        status: 'active',
+        updatedAt: nowIso,
+      })
+      .where(
+        and(eq(calendarConnections.id, connection.id), eq(calendarConnections.userId, userId)),
+      );
+
+    return {
+      connectionId: connection.id,
+      status: 'active',
+      created,
+      updated,
+      cancelled,
+      skipped,
+      fullResyncPerformed: syncResult.fullResyncPerformed,
+      lastSyncedAt: nowIso,
+    };
+  }
+
+  /**
+   * Best-effort push of a local Cedar event to the user's active Google Calendar connection.
+   * Stores `external_event_id`, `external_etag`, and `sync_status = 'synced'` on success,
+   * or updates status to `'failed'`/`'conflict'`/`'needs_reauth'` without ever breaking the local D1 write.
+   */
+  async pushEventToGoogleConnections(
+    userId: string,
+    event: CalendarEvent,
+    op: 'upsert' | 'delete',
+  ): Promise<PushEventToGoogleResult> {
+    if (!isGoogleCalendarConfigured(this.env)) {
+      return { pushed: false, status: 'skipped', reason: 'not_configured' };
+    }
+
+    const config = this.requireGoogleConfig();
+    const activeConnections = await this.db
+      .select()
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.userId, userId),
+          eq(calendarConnections.providerId, 'google'),
+          eq(calendarConnections.status, 'active'),
+          isNull(calendarConnections.deletedAt),
+        ),
+      )
+      .orderBy(asc(calendarConnections.createdAt), asc(calendarConnections.id));
+
+    if (activeConnections.length === 0) {
+      return { pushed: false, status: 'skipped', reason: 'no_active_connection' };
+    }
+
+    const connection =
+      (event.externalCalendarId
+        ? activeConnections.find((item) => item.externalCalendarId === event.externalCalendarId)
+        : undefined) ?? activeConnections[0];
+
+    if (!connection) {
+      return { pushed: false, status: 'skipped', reason: 'no_active_connection' };
+    }
+
+    if (op === 'delete' && (!event.externalEventId || event.externalEventId.trim().length === 0)) {
+      return {
+        pushed: false,
+        status: 'skipped',
+        reason: 'no_external_event_id',
+        connectionId: connection.id,
+      };
+    }
+
+    const nowIso = this.now().toISOString();
+
+    const executeWithToken = async (accessToken: string): Promise<PushEventToGoogleResult> => {
+      const providerConn: CalendarProviderConnection = {
+        id: connection.id,
+        userId,
+        providerId: 'google',
+        externalCalendarId: connection.externalCalendarId,
+        accessToken,
+      };
+
+      if (op === 'delete') {
+        await this.googleAdapter.deleteEvent(providerConn, event.externalEventId ?? '');
+        await this.db
+          .update(calendarEvents)
+          .set({
+            syncStatus: 'synced',
+            updatedAt: nowIso,
+          })
+          .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
+
+        return {
+          pushed: true,
+          status: 'synced',
+          connectionId: connection.id,
+          externalEventId: event.externalEventId,
+          externalEtag: event.externalEtag,
+        };
+      }
+
+      const ref = await this.googleAdapter.upsertEvent(providerConn, {
+        id: event.id,
+        title: event.title,
+        description: event.description,
+        startAt: event.startAt,
+        endAt: event.endAt,
+        allDay: event.allDay,
+        timezone: event.timezone,
+        location: event.location,
+        status: event.status,
+        recurrenceRule: event.recurrenceRule,
+        externalEventId: event.externalEventId,
+        externalEtag: event.externalEtag,
+        reminderMinutesBefore: event.reminderMinutesBefore,
+      });
+
+      await this.db
+        .update(calendarEvents)
+        .set({
+          connectionId: connection.id,
+          providerId: 'google',
+          externalCalendarId: ref.externalCalendarId,
+          externalEventId: ref.externalEventId,
+          externalEtag: ref.etag,
+          syncStatus: 'synced',
+          updatedAt: nowIso,
+        })
+        .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
+
+      return {
+        pushed: true,
+        status: 'synced',
+        connectionId: connection.id,
+        externalEventId: ref.externalEventId,
+        externalEtag: ref.etag,
+      };
+    };
+
+    try {
+      let tokenState = await this.resolveActiveAccessToken(connection, config, {
+        forceRefresh: false,
+      });
+
+      try {
+        return await executeWithToken(tokenState.accessToken);
+      } catch (error) {
+        if (
+          error instanceof CalendarProviderAuthError &&
+          !tokenState.refreshed &&
+          tokenState.refreshToken
+        ) {
+          tokenState = await this.resolveActiveAccessToken(connection, config, {
+            forceRefresh: true,
+          });
+          return await executeWithToken(tokenState.accessToken);
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        await this.markConnectionNeedsReauth(userId, connection.id);
+        await this.db
+          .update(calendarEvents)
+          .set({ syncStatus: 'failed', updatedAt: nowIso })
+          .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
+        return {
+          pushed: false,
+          status: 'needs_reauth',
+          connectionId: connection.id,
+        };
+      }
+
+      if (error instanceof CalendarProviderApiError && error.status === 412) {
+        await this.db
+          .update(calendarEvents)
+          .set({ syncStatus: 'conflict', updatedAt: nowIso })
+          .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
+        return {
+          pushed: false,
+          status: 'conflict',
+          connectionId: connection.id,
+        };
+      }
+
+      console.error(
+        JSON.stringify({
+          event: 'calendar.google.push_failed',
+          userId,
+          connectionId: connection.id,
+          eventId: event.id,
+          op,
+          errorName: error instanceof Error ? error.name : 'Error',
+        }),
+      );
+
+      await this.db
+        .update(calendarEvents)
+        .set({ syncStatus: 'failed', updatedAt: nowIso })
+        .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
+
+      return {
+        pushed: false,
+        status: 'failed',
+        connectionId: connection.id,
+      };
+    }
+  }
+
+  /**
+   * Best-effort revokes Google OAuth credentials and soft-deletes the connection for `userId`,
+   * scrubbing encrypted tokens and watch channel secrets from the row.
+   */
+  async disconnectConnection(
+    userId: string,
+    connectionId: string,
+  ): Promise<DisconnectConnectionResult> {
+    const connection = await this.getOwnedConnection(userId, connectionId);
+    if (!connection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+
+    let revoked = false;
+    const encryptionKey = this.env.TOKEN_ENCRYPTION_KEY?.trim();
+    if (connection.providerId === 'google' && encryptionKey && this.googleAdapter.revokeToken) {
+      const encryptedToRevoke = connection.refreshTokenEncrypted || connection.accessTokenEncrypted;
+      if (encryptedToRevoke) {
+        try {
+          const plaintextToken = await decryptSecretToken(encryptedToRevoke, encryptionKey);
+          await this.googleAdapter.revokeToken(plaintextToken);
+          revoked = true;
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: 'calendar.google.revoke_best_effort_failed',
+              userId,
+              connectionId,
+              errorName: error instanceof Error ? error.name : 'Error',
+            }),
+          );
+        }
+      }
+    }
+
+    const nowIso = this.now().toISOString();
+    await this.db
+      .update(calendarConnections)
+      .set({
+        status: 'disconnected',
+        accessTokenEncrypted: '',
+        refreshTokenEncrypted: null,
+        tokenExpiresAt: null,
+        syncToken: null,
+        watchChannelId: null,
+        watchResourceId: null,
+        watchChannelTokenHash: null,
+        watchExpiresAt: null,
+        updatedAt: nowIso,
+        deletedAt: nowIso,
+      })
+      .where(
+        and(
+          eq(calendarConnections.id, connectionId),
+          eq(calendarConnections.userId, userId),
+          isNull(calendarConnections.deletedAt),
+        ),
+      );
+
+    return {
+      disconnected: true,
+      id: connectionId,
+      revoked,
+    };
+  }
+
+  /**
+   * Registers or renews a Google Calendar push notification watch channel for `connectionId`,
+   * storing only the HMAC-SHA256 hash of `X-Goog-Channel-Token` in D1.
+   */
+  async registerWatchChannel(
+    userId: string,
+    connectionId: string,
+  ): Promise<RegisterWatchChannelResult> {
+    const connection = await this.getOwnedConnection(userId, connectionId);
+    if (!connection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+
+    const config = this.requireGoogleConfig();
+    const channelId = crypto.randomUUID();
+    const channelToken = generateRandomToken(32);
+    const channelTokenHash = await hashChannelToken(channelToken, config.tokenEncryptionKey);
+    const webhookUrl = this.getGoogleWebhookUrl();
+
+    const invokeWatch = async (accessToken: string) => {
+      return this.googleAdapter.registerWatch(
+        {
+          id: connection.id,
+          userId: connection.userId,
+          providerId: 'google',
+          externalCalendarId: connection.externalCalendarId,
+          accessToken,
+        },
+        {
+          channelId,
+          webhookUrl,
+          channelToken,
+        },
+      );
+    };
+
+    let watch: Awaited<ReturnType<GoogleCalendarAdapter['registerWatch']>>;
+    try {
+      let tokenState = await this.resolveActiveAccessToken(connection, config, {
+        forceRefresh: false,
+      });
+
+      try {
+        watch = await invokeWatch(tokenState.accessToken);
+      } catch (error) {
+        if (
+          error instanceof CalendarProviderAuthError &&
+          !tokenState.refreshed &&
+          tokenState.refreshToken
+        ) {
+          tokenState = await this.resolveActiveAccessToken(connection, config, {
+            forceRefresh: true,
+          });
+          watch = await invokeWatch(tokenState.accessToken);
+        } else {
+          throw error;
+        }
+      }
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        await this.markConnectionNeedsReauth(userId, connection.id);
+        return {
+          connectionId: connection.id,
+          status: 'needs_reauth',
+        };
+      }
+      throw error;
+    }
+
+    const nowIso = this.now().toISOString();
+    await this.db
+      .update(calendarConnections)
+      .set({
+        watchChannelId: watch.channelId,
+        watchResourceId: watch.resourceId,
+        watchChannelTokenHash: channelTokenHash,
+        watchExpiresAt: watch.expiresAt,
+        updatedAt: nowIso,
+      })
+      .where(
+        and(eq(calendarConnections.id, connection.id), eq(calendarConnections.userId, userId)),
+      );
+
+    return {
+      connectionId: connection.id,
+      status: 'active',
+      channelId: watch.channelId,
+      resourceId: watch.resourceId,
+      expiresAt: watch.expiresAt,
+    };
+  }
+
+  /**
+   * Handles incoming Google Calendar push notifications (`X-Goog-Channel-Id`, `X-Goog-Channel-Token`,
+   * `X-Goog-Resource-State`). Verifies the channel token in constant time and runs incremental sync
+   * whenever `resourceState !== 'sync'`.
+   */
+  async handleGoogleWebhook(input: HandleGoogleWebhookInput): Promise<HandleGoogleWebhookResult> {
+    const channelId = input.channelId?.trim() ?? '';
+    const channelToken = input.channelToken?.trim() ?? '';
+    const resourceState = input.resourceState?.trim() || undefined;
+
+    if (channelId.length === 0 || channelToken.length === 0) {
+      return { accepted: false, synced: false, reason: 'unauthorized' };
+    }
+
+    const tokenEncryptionKey = this.env.TOKEN_ENCRYPTION_KEY?.trim();
+    if (!tokenEncryptionKey) {
+      return { accepted: false, synced: false, reason: 'unconfigured' };
+    }
+
+    const [connection] = await this.db
+      .select()
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.watchChannelId, channelId),
+          eq(calendarConnections.providerId, 'google'),
+          eq(calendarConnections.status, 'active'),
+          isNull(calendarConnections.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!connection || !connection.watchChannelTokenHash) {
+      return { accepted: false, synced: false, reason: 'unauthorized' };
+    }
+
+    const tokenValid = await verifyChannelTokenHash(
+      channelToken,
+      connection.watchChannelTokenHash,
+      tokenEncryptionKey,
+    );
+    if (!tokenValid) {
+      return { accepted: false, synced: false, reason: 'unauthorized' };
+    }
+
+    if (resourceState === 'sync') {
+      return {
+        accepted: true,
+        synced: false,
+        connectionId: connection.id,
+        resourceState: 'sync',
+      };
+    }
+
+    const sync = await this.syncConnection(connection.userId, connection.id);
+    return {
+      accepted: true,
+      synced: true,
+      connectionId: connection.id,
+      resourceState: resourceState ?? 'exists',
+      sync,
+    };
+  }
+
+  /**
+   * Scheduled Cron helper that renews active Google Calendar watch channels expiring within 24h
+   * (or active connections without an active watch expiration).
+   */
+  async renewExpiringWatchChannels(nowOverride?: Date): Promise<RenewWatchChannelsResult> {
+    if (!isGoogleCalendarConfigured(this.env)) {
+      return { checked: 0, renewed: 0, needsReauth: 0, failed: 0 };
+    }
+
+    const referenceNow = nowOverride ?? this.now();
+    const horizonIso = new Date(referenceNow.getTime() + WATCH_RENEWAL_HORIZON_MS).toISOString();
+
+    const expiringConnections = await this.db
+      .select({
+        id: calendarConnections.id,
+        userId: calendarConnections.userId,
+      })
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.providerId, 'google'),
+          eq(calendarConnections.status, 'active'),
+          isNull(calendarConnections.deletedAt),
+          or(
+            isNull(calendarConnections.watchExpiresAt),
+            lte(calendarConnections.watchExpiresAt, horizonIso),
+          ),
+        ),
+      )
+      .orderBy(asc(calendarConnections.watchExpiresAt), asc(calendarConnections.id));
+
+    let renewed = 0;
+    let needsReauth = 0;
+    let failed = 0;
+
+    for (const conn of expiringConnections) {
+      try {
+        const result = await this.registerWatchChannel(conn.userId, conn.id);
+        if (result.status === 'needs_reauth') {
+          needsReauth += 1;
+        } else {
+          renewed += 1;
+        }
+      } catch (error) {
+        failed += 1;
+        console.error(
+          JSON.stringify({
+            event: 'calendar.google.watch_renewal_failed',
+            userId: conn.userId,
+            connectionId: conn.id,
+            errorName: error instanceof Error ? error.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    return {
+      checked: expiringConnections.length,
+      renewed,
+      needsReauth,
+      failed,
+    };
+  }
+
+  private requireGoogleConfig(): ResolvedGoogleConfig {
+    const clientId = this.env.GOOGLE_CLIENT_ID?.trim();
+    const clientSecret = this.env.GOOGLE_CLIENT_SECRET?.trim();
+    const tokenEncryptionKey = this.env.TOKEN_ENCRYPTION_KEY?.trim();
+
+    if (!clientId || !clientSecret || !tokenEncryptionKey) {
+      throw new CalendarError(
+        'INTERNAL_ERROR',
+        503,
+        'Google Calendar integration is not configured',
+      );
+    }
+
+    return { clientId, clientSecret, tokenEncryptionKey };
+  }
+
+  private async getOwnedConnection(
+    userId: string,
+    connectionId: string,
+  ): Promise<ConnectionRow | null> {
+    const [row] = await this.db
+      .select()
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.id, connectionId),
+          eq(calendarConnections.userId, userId),
+          isNull(calendarConnections.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    return row ?? null;
+  }
+
+  private async resolveActiveAccessToken(
+    connection: ConnectionRow,
+    config: ResolvedGoogleConfig,
+    options: { forceRefresh: boolean },
+  ): Promise<{ accessToken: string; refreshToken: string | null; refreshed: boolean }> {
+    const accessToken = connection.accessTokenEncrypted
+      ? await decryptSecretToken(connection.accessTokenEncrypted, config.tokenEncryptionKey)
+      : '';
+    const refreshToken = connection.refreshTokenEncrypted
+      ? await decryptSecretToken(connection.refreshTokenEncrypted, config.tokenEncryptionKey)
+      : null;
+
+    const nowMs = this.now().getTime();
+    const expiresAtMs = connection.tokenExpiresAt
+      ? Date.parse(connection.tokenExpiresAt)
+      : Number.NaN;
+    const expiringSoon =
+      Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs + TOKEN_REFRESH_BUFFER_MS;
+
+    if (!options.forceRefresh && accessToken.length > 0 && !expiringSoon) {
+      return { accessToken, refreshToken, refreshed: false };
+    }
+
+    if (!refreshToken) {
+      throw new CalendarProviderAuthError(
+        'google',
+        'missing_refresh_token',
+        'Google Calendar refresh token is missing',
+      );
+    }
+
+    const refreshed = await refreshGoogleAccessToken(
+      {
+        refreshToken,
+        clientId: config.clientId,
+        clientSecret: config.clientSecret,
+        now: this.now,
+      },
+      this.fetchFn,
+    );
+
+    const nextAccessEncrypted = await encryptSecretToken(
+      refreshed.accessToken,
+      config.tokenEncryptionKey,
+    );
+    const nextRefreshEncrypted = refreshed.refreshToken
+      ? await encryptSecretToken(refreshed.refreshToken, config.tokenEncryptionKey)
+      : connection.refreshTokenEncrypted;
+
+    const nowIso = this.now().toISOString();
+    await this.db
+      .update(calendarConnections)
+      .set({
+        accessTokenEncrypted: nextAccessEncrypted,
+        refreshTokenEncrypted: nextRefreshEncrypted,
+        tokenExpiresAt: refreshed.expiresAt,
+        status: 'active',
+        updatedAt: nowIso,
+      })
+      .where(
+        and(
+          eq(calendarConnections.id, connection.id),
+          eq(calendarConnections.userId, connection.userId),
+        ),
+      );
+
+    return {
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken ?? refreshToken,
+      refreshed: true,
+    };
+  }
+
+  private async markConnectionNeedsReauth(userId: string, connectionId: string): Promise<void> {
+    const nowIso = this.now().toISOString();
+    await this.db
+      .update(calendarConnections)
+      .set({
+        status: 'needs_reauth',
+        updatedAt: nowIso,
+      })
+      .where(and(eq(calendarConnections.id, connectionId), eq(calendarConnections.userId, userId)));
+  }
+
+  private async findMatchingLocalEvent(
+    userId: string,
+    providerId: CalendarProviderId,
+    extEvent: ExternalCalendarEvent,
+  ): Promise<EventRow | null> {
+    if (extEvent.cedarEventId) {
+      const [byCedarId] = await this.db
+        .select()
+        .from(calendarEvents)
+        .where(and(eq(calendarEvents.id, extEvent.cedarEventId), eq(calendarEvents.userId, userId)))
+        .limit(1);
+      if (byCedarId) {
+        return byCedarId;
+      }
+    }
+
+    const [byExternalId] = await this.db
+      .select()
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          eq(calendarEvents.providerId, providerId),
+          eq(calendarEvents.externalEventId, extEvent.externalEventId),
+        ),
+      )
+      .limit(1);
+
+    return byExternalId ?? null;
+  }
+
+  private async applyPulledEvent(
+    userId: string,
+    connection: ConnectionRow,
+    extEvent: ExternalCalendarEvent,
+    nowIso: string,
+  ): Promise<'created' | 'updated' | 'cancelled' | 'skipped'> {
+    const existing = await this.findMatchingLocalEvent(userId, 'google', extEvent);
+
+    // Loop prevention: skip when external etag matches and cancellation state already matches.
+    if (
+      existing &&
+      extEvent.etag !== null &&
+      existing.externalEtag !== null &&
+      existing.externalEtag === extEvent.etag
+    ) {
+      const alreadyCancelled = existing.status === 'cancelled' || existing.deletedAt !== null;
+      const incomingCancelled = extEvent.status === 'cancelled';
+      if (alreadyCancelled === incomingCancelled) {
+        return 'skipped';
+      }
+    }
+
+    if (extEvent.status === 'cancelled') {
+      if (!existing || (existing.status === 'cancelled' && existing.deletedAt !== null)) {
+        return 'skipped';
+      }
+
+      const statements: D1PreparedStatement[] = [
+        this.prepareBumpSyncCursor(userId, nowIso),
+        this.d1
+          .prepare(
+            `UPDATE calendar_events
+             SET status = 'cancelled',
+                 sync_status = 'synced',
+                 connection_id = ?,
+                 provider_id = 'google',
+                 external_calendar_id = ?,
+                 external_event_id = ?,
+                 external_etag = ?,
+                 deleted_at = COALESCE(deleted_at, ?),
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            connection.id,
+            extEvent.externalCalendarId,
+            extEvent.externalEventId,
+            extEvent.etag ?? existing.externalEtag,
+            nowIso,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+        this.d1
+          .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
+          .bind(existing.id, userId, 'event'),
+      ];
+      await this.d1.batch(statements);
+      return 'cancelled';
+    }
+
+    const interval = normalizeSyncedInterval(extEvent);
+    if (!interval) {
+      return 'skipped';
+    }
+
+    const title = clampString(extEvent.title.trim() || '(Untitled event)', 200);
+    const description = clampNullableString(extEvent.description, 4_000);
+    const location = clampNullableString(extEvent.location, 240);
+    const timezone = clampString(extEvent.timezone.trim() || 'UTC', 64);
+    const recurrenceRule = clampNullableString(extEvent.recurrenceRule, 255);
+
+    if (existing) {
+      const statements: D1PreparedStatement[] = [
+        this.prepareBumpSyncCursor(userId, nowIso),
+        this.d1
+          .prepare(
+            `UPDATE calendar_events
+             SET connection_id = ?,
+                 title = ?,
+                 description = ?,
+                 start_at = ?,
+                 end_at = ?,
+                 all_day = ?,
+                 timezone = ?,
+                 location = ?,
+                 status = 'confirmed',
+                 sync_status = 'synced',
+                 provider_id = 'google',
+                 external_calendar_id = ?,
+                 external_event_id = ?,
+                 external_etag = ?,
+                 recurrence_rule = ?,
+                 deleted_at = NULL,
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            connection.id,
+            title,
+            description,
+            interval.startAt,
+            interval.endAt,
+            extEvent.allDay ? 1 : 0,
+            timezone,
+            location,
+            extEvent.externalCalendarId,
+            extEvent.externalEventId,
+            extEvent.etag,
+            recurrenceRule,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+      ];
+      this.appendEventFtsUpsert(
+        statements,
+        userId,
+        existing.id,
+        title,
+        buildEventFtsBody(description, location, existing.sourceQuote),
+      );
+      await this.d1.batch(statements);
+      return 'updated';
+    }
+
+    const eventId = crypto.randomUUID();
+    const statements: D1PreparedStatement[] = [
+      this.prepareBumpSyncCursor(userId, nowIso),
+      this.d1
+        .prepare(
+          `INSERT INTO calendar_events (
+             id, user_id, connection_id, title, description, start_at, end_at,
+             all_day, timezone, location, status, sync_status,
+             provider_id, external_calendar_id, external_event_id, external_etag,
+             recurrence_rule, source_note_id, source_quote, reminder_minutes_before,
+             version, sync_seq, created_at, updated_at, deleted_at
+           ) VALUES (
+             ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, 'confirmed', 'synced',
+             'google', ?, ?, ?,
+             ?, NULL, NULL, NULL,
+             1,
+             (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+             ?, ?, NULL
+           )`,
+        )
+        .bind(
+          eventId,
+          userId,
+          connection.id,
+          title,
+          description,
+          interval.startAt,
+          interval.endAt,
+          extEvent.allDay ? 1 : 0,
+          timezone,
+          location,
+          extEvent.externalCalendarId,
+          extEvent.externalEventId,
+          extEvent.etag,
+          recurrenceRule,
+          userId,
+          nowIso,
+          nowIso,
+        ),
+    ];
+    this.appendEventFtsUpsert(
+      statements,
+      userId,
+      eventId,
+      title,
+      buildEventFtsBody(description, location, null),
+    );
+    await this.d1.batch(statements);
+    return 'created';
+  }
+
+  private prepareBumpSyncCursor(userId: string, nowIso: string): D1PreparedStatement {
+    return this.d1
+      .prepare(
+        `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+         VALUES (?, 1, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           current_seq = user_sync_cursors.current_seq + 1,
+           updated_at = excluded.updated_at
+         RETURNING current_seq`,
+      )
+      .bind(userId, nowIso);
+  }
+
+  private appendEventFtsUpsert(
+    statements: D1PreparedStatement[],
+    userId: string,
+    eventId: string,
+    title: string,
+    body: string,
+  ): void {
+    statements.push(
+      this.d1
+        .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
+        .bind(eventId, userId, 'event'),
+      this.d1
+        .prepare(
+          `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)
+           VALUES (?, ?, 'event', ?, ?, '')`,
+        )
+        .bind(eventId, userId, title, body),
+    );
+  }
+}
+
+export function createCalendarConnectionsService(
+  deps: CalendarConnectionsServiceDeps,
+): CalendarConnectionsService {
+  return new CalendarConnectionsService(deps);
+}

@@ -1,3 +1,12 @@
+@keyframes cedar-cal-sync-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @layer components {
   /* ── Edge-to-Edge Full-Viewport Calendar Workspace ─────────────── */
   .cedar-cal-layout {
@@ -152,6 +161,68 @@
   .cedar-cal-add-btn:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
+  }
+
+  /* ── Quiet Google Calendar Sync Button & Reauth Banner ───────── */
+  .cedar-cal-sync-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 2rem;
+    min-block-size: 2rem;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-cal-sync-btn:disabled {
+    opacity: 0.7;
+    cursor: progress;
+  }
+
+  .cedar-cal-sync-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-cal-sync-btn__icon--spinning {
+    animation: cedar-cal-sync-spin 900ms linear infinite;
+  }
+
+  .cedar-cal-reauth-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    margin-block-end: var(--space-3);
+    border-radius: var(--radius-control);
+    border: 1px solid color-mix(in srgb, var(--status-warning) 30%, var(--border-subtle));
+    background-color: var(--status-warning-soft);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+    flex-shrink: 0;
+    min-inline-size: 0;
+  }
+
+  .cedar-cal-reauth-banner__copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--status-warning);
+    font-weight: var(--font-weight-medium);
+    min-inline-size: 0;
   }
 
   /* ── Main Scrollable Schedule Surface ────────────────────────── */
@@ -773,7 +844,8 @@
       position: fixed;
       inset-block: var(--space-3);
       inset-inline-end: var(--space-3);
-      z-index: var(--z-modal, 60);
+      /* Floating, but below the date/time popovers its form opens. */
+      z-index: calc(var(--z-dropdown, 30) - 1);
       margin-inline-start: 0;
     }
 
@@ -1198,7 +1270,8 @@
   /* ── Pointer-Scoped Hover States (Zero Sticky Touch Hover) ───── */
   @media (hover: hover) and (pointer: fine) {
     .cedar-cal-stepper__btn:hover,
-    .cedar-cal-stepper__today:hover {
+    .cedar-cal-stepper__today:hover,
+    .cedar-cal-sync-btn:hover:not(:disabled) {
       background-color: var(--bg-surface-high);
       color: var(--text-primary);
     }
@@ -1251,6 +1324,7 @@
   @media (pointer: coarse) {
     .cedar-cal-stepper__btn,
     .cedar-cal-stepper__today,
+    .cedar-cal-sync-btn,
     .cedar-cal-add-btn,
     .cedar-cal-dock__close,
     .cedar-cal-dock__tone-btn {
@@ -1265,6 +1339,7 @@
     .cedar-cal-layout__dock[data-open="true"],
     .cedar-cal-stepper__btn,
     .cedar-cal-stepper__today,
+    .cedar-cal-sync-btn,
     .cedar-cal-add-btn,
     .cedar-cal-day-header,
     .cedar-cal-slot,
@@ -1281,12 +1356,17 @@
     .cedar-cal-dock__delete {
       transition: none;
     }
+
+    .cedar-cal-sync-btn__icon--spinning {
+      animation: none;
+    }
   }
 
   [data-reduce-motion="true"] .cedar-cal-layout__dock,
   [data-reduce-motion="true"] .cedar-cal-layout__dock[data-open="true"],
   [data-reduce-motion="true"] .cedar-cal-stepper__btn,
   [data-reduce-motion="true"] .cedar-cal-stepper__today,
+  [data-reduce-motion="true"] .cedar-cal-sync-btn,
   [data-reduce-motion="true"] .cedar-cal-add-btn,
   [data-reduce-motion="true"] .cedar-cal-day-header,
   [data-reduce-motion="true"] .cedar-cal-slot,
@@ -1304,12 +1384,18 @@
     transition: none;
   }
 
+  [data-reduce-motion="true"] .cedar-cal-sync-btn__icon--spinning {
+    animation: none;
+  }
+
   /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
   @media (forced-colors: active) {
     .cedar-cal-surface,
     .cedar-cal-dock,
     .cedar-cal-block,
-    .cedar-cal-stepper {
+    .cedar-cal-stepper,
+    .cedar-cal-sync-btn,
+    .cedar-cal-reauth-banner {
       border: 1px solid CanvasText;
     }
 

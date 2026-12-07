@@ -4,8 +4,17 @@ export interface AppRuntimeVars {
   APP_ENV?: string;
   AI_PRIMARY_MODEL?: string;
   AI_FALLBACK_MODEL?: string;
+  AI_GATEWAY_URL?: string;
   API_URL?: string;
   WEB_URL?: string;
+  EMAIL_FROM?: string;
+}
+
+export interface AppOptionalBindings {
+  /** Optional Workers AI binding (enabled in production / remote mode for Whisper STT & PDF toMarkdown). */
+  AI?: Ai;
+  /** Optional Cloudflare Workers Static Assets binding for single-origin PWA + API deployment. */
+  ASSETS?: Fetcher;
 }
 
 export interface AppSecrets {
@@ -22,9 +31,9 @@ export interface AppSecrets {
 
 /**
  * Runtime Worker environment combining Wrangler-generated bindings (`Env`)
- * with widened runtime vars and typed optional secrets.
+ * with widened runtime vars, optional production bindings, and typed optional secrets.
  */
-export type AppEnv = Omit<Env, RuntimeVarKeys> & AppRuntimeVars & AppSecrets;
+export type AppEnv = Omit<Env, RuntimeVarKeys> & AppRuntimeVars & AppOptionalBindings & AppSecrets;
 
 export interface AppVariables {
   requestId: string;

@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { SyncEntityType, SyncHintEvent } from '@cedar/domain';
 import type { AppEnv } from '../env';
+import { processDueJobsForUser } from '../modules/notifications/service';
 
 const HUB_META_LAST_SEQ_KEY = 'last_seq';
 const LEGACY_META_LAST_SEQ_KEY = 'latest_sync_seq';
+const HUB_META_USER_ID_KEY = 'hub_user_id';
 
 export interface UserHubState {
   lastSeq: number;
@@ -13,6 +15,35 @@ export interface UserHubState {
 export interface SyncHintDeliveryResult {
   delivered: number;
   seq: number;
+}
+
+export interface NotificationDeliveryResult {
+  delivered: number;
+  notificationId: string;
+}
+
+export interface ScheduleAlarmEntry {
+  id: string;
+  userId: string;
+  kind: string;
+  entityType?: string | null;
+  entityId?: string | null;
+  fireAtMs: number;
+  payloadJson?: string | null;
+}
+
+export interface ScheduleAlarmResult {
+  scheduled: true;
+  nextAlarmAtMs: number | null;
+}
+
+export interface CancelAlarmResult {
+  cancelled: boolean;
+  nextAlarmAtMs: number | null;
+}
+
+export interface CancelAllAlarmsResult {
+  cancelledCount: number;
 }
 
 interface HubSocketAttachment {
@@ -117,6 +148,88 @@ export class UserHubDO extends DurableObject<AppEnv> {
     );
   }
 
+  private readHubUserId(): string | null {
+    const rows = this.ctx.storage.sql
+      .exec<{ value: string }>(
+        'SELECT value FROM hub_meta WHERE key = ? LIMIT 1',
+        HUB_META_USER_ID_KEY,
+      )
+      .toArray();
+    const raw = rows[0]?.value?.trim() ?? '';
+    return raw.length > 0 ? raw : null;
+  }
+
+  private persistHubUserId(userId: string): void {
+    const trimmed = userId.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      HUB_META_USER_ID_KEY,
+      trimmed,
+    );
+  }
+
+  private findMinPendingFireAtMs(afterMs?: number): number | null {
+    const rows =
+      afterMs !== undefined
+        ? this.ctx.storage.sql
+            .exec<{ fire_at_ms: number }>(
+              `SELECT fire_at_ms
+               FROM scheduled_alarms
+               WHERE status = 'pending' AND fire_at_ms > ?
+               ORDER BY fire_at_ms ASC
+               LIMIT 1`,
+              afterMs,
+            )
+            .toArray()
+        : this.ctx.storage.sql
+            .exec<{ fire_at_ms: number }>(
+              `SELECT fire_at_ms
+               FROM scheduled_alarms
+               WHERE status = 'pending'
+               ORDER BY fire_at_ms ASC
+               LIMIT 1`,
+            )
+            .toArray();
+
+    const value = rows[0]?.fire_at_ms;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  private async syncAlarmSchedule(): Promise<number | null> {
+    const minFireAtMs = this.findMinPendingFireAtMs();
+    if (minFireAtMs !== null) {
+      await this.ctx.storage.setAlarm(minFireAtMs);
+      return minFireAtMs;
+    }
+    if (typeof this.ctx.storage.deleteAlarm === 'function') {
+      await this.ctx.storage.deleteAlarm();
+    }
+    return null;
+  }
+
+  private broadcastPayload(payload: string, closeReason: string): number {
+    const sockets = this.ctx.getWebSockets();
+    let delivered = 0;
+
+    for (const ws of sockets) {
+      try {
+        ws.send(payload);
+        delivered += 1;
+      } catch {
+        try {
+          ws.close(1011, closeReason);
+        } catch {
+          // Socket is already closed or closing.
+        }
+      }
+    }
+
+    return delivered;
+  }
+
   async getLatestSyncSeq(): Promise<number> {
     return this.readLastSeq();
   }
@@ -142,27 +255,97 @@ export class UserHubDO extends DurableObject<AppEnv> {
       seq: effectiveSeq,
       ...(entityType !== undefined ? { entityType } : {}),
     };
-    const payload = JSON.stringify(event);
-
-    const sockets = this.ctx.getWebSockets();
-    let delivered = 0;
-
-    for (const ws of sockets) {
-      try {
-        ws.send(payload);
-        delivered += 1;
-      } catch {
-        try {
-          ws.close(1011, 'Failed to deliver sync hint');
-        } catch {
-          // Socket is already closed or closing.
-        }
-      }
-    }
+    const delivered = this.broadcastPayload(JSON.stringify(event), 'Failed to deliver sync hint');
 
     return {
       delivered,
       seq: effectiveSeq,
+    };
+  }
+
+  async notifyNotification(notificationId: string): Promise<NotificationDeliveryResult> {
+    const payload = JSON.stringify({
+      type: 'NOTIFICATION',
+      notificationId,
+    });
+    const delivered = this.broadcastPayload(payload, 'Failed to deliver notification event');
+
+    return {
+      delivered,
+      notificationId,
+    };
+  }
+
+  async scheduleAlarm(entry: ScheduleAlarmEntry): Promise<ScheduleAlarmResult> {
+    if (!Number.isFinite(entry.fireAtMs)) {
+      throw new Error('fireAtMs must be a finite timestamp');
+    }
+
+    this.persistHubUserId(entry.userId);
+    const normalizedFireAtMs = Math.floor(entry.fireAtMs);
+    const nowMs = Date.now();
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO scheduled_alarms (
+         id, kind, entity_type, entity_id, fire_at_ms, payload_json, status, created_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+       ON CONFLICT(id) DO UPDATE SET
+         kind = excluded.kind,
+         entity_type = excluded.entity_type,
+         entity_id = excluded.entity_id,
+         fire_at_ms = excluded.fire_at_ms,
+         payload_json = excluded.payload_json,
+         status = 'pending'`,
+      entry.id,
+      entry.kind,
+      entry.entityType ?? null,
+      entry.entityId ?? null,
+      normalizedFireAtMs,
+      entry.payloadJson ?? null,
+      nowMs,
+    );
+
+    const nextAlarmAtMs = await this.syncAlarmSchedule();
+    return {
+      scheduled: true,
+      nextAlarmAtMs,
+    };
+  }
+
+  async cancelAlarm(id: string): Promise<CancelAlarmResult> {
+    const updated = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        `UPDATE scheduled_alarms
+         SET status = 'cancelled'
+         WHERE id = ? AND status = 'pending'
+         RETURNING id`,
+        id,
+      )
+      .toArray();
+
+    const nextAlarmAtMs = await this.syncAlarmSchedule();
+    return {
+      cancelled: updated.length > 0,
+      nextAlarmAtMs,
+    };
+  }
+
+  async cancelAllAlarms(): Promise<CancelAllAlarmsResult> {
+    const updated = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        `UPDATE scheduled_alarms
+         SET status = 'cancelled'
+         WHERE status = 'pending'
+         RETURNING id`,
+      )
+      .toArray();
+
+    if (typeof this.ctx.storage.deleteAlarm === 'function') {
+      await this.ctx.storage.deleteAlarm();
+    }
+
+    return {
+      cancelledCount: updated.length,
     };
   }
 
@@ -261,24 +444,46 @@ export class UserHubDO extends DurableObject<AppEnv> {
   }
 
   async alarm(): Promise<void> {
-    // Sprint 5 exact-minute reminder dispatch hook.
-    // Preserves pending scheduled_alarms durability and reschedules the next upcoming
-    // alarm timestamp if any future entries exist.
     const nowMs = Date.now();
-    const nextRows = this.ctx.storage.sql
-      .exec<{ fire_at_ms: number }>(
-        `SELECT fire_at_ms
-         FROM scheduled_alarms
-         WHERE status = 'pending' AND fire_at_ms > ?
-         ORDER BY fire_at_ms ASC
-         LIMIT 1`,
-        nowMs,
-      )
-      .toArray();
 
-    const nextFireAt = nextRows[0]?.fire_at_ms;
-    if (typeof nextFireAt === 'number' && Number.isFinite(nextFireAt)) {
-      await this.ctx.storage.setAlarm(nextFireAt);
+    this.ctx.storage.sql.exec(
+      `UPDATE scheduled_alarms
+       SET status = 'fired'
+       WHERE status = 'pending' AND fire_at_ms <= ?`,
+      nowMs,
+    );
+
+    const storedUserId = this.readHubUserId();
+    let d1NextFireAtMs: number | null = null;
+
+    if (storedUserId !== null && this.env?.DB !== undefined) {
+      try {
+        const result = await processDueJobsForUser(this.env, storedUserId, new Date(nowMs), {
+          notifyLive: async (notificationId) => {
+            await this.notifyNotification(notificationId);
+          },
+        });
+        d1NextFireAtMs = result.nextFireAtMs;
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'user_hub.alarm_dispatch_failed',
+            userId: storedUserId,
+            errorName: error instanceof Error ? error.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    const localNextFireAt = this.findMinPendingFireAtMs(nowMs);
+    const upcomingCandidates = [localNextFireAt, d1NextFireAtMs].filter(
+      (candidate): candidate is number =>
+        typeof candidate === 'number' && Number.isFinite(candidate),
+    );
+
+    if (upcomingCandidates.length > 0) {
+      await this.ctx.storage.setAlarm(Math.min(...upcomingCandidates));
     }
   }
 }

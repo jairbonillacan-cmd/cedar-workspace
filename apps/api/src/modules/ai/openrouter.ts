@@ -20,6 +20,19 @@ export const DEFAULT_PRIMARY_MODEL = 'deepseek/deepseek-v4.1-flash';
 export const DEFAULT_FALLBACK_MODEL = 'anthropic/claude-haiku-5.5';
 export const LOCAL_HEURISTIC_MODEL_ID = 'local/heuristic-dev';
 
+/**
+ * Normalizes an OpenRouter or Cloudflare AI Gateway endpoint URL:
+ * trims whitespace, strips trailing slashes, and appends `/chat/completions`
+ * when not already present.
+ */
+export function normalizeOpenRouterEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/u, '');
+  if (trimmed.length === 0) {
+    return OPENROUTER_CHAT_COMPLETIONS_URL;
+  }
+  return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`;
+}
+
 const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_ERROR_BODY_CHARS = 512;
 const MAX_REPAIR_ASSISTANT_SNIPPET_CHARS = 8_000;
@@ -252,12 +265,17 @@ interface OpenRouterChatMessage {
   content: ChatMessageContent;
 }
 
+type OpenRouterReasoningConfig = { enabled: false } | { effort: 'low' };
+
+const DENSE_INPUT_CHAR_THRESHOLD = 2_400;
+
 interface OpenRouterRequestPayload {
   models: string[];
   provider: {
     zdr: true;
     allow_fallbacks: true;
   };
+  reasoning: OpenRouterReasoningConfig;
   temperature: number;
   response_format: {
     type: 'json_object';
@@ -447,6 +465,18 @@ function tryParseAndValidate<T>(
   return { ok: true, data: validated.data };
 }
 
+function resolveExtractionReasoning(context: ExtractionRequestContext): OpenRouterReasoningConfig {
+  const totalChars =
+    (context.body?.length ?? 0) +
+    (context.transcript?.length ?? 0) +
+    context.attachments.reduce((acc, att) => acc + (att.extractedText?.length ?? 0), 0);
+
+  if (totalChars >= DENSE_INPUT_CHAR_THRESHOLD || context.attachments.length >= 2) {
+    return { effort: 'low' };
+  }
+  return { enabled: false };
+}
+
 export class OpenRouterExtractionProvider implements ExtractionProvider {
   private readonly apiKey: string;
   private readonly primaryModel: string;
@@ -464,7 +494,11 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     this.apiKey = trimmedKey;
     this.primaryModel = options.primaryModel?.trim() || DEFAULT_PRIMARY_MODEL;
     this.fallbackModel = options.fallbackModel?.trim() || DEFAULT_FALLBACK_MODEL;
-    this.endpointUrl = options.endpointUrl?.trim() || OPENROUTER_CHAT_COMPLETIONS_URL;
+    const configuredEndpoint = options.endpointUrl?.trim() ?? '';
+    this.endpointUrl =
+      configuredEndpoint.length > 0
+        ? normalizeOpenRouterEndpointUrl(configuredEndpoint)
+        : OPENROUTER_CHAT_COMPLETIONS_URL;
     this.referer = options.referer?.trim() || undefined;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -476,6 +510,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       EXTRACTION_SYSTEM_PROMPT,
       userMessage,
       AiExtractionOutputSchema,
+      resolveExtractionReasoning(context),
     );
   }
 
@@ -485,6 +520,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       QUICK_ACTION_SYSTEM_PROMPT,
       userMessage,
       QuickActionOutputSchema,
+      { enabled: false },
     );
   }
 
@@ -492,6 +528,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     systemPrompt: string,
     userContent: ChatMessageContent,
     schema: z.ZodType<T>,
+    reasoning: OpenRouterReasoningConfig,
   ): Promise<{
     output: T;
     modelId: string;
@@ -505,7 +542,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       { role: 'user', content: userContent },
     ];
 
-    const firstAttempt = await this.callOpenRouter(initialMessages);
+    const firstAttempt = await this.callOpenRouter(initialMessages, reasoning);
     const firstCheck = tryParseAndValidate(firstAttempt.rawText, schema);
     if (firstCheck.ok) {
       return {
@@ -535,7 +572,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       },
     ];
 
-    const repairAttempt = await this.callOpenRouter(repairMessages);
+    const repairAttempt = await this.callOpenRouter(repairMessages, { enabled: false });
     const repairCheck = tryParseAndValidate(repairAttempt.rawText, schema);
     if (!repairCheck.ok) {
       throw new OpenRouterValidationError(
@@ -557,13 +594,17 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     };
   }
 
-  private async callOpenRouter(messages: OpenRouterChatMessage[]): Promise<SingleCompletionResult> {
+  private async callOpenRouter(
+    messages: OpenRouterChatMessage[],
+    reasoning: OpenRouterReasoningConfig,
+  ): Promise<SingleCompletionResult> {
     const payload: OpenRouterRequestPayload = {
       models: buildModelsList(this.primaryModel, this.fallbackModel),
       provider: {
         zdr: true,
         allow_fallbacks: true,
       },
+      reasoning,
       temperature: 0.1,
       response_format: {
         type: 'json_object',

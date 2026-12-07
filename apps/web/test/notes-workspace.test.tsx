@@ -1605,6 +1605,75 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     expect(within(archivedDrawer).getByText('No hay tareas archivadas.')).toBeInTheDocument();
   });
 
+  it('closes only the inspector chip popover on Escape, not the inspector itself', async () => {
+    renderRouteSection('tasks');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
+    const creator = screen.getByTestId('quick-task-creator');
+    fireEvent.change(within(creator).getByLabelText('Título'), {
+      target: { value: 'Fijar fecha' },
+    });
+    fireEvent.click(within(creator).getByRole('button', { name: 'Crear' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fijar fecha' }));
+    const inspector = screen.getByTestId('task-detail-modal');
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Fecha' }));
+    const popover = await waitFor(() => {
+      const layer = document.querySelector<HTMLElement>('[data-radix-popper-content-wrapper]');
+      expect(layer).not.toBeNull();
+      return layer as HTMLElement;
+    });
+
+    fireEvent.keyDown(popover, { key: 'Escape' });
+    // Outlast the inspector's exit morph: it must not have started closing.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.getByTestId('task-detail-modal')).toBeInTheDocument();
+
+    // With no layer above it, Escape closes the inspector window.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('task-detail-modal')).not.toBeInTheDocument();
+    });
+  });
+
+  it('confirms task archive and delete with an undoable pill toast on /tasks', async () => {
+    renderRouteSection('tasks');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
+    const creator = screen.getByTestId('quick-task-creator');
+    fireEvent.change(within(creator).getByLabelText('Título'), {
+      target: { value: 'Enviar propuesta' },
+    });
+    fireEvent.click(within(creator).getByRole('button', { name: 'Crear' }));
+    const list = screen.getByTestId('tasks-list-view');
+    expect(list).toHaveTextContent('Enviar propuesta');
+
+    // Archive → "Tarea archivada · Deshacer" brings it straight back
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar propuesta' }));
+    const inspector = screen.getByTestId('task-detail-modal');
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Archivar tarea' }));
+    fireEvent.click(
+      within(within(inspector).getByTestId('task-confirm-archive')).getByRole('button', {
+        name: 'Archivar',
+      }),
+    );
+    const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
+    expect(toastRegion).toHaveClass('cedar-toast-region--top-center', 'cedar-toast-region--pill');
+    expect(within(toastRegion).getByText('Tarea archivada')).toBeInTheDocument();
+    fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('tasks-list-view')).toHaveTextContent('Enviar propuesta');
+    });
+
+    // Delete from the row → "Tarea eliminada · Deshacer" restores the exact task
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar tarea: Enviar propuesta' }));
+    expect(within(toastRegion).getByText('Tarea eliminada')).toBeInTheDocument();
+    fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('tasks-list-view')).toHaveTextContent('Enviar propuesta');
+    });
+  });
+
   it('renders Day / Week / Agenda tabs and rounded schedule surface on /calendar', () => {
     renderRouteSection('calendar');
 

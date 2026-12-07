@@ -54,6 +54,17 @@ export interface CreateWebClientsOptions {
 
 export type SyncWebSocketState = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
+export const LIVE_HINT_EVENT_NAME = 'cedar-live-hint';
+
+export interface NotificationHintEvent {
+  readonly type: 'NOTIFICATION';
+  readonly notificationId?: string;
+  readonly kind?: string;
+  readonly timestamp?: string;
+}
+
+export type CedarLiveHintEvent = SyncHintEvent | NotificationHintEvent;
+
 export interface SyncWebSocketLike {
   readonly readyState: number;
   onopen: ((event: Event) => void) | null;
@@ -165,13 +176,30 @@ export function createWebSyncEngine(
 
 /**
  * Builds the `ws(s)://<apiHost>/v1/sync/ws` URL from an HTTP(S) or WS(S) API base URL.
+ * When `apiUrl` is empty (same-origin deployment), resolves directly against `window.location.host`.
  */
 export function buildSyncWebSocketUrl(apiUrl: string, clientId?: string): string {
-  const fallbackBase =
-    typeof window !== 'undefined' && typeof window.location?.href === 'string'
-      ? window.location.href
-      : appEnv.apiUrl;
-  const parsed = new URL(apiUrl.trim() || fallbackBase, fallbackBase);
+  const trimmedApiUrl = apiUrl.trim();
+  const hasWindowLocation =
+    typeof window !== 'undefined' &&
+    typeof window.location?.host === 'string' &&
+    window.location.host.length > 0;
+
+  let parsed: URL;
+  if (trimmedApiUrl.length === 0) {
+    if (hasWindowLocation) {
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      parsed = new URL(`${wsProtocol}//${window.location.host}/v1/sync/ws`);
+    } else {
+      const fallback = appEnv.apiUrl.trim() || 'http://localhost:8787';
+      parsed = new URL(fallback);
+    }
+  } else {
+    const originBase = hasWindowLocation
+      ? `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${window.location.host}`
+      : appEnv.apiUrl.trim() || 'http://localhost:8787';
+    parsed = new URL(trimmedApiUrl, originBase);
+  }
 
   if (parsed.protocol === 'https:') {
     parsed.protocol = 'wss:';
@@ -360,6 +388,22 @@ export function connectSyncWebSocket(
       const validated = SyncHintEventSchema.safeParse(parsed);
       if (validated.success) {
         onHint(validated.data);
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(LIVE_HINT_EVENT_NAME, { detail: validated.data }));
+        }
+        return;
+      }
+
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        ((parsed as Record<string, unknown>).type === 'NOTIFICATION' ||
+          (parsed as Record<string, unknown>).type === 'SYNC_HINT')
+      ) {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(LIVE_HINT_EVENT_NAME, { detail: parsed }));
+        }
       }
     };
 
@@ -571,6 +615,10 @@ export function ClientsProvider({
   }, [value.syncEngine]);
 
   return createElement(ClientsContext.Provider, { value }, children);
+}
+
+export function useOptionalClients(): WebClients | null {
+  return useContext(ClientsContext);
 }
 
 export function useClients(): WebClients {

@@ -41,8 +41,10 @@ import {
   AnimatePresence,
   type Variants,
   motion,
+  useAnimate,
   useDragControls,
   useMotionValue,
+  useReducedMotionConfig,
 } from 'motion/react';
 import {
   type FormEvent,
@@ -58,6 +60,7 @@ import {
 import { createPortal } from 'react-dom';
 import { MorphGhost } from '../../components/morph';
 import { MORPH_SPRING } from '../../components/morph-motion';
+import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import { editorJsonToMarkdown, markdownToEditorHtml } from './noteMarkdown';
 import {
@@ -358,6 +361,9 @@ export function TaskDetailModal({
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isEscapeOwnedByLayerAbove(event)) {
+          return;
+        }
         event.stopPropagation();
         if (confirmAction !== null) {
           setConfirmAction(null);
@@ -369,6 +375,31 @@ export function TaskDetailModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [confirmAction, onClose, task]);
+
+  // Opening another task while the window is up: the content refocuses in
+  // place (no remount, so the notes editor keeps its instance) instead of
+  // snapping to the new task.
+  const [bodyScope, animateBody] = useAnimate<HTMLDivElement>();
+  const reduceMotion = useReducedMotionConfig();
+  const shownTaskIdRef = useRef<string | null>(task?.id ?? null);
+  const taskId = task?.id ?? null;
+  useEffect(() => {
+    const previousId = shownTaskIdRef.current;
+    shownTaskIdRef.current = taskId;
+    const body = bodyScope.current;
+    if (previousId === null || taskId === null || previousId === taskId || !body) {
+      return;
+    }
+    body.scrollTop = 0;
+    if (reduceMotion) {
+      return;
+    }
+    void animateBody(
+      body,
+      { opacity: [0.2, 1], y: [6, 0], filter: ['blur(4px)', 'blur(0px)'] },
+      { duration: 0.26, ease: [0.22, 1, 0.36, 1] },
+    );
+  }, [animateBody, bodyScope, reduceMotion, taskId]);
 
   const miniEditor = useEditor(
     {
@@ -716,7 +747,7 @@ export function TaskDetailModal({
       </header>
 
       {/* ── Scrollable task content: title, interactive property chips, description, subtasks, mini TipTap notes ── */}
-      <div className="cedar-task-inspector__body cedar-scroll-contain">
+      <div ref={bodyScope} className="cedar-task-inspector__body cedar-scroll-contain">
         <input
           type="text"
           aria-label={copy.titlePlaceholder}

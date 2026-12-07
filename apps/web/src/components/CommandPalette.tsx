@@ -1,3 +1,4 @@
+import type { SearchResultItem } from '@cedar/api-client';
 import type { Note, NoteCaptureType } from '@cedar/domain';
 import type { SupportedLocale } from '@cedar/i18n';
 import { Kbd, cn } from '@cedar/ui';
@@ -37,7 +38,7 @@ import {
   readStoredWorkspaceTasks,
 } from '../features/notes/useWorkspaceTasks';
 import { useAuth } from '../lib/auth-context';
-import { useSyncEngine } from '../lib/clients';
+import { useApiClient, useSyncEngine } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
 import { useTheme } from '../lib/theme';
@@ -47,9 +48,15 @@ const MAX_IDLE_NOTES = 6;
 const MAX_SEARCH_NOTES = 12;
 const MAX_IDLE_TASKS = 5;
 const MAX_SEARCH_TASKS = 10;
+const MAX_SEARCH_EVENTS = 10;
+const REMOTE_SEARCH_MIN_QUERY_LENGTH = 2;
+const REMOTE_SEARCH_DEBOUNCE_MS = 150;
+const REMOTE_SEARCH_LIMIT = 15;
 const IME_COMPOSITION_GUARD_MS = 50;
 
-export type CommandPaletteItemKind = 'action' | 'note' | 'task';
+const EMPTY_REMOTE_RESULTS: readonly SearchResultItem[] = [];
+
+export type CommandPaletteItemKind = 'action' | 'note' | 'task' | 'event';
 
 interface CommandPaletteCopy {
   readonly dialogLabel: string;
@@ -61,6 +68,7 @@ interface CommandPaletteCopy {
   readonly groupActions: string;
   readonly groupNotes: string;
   readonly groupTasks: string;
+  readonly groupEvents: string;
   readonly actionNewNote: string;
   readonly actionGoNotes: string;
   readonly actionGoTasks: string;
@@ -69,6 +77,8 @@ interface CommandPaletteCopy {
   readonly actionSwitchDark: string;
   readonly actionSwitchLight: string;
   readonly untitledNote: string;
+  readonly untitledTask: string;
+  readonly untitledEvent: string;
   readonly emptyTitle: string;
   readonly emptyHint: string;
   readonly hintNavigate: string;
@@ -87,6 +97,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     groupActions: 'Acciones rápidas',
     groupNotes: 'Notas',
     groupTasks: 'Tareas',
+    groupEvents: 'Eventos',
     actionNewNote: 'Nueva nota',
     actionGoNotes: 'Ir a Notas',
     actionGoTasks: 'Ir a Tareas',
@@ -95,6 +106,8 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     actionSwitchDark: 'Cambiar a modo oscuro',
     actionSwitchLight: 'Cambiar a modo claro',
     untitledNote: 'Nota sin título',
+    untitledTask: 'Tarea sin título',
+    untitledEvent: 'Evento sin título',
     emptyTitle: 'No encontramos coincidencias',
     emptyHint: 'Prueba con otro término o limpia la búsqueda',
     hintNavigate: 'Navegar',
@@ -112,6 +125,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     groupActions: 'Quick actions',
     groupNotes: 'Notes',
     groupTasks: 'Tasks',
+    groupEvents: 'Events',
     actionNewNote: 'New note',
     actionGoNotes: 'Go to Notes',
     actionGoTasks: 'Go to Tasks',
@@ -120,6 +134,8 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     actionSwitchDark: 'Switch to dark mode',
     actionSwitchLight: 'Switch to light mode',
     untitledNote: 'Untitled note',
+    untitledTask: 'Untitled task',
+    untitledEvent: 'Untitled event',
     emptyTitle: 'No matching results',
     emptyHint: 'Try a different term or clear the search',
     hintNavigate: 'Navigate',
@@ -143,9 +159,14 @@ interface CommandPaletteEntry {
 }
 
 interface CommandPaletteGroup {
-  readonly id: 'actions' | 'notes' | 'tasks';
+  readonly id: 'actions' | 'notes' | 'tasks' | 'events';
   readonly label: string;
   readonly items: readonly CommandPaletteEntry[];
+}
+
+interface RemoteSearchState {
+  readonly query: string;
+  readonly items: readonly SearchResultItem[];
 }
 
 interface QuickActionDefinition {
@@ -282,6 +303,21 @@ function getNoteDisplaySubtitle(note: Note, displayTitle: string): string | unde
   return joined.length > 0 ? joined.slice(0, 96) : undefined;
 }
 
+function isNavigatorOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function normalizeRemoteSnippet(snippet: string, displayTitle: string): string | undefined {
+  const collapsed = snippet.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return undefined;
+  }
+  if (normalizeSearchText(collapsed) === normalizeSearchText(displayTitle)) {
+    return undefined;
+  }
+  return collapsed.slice(0, 160);
+}
+
 function renderNoteCaptureIcon(captureType: NoteCaptureType): ReactNode {
   switch (captureType) {
     case 'voice':
@@ -380,7 +416,8 @@ export function CommandPalette({
   const { locale } = useI18n();
   const { resolvedTheme, setMode } = useTheme();
   const { push } = useRouter();
-  const { user } = useAuth();
+  const { status, user } = useAuth();
+  const apiClient = useApiClient();
   const syncEngine = useSyncEngine();
 
   const copy = COMMAND_PALETTE_COPY[locale];
@@ -394,6 +431,8 @@ export function CommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
   const [notes, setNotes] = useState<readonly Note[]>([]);
   const [tasks, setTasks] = useState<readonly WorkspaceTaskItem[]>([]);
+  const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState | null>(null);
+  const [, setNetworkRevision] = useState(0);
 
   const panelRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -477,6 +516,73 @@ export function CommandPalette({
     };
   }, [open, syncEngine]);
 
+  // Track browser online/offline transitions while the palette is open.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      return;
+    }
+
+    const handleNetworkChange = (): void => {
+      setNetworkRevision((current) => current + 1);
+    };
+
+    window.addEventListener('online', handleNetworkChange);
+    window.addEventListener('offline', handleNetworkChange);
+
+    return () => {
+      window.removeEventListener('online', handleNetworkChange);
+      window.removeEventListener('offline', handleNetworkChange);
+    };
+  }, [open]);
+
+  const trimmedQuery = query.trim();
+  const isOnline = isNavigatorOnline();
+  const shouldSearchRemote =
+    open &&
+    status === 'authenticated' &&
+    isOnline &&
+    trimmedQuery.length >= REMOTE_SEARCH_MIN_QUERY_LENGTH;
+
+  // Debounced server FTS5 search (`GET /v1/search`) merged seamlessly with 0ms local hits.
+  useEffect(() => {
+    if (!shouldSearchRemote || !apiClient?.search || typeof apiClient.search.query !== 'function') {
+      setRemoteSearch(null);
+      return;
+    }
+
+    setRemoteSearch((current) => (current?.query === trimmedQuery ? current : null));
+
+    const abortController = new AbortController();
+    const timerId = setTimeout(() => {
+      if (abortController.signal.aborted || !isNavigatorOnline()) {
+        return;
+      }
+
+      void apiClient.search
+        .query(trimmedQuery, REMOTE_SEARCH_LIMIT, { signal: abortController.signal })
+        .then((response) => {
+          if (abortController.signal.aborted) {
+            return;
+          }
+          setRemoteSearch({
+            query: trimmedQuery,
+            items: Array.isArray(response?.results) ? response.results : EMPTY_REMOTE_RESULTS,
+          });
+        })
+        .catch(() => {
+          // Silently degrade to local instant search when offline or when remote search fails.
+          if (!abortController.signal.aborted) {
+            setRemoteSearch(null);
+          }
+        });
+    }, REMOTE_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timerId);
+      abortController.abort();
+    };
+  }, [apiClient, shouldSearchRemote, trimmedQuery]);
+
   // Manage focus entry, return focus on close, Escape dismissal, and Tab containment.
   useEffect(() => {
     if (!open) {
@@ -544,6 +650,10 @@ export function CommandPalette({
 
   const queryTokens = useMemo(() => tokenizeSearchQuery(query), [query]);
   const isSearching = queryTokens.length > 0;
+  const activeRemoteResults =
+    shouldSearchRemote && remoteSearch?.query === trimmedQuery
+      ? remoteSearch.items
+      : EMPTY_REMOTE_RESULTS;
 
   const quickActionDefinitions = useMemo<readonly QuickActionDefinition[]>(() => {
     const isDark = resolvedTheme === 'dark';
@@ -647,9 +757,22 @@ export function CommandPalette({
       matchedActions.sort((a, b) => b.score - a.score);
     }
 
+    const remoteNotesById = new Map<string, SearchResultItem>();
+    const remoteTasksById = new Map<string, SearchResultItem>();
+    for (const remoteItem of activeRemoteResults) {
+      if (remoteItem.entityType === 'note' && !remoteNotesById.has(remoteItem.entityId)) {
+        remoteNotesById.set(remoteItem.entityId, remoteItem);
+      } else if (remoteItem.entityType === 'task' && !remoteTasksById.has(remoteItem.entityId)) {
+        remoteTasksById.set(remoteItem.entityId, remoteItem);
+      }
+    }
+
+    const localNotesById = new Map<string, Note>();
+    const matchedLocalNoteIds = new Set<string>();
     const matchedNotes: CommandPaletteEntry[] = [];
     const noteLimit = isSearching ? MAX_SEARCH_NOTES : MAX_IDLE_NOTES;
     for (const note of notes) {
+      localNotesById.set(note.id, note);
       const displayTitle = getNoteDisplayTitle(note, copy.untitledNote);
       const score = scoreSearchMatch(queryTokens, [
         displayTitle,
@@ -659,11 +782,18 @@ export function CommandPalette({
         ...(note.tagSlugs ?? []),
       ]);
       if (score > 0) {
+        matchedLocalNoteIds.add(note.id);
+        const localSubtitle = getNoteDisplaySubtitle(note, displayTitle);
+        const remoteMatch = remoteNotesById.get(note.id);
+        const subtitle =
+          localSubtitle ??
+          (remoteMatch ? normalizeRemoteSnippet(remoteMatch.snippet, displayTitle) : undefined);
+
         matchedNotes.push({
           id: `note-${note.id}`,
           kind: 'note',
           label: displayTitle,
-          subtitle: getNoteDisplaySubtitle(note, displayTitle),
+          subtitle,
           icon: renderNoteCaptureIcon(note.captureType),
           score,
           onSelect: () => {
@@ -680,11 +810,58 @@ export function CommandPalette({
     if (isSearching) {
       matchedNotes.sort((a, b) => b.score - a.score);
     }
+
+    const addedRemoteNoteIds = new Set<string>();
+    for (const remoteItem of activeRemoteResults) {
+      if (
+        remoteItem.entityType !== 'note' ||
+        matchedLocalNoteIds.has(remoteItem.entityId) ||
+        addedRemoteNoteIds.has(remoteItem.entityId)
+      ) {
+        continue;
+      }
+      addedRemoteNoteIds.add(remoteItem.entityId);
+      const localNote = localNotesById.get(remoteItem.entityId);
+      const trimmedTitle = remoteItem.title.trim();
+      const displayTitle =
+        trimmedTitle.length > 0
+          ? trimmedTitle
+          : localNote
+            ? getNoteDisplayTitle(localNote, copy.untitledNote)
+            : copy.untitledNote;
+      const subtitle =
+        normalizeRemoteSnippet(remoteItem.snippet, displayTitle) ??
+        (localNote ? getNoteDisplaySubtitle(localNote, displayTitle) : undefined);
+
+      matchedNotes.push({
+        id: `note-${remoteItem.entityId}`,
+        kind: 'note',
+        label: displayTitle,
+        subtitle,
+        icon: localNote ? (
+          renderNoteCaptureIcon(localNote.captureType)
+        ) : (
+          <FileText size={16} strokeWidth={1.5} aria-hidden="true" />
+        ),
+        score: 0,
+        onSelect: () => {
+          closePalette();
+          if (onSelectNote) {
+            onSelectNote(remoteItem.entityId);
+          } else {
+            push('/notes', { query: { note: remoteItem.entityId } });
+          }
+        },
+      });
+    }
     const visibleNotes = matchedNotes.slice(0, noteLimit);
 
+    const localTasksById = new Map<string, WorkspaceTaskItem>();
+    const matchedLocalTaskIds = new Set<string>();
     const matchedTasks: CommandPaletteEntry[] = [];
     const taskLimit = isSearching ? MAX_SEARCH_TASKS : MAX_IDLE_TASKS;
     for (const task of tasks) {
+      localTasksById.set(task.id, task);
       const statusMeta = getTaskStatusPresentation(task.status, locale);
       const score = scoreSearchMatch(queryTokens, [
         task.title,
@@ -696,14 +873,21 @@ export function CommandPalette({
         ...task.subtasks.map((subtask) => subtask.title),
       ]);
       if (score > 0) {
+        matchedLocalTaskIds.add(task.id);
         const subtitleParts = [task.tag, task.dueLabel, task.description].filter(
           (part): part is string => typeof part === 'string' && part.trim().length > 0,
         );
+        const localSubtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
+        const remoteMatch = remoteTasksById.get(task.id);
+        const subtitle =
+          localSubtitle ??
+          (remoteMatch ? normalizeRemoteSnippet(remoteMatch.snippet, task.title) : undefined);
+
         matchedTasks.push({
           id: `task-${task.id}`,
           kind: 'task',
           label: task.title,
-          subtitle: subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined,
+          subtitle,
           meta: statusMeta.label,
           statusDot: task.status,
           isCompleted: task.status === 'done',
@@ -723,7 +907,86 @@ export function CommandPalette({
     if (isSearching) {
       matchedTasks.sort((a, b) => b.score - a.score);
     }
+
+    const addedRemoteTaskIds = new Set<string>();
+    for (const remoteItem of activeRemoteResults) {
+      if (
+        remoteItem.entityType !== 'task' ||
+        matchedLocalTaskIds.has(remoteItem.entityId) ||
+        addedRemoteTaskIds.has(remoteItem.entityId)
+      ) {
+        continue;
+      }
+      addedRemoteTaskIds.add(remoteItem.entityId);
+      const localTask = localTasksById.get(remoteItem.entityId);
+      if (localTask) {
+        const statusMeta = getTaskStatusPresentation(localTask.status, locale);
+        const subtitleParts = [localTask.tag, localTask.dueLabel, localTask.description].filter(
+          (part): part is string => typeof part === 'string' && part.trim().length > 0,
+        );
+        const localSubtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
+        const subtitle =
+          normalizeRemoteSnippet(remoteItem.snippet, localTask.title) ?? localSubtitle;
+
+        matchedTasks.push({
+          id: `task-${localTask.id}`,
+          kind: 'task',
+          label: localTask.title,
+          subtitle,
+          meta: statusMeta.label,
+          statusDot: localTask.status,
+          isCompleted: localTask.status === 'done',
+          icon: renderTaskStatusIcon(localTask.status),
+          score: 0,
+          onSelect: () => {
+            closePalette();
+            if (onSelectTask) {
+              onSelectTask(localTask.id, localTask);
+            } else {
+              push('/tasks', { query: { task: localTask.id } });
+            }
+          },
+        });
+      } else {
+        const displayTitle = remoteItem.title.trim() || copy.untitledTask;
+        matchedTasks.push({
+          id: `task-${remoteItem.entityId}`,
+          kind: 'task',
+          label: displayTitle,
+          subtitle: normalizeRemoteSnippet(remoteItem.snippet, displayTitle),
+          icon: renderTaskStatusIcon('pending'),
+          score: 0,
+          onSelect: () => {
+            closePalette();
+            push('/tasks', { query: { task: remoteItem.entityId } });
+          },
+        });
+      }
+    }
     const visibleTasks = matchedTasks.slice(0, taskLimit);
+
+    const matchedEvents: CommandPaletteEntry[] = [];
+    const addedEventIds = new Set<string>();
+    for (const remoteItem of activeRemoteResults) {
+      if (remoteItem.entityType !== 'event' || addedEventIds.has(remoteItem.entityId)) {
+        continue;
+      }
+      addedEventIds.add(remoteItem.entityId);
+      const displayTitle = remoteItem.title.trim() || copy.untitledEvent;
+      matchedEvents.push({
+        id: `event-${remoteItem.entityId}`,
+        kind: 'event',
+        label: displayTitle,
+        subtitle: normalizeRemoteSnippet(remoteItem.snippet, displayTitle),
+        icon: <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />,
+        score: 0,
+        onSelect: () => {
+          closePalette();
+          push('/calendar');
+        },
+      });
+    }
+    const visibleEvents = matchedEvents.slice(0, MAX_SEARCH_EVENTS);
 
     const orderedGroups: CommandPaletteGroup[] = [];
     const pushIfNonEmpty = (
@@ -739,6 +1002,7 @@ export function CommandPalette({
     if (isSearching) {
       pushIfNonEmpty('notes', copy.groupNotes, visibleNotes);
       pushIfNonEmpty('tasks', copy.groupTasks, visibleTasks);
+      pushIfNonEmpty('events', copy.groupEvents, visibleEvents);
       pushIfNonEmpty('actions', copy.groupActions, matchedActions);
     } else {
       pushIfNonEmpty('actions', copy.groupActions, matchedActions);
@@ -748,11 +1012,15 @@ export function CommandPalette({
 
     return orderedGroups;
   }, [
+    activeRemoteResults,
     closePalette,
     copy.groupActions,
+    copy.groupEvents,
     copy.groupNotes,
     copy.groupTasks,
+    copy.untitledEvent,
     copy.untitledNote,
+    copy.untitledTask,
     isSearching,
     locale,
     notes,

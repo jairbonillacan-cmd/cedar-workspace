@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
 import { appEnv } from '../lib/env';
@@ -19,8 +20,10 @@ import { useTheme } from '../lib/theme';
 import { AppearancePopover } from './AppearancePopover';
 import { CedarMark } from './CedarMark';
 import { CommandPalette, useCommandPaletteShortcut } from './CommandPalette';
+import { NotificationsPopover, useNotificationsInbox } from './NotificationsPopover';
 import { OptionsMenu } from './OptionsMenu';
 import { MorphGhost } from './morph';
+import { MORPH_SURFACE_TRANSITION } from './morph-motion';
 import './AppShell.css';
 
 interface PrimaryNavItem {
@@ -42,14 +45,17 @@ const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
  */
 const DESKTOP_OPTIONS_MORPH_ID = 'cedar-options-morph-desktop';
 const MOBILE_OPTIONS_MORPH_ID = 'cedar-options-morph-mobile';
+const DESKTOP_OPTIONS_TITLE_MORPH_ID = 'cedar-options-title-desktop';
 
 type SyncTone = 'saved' | 'syncing' | 'offline' | 'warning' | 'danger';
 type ActiveOverlay =
   | null
   | 'desktop-options'
   | 'desktop-appearance'
+  | 'desktop-notifications'
   | 'mobile-options'
-  | 'mobile-appearance';
+  | 'mobile-appearance'
+  | 'mobile-notifications';
 
 interface SyncPresentation {
   readonly label: string;
@@ -132,6 +138,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const { navStyle } = useTheme();
   const syncEngine = useSyncEngine();
   const syncSnapshot = useSyncSnapshot();
+  const notificationsInbox = useNotificationsInbox();
 
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
@@ -186,6 +193,18 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     });
   }, []);
 
+  const handleDesktopNotificationsChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setPaletteOpen(false);
+    }
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'desktop-notifications';
+      }
+      return current === 'desktop-notifications' ? null : current;
+    });
+  }, []);
+
   const handleMobileOptionsChange = useCallback((nextOpen: boolean) => {
     setActiveOverlay((current) => {
       if (nextOpen) {
@@ -201,6 +220,18 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         return 'mobile-appearance';
       }
       return current === 'mobile-appearance' ? null : current;
+    });
+  }, []);
+
+  const handleMobileNotificationsChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setPaletteOpen(false);
+    }
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'mobile-notifications';
+      }
+      return current === 'mobile-notifications' ? null : current;
     });
   }, []);
 
@@ -250,19 +281,31 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                   <CedarMark size={18} />
                 </Link>
 
-                <button
-                  type="button"
-                  className="cedar-shell__search-btn"
-                  aria-label={copy.searchLabel}
-                  aria-haspopup="dialog"
-                  aria-expanded={paletteOpen}
-                  onClick={() => {
-                    setActiveOverlay(null);
-                    setPaletteOpen(true);
-                  }}
-                >
-                  <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-                </button>
+                <div className="cedar-shell__utility-actions">
+                  <button
+                    type="button"
+                    className="cedar-shell__search-btn"
+                    aria-label={copy.searchLabel}
+                    aria-haspopup="dialog"
+                    aria-expanded={paletteOpen}
+                    onClick={() => {
+                      setActiveOverlay(null);
+                      setPaletteOpen(true);
+                    }}
+                  >
+                    <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+
+                  <NotificationsPopover
+                    inbox={notificationsInbox}
+                    open={activeOverlay === 'desktop-notifications'}
+                    onOpenChange={handleDesktopNotificationsChange}
+                    side="bottom"
+                    align="start"
+                    sideOffset={10}
+                    triggerClassName="cedar-shell__notifications-btn"
+                  />
+                </div>
               </>
             ) : null}
           </div>
@@ -278,7 +321,9 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     aria-label={label}
                     className="cedar-shell__nav-link"
                   >
-                    <span className="cedar-shell__nav-label">{label}</span>
+                    <span className="cedar-shell__nav-label" data-label={label}>
+                      {label}
+                    </span>
                   </Link>
                 );
               })}
@@ -305,6 +350,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     align="start"
                     sideOffset={10}
                     morphId={DESKTOP_OPTIONS_MORPH_ID}
+                    titleMorphId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
                     onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
                     trigger={
                       <button
@@ -316,7 +362,23 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                         {isDesktopOptionsActive ? null : (
                           <MorphGhost layoutId={DESKTOP_OPTIONS_MORPH_ID} />
                         )}
-                        <span className="cedar-shell__options-label">{copy.optionsLabel}</span>
+                        {isDesktopOptionsActive ? (
+                          // Keeps the button's footprint while the label lives in the menu title.
+                          <span
+                            className="cedar-shell__options-label"
+                            style={{ visibility: 'hidden' }}
+                          >
+                            {copy.optionsLabel}
+                          </span>
+                        ) : (
+                          <motion.span
+                            layoutId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
+                            className="cedar-shell__options-label"
+                            transition={MORPH_SURFACE_TRANSITION}
+                          >
+                            {copy.optionsLabel}
+                          </motion.span>
+                        )}
                       </button>
                     }
                   />
@@ -378,6 +440,19 @@ export function AppShell({ children, appName, className }: AppShellProps): React
             );
           })}
         </nav>
+
+        <div className="cedar-shell__mobile-notifications-anchor">
+          <NotificationsPopover
+            inbox={notificationsInbox}
+            open={activeOverlay === 'mobile-notifications'}
+            onOpenChange={handleMobileNotificationsChange}
+            side="top"
+            align="end"
+            sideOffset={12}
+            iconSize={18}
+            triggerClassName="cedar-shell__mobile-notifications-btn cedar-morph-pill cedar-pressable"
+          />
+        </div>
 
         <AppearancePopover
           open={activeOverlay === 'mobile-appearance'}

@@ -54,6 +54,101 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const SYNC_OWNER_STORAGE_KEY = 'cedar-sync-owner';
 
+const WORKSPACE_CACHE_SPECS = [
+  { prefix: 'cedar-workspace-tasks-v1:', eventName: 'cedar-workspace-tasks-updated' },
+  { prefix: 'cedar-workspace-events-v1:', eventName: 'cedar-workspace-events-updated' },
+  { prefix: 'cedar-workspace-inmind-v1:', eventName: 'cedar-workspace-inmind-updated' },
+] as const;
+
+function removeWorkspaceCacheKey(key: string, eventName: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  const existed = window.localStorage.getItem(key) !== null;
+  window.localStorage.removeItem(key);
+  if (existed && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: { key } }));
+  }
+}
+
+/**
+ * Removes cached workspace tasks, calendar events, and in-mind entries from `localStorage`
+ * for the specified authenticated user (or all non-guest users when `userId` is omitted).
+ * Always preserves `'local'` guest demo data.
+ */
+export function clearWorkspaceCachesForUser(userId?: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+
+    const targetUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (targetUserId === 'local') {
+      return;
+    }
+
+    if (targetUserId.length > 0) {
+      for (const spec of WORKSPACE_CACHE_SPECS) {
+        removeWorkspaceCacheKey(`${spec.prefix}${targetUserId}`, spec.eventName);
+      }
+      return;
+    }
+
+    const matches: Array<{ readonly key: string; readonly eventName: string }> = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (!key) {
+        continue;
+      }
+      for (const spec of WORKSPACE_CACHE_SPECS) {
+        if (key.startsWith(spec.prefix)) {
+          const suffix = key.slice(spec.prefix.length);
+          if (suffix.length > 0 && suffix !== 'local') {
+            matches.push({ key, eventName: spec.eventName });
+          }
+          break;
+        }
+      }
+    }
+
+    for (const match of matches) {
+      removeWorkspaceCacheKey(match.key, match.eventName);
+    }
+  } catch {
+    // Ignore restricted-mode storage errors.
+  }
+}
+
+function clearForeignWorkspaceCaches(activeUserId: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    const matches: Array<{ readonly key: string; readonly eventName: string }> = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (!key) {
+        continue;
+      }
+      for (const spec of WORKSPACE_CACHE_SPECS) {
+        if (key.startsWith(spec.prefix)) {
+          const suffix = key.slice(spec.prefix.length);
+          if (suffix.length > 0 && suffix !== 'local' && suffix !== activeUserId) {
+            matches.push({ key, eventName: spec.eventName });
+          }
+          break;
+        }
+      }
+    }
+
+    for (const match of matches) {
+      removeWorkspaceCacheKey(match.key, match.eventName);
+    }
+  } catch {
+    // Ignore restricted-mode storage errors.
+  }
+}
+
 function readStoredSyncOwner(): string | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -215,9 +310,13 @@ export function AuthProvider({
           : await hasForeignCachedRecords(syncEngine, nextUserId);
 
       if (hasOwnerMismatch) {
+        if (storedOwner && storedOwner !== nextUserId) {
+          clearWorkspaceCachesForUser(storedOwner);
+        }
         await runClearLocalSyncData();
       }
 
+      clearForeignWorkspaceCaches(nextUserId);
       writeStoredSyncOwner(nextUserId);
     },
     [runClearLocalSyncData, syncEngine],
@@ -228,6 +327,7 @@ export function AuthProvider({
       if (statusRef.current === 'unauthenticated') {
         return;
       }
+      const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
       const hadActiveOwner =
         statusRef.current === 'authenticated' ||
         userRef.current !== null ||
@@ -235,6 +335,9 @@ export function AuthProvider({
       const epoch = ++authEpochRef.current;
       closeSyncWebSocket();
       clearStoredSyncOwner();
+      if (hadActiveOwner) {
+        clearWorkspaceCachesForUser(previousOwner);
+      }
       statusRef.current = 'unauthenticated';
       userRef.current = null;
 
@@ -303,9 +406,11 @@ export function AuthProvider({
 
       if (session === null || !session.user) {
         closeSyncWebSocket();
+        const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
         if (hadActiveOwner) {
           clearStoredSyncOwner();
+          clearWorkspaceCachesForUser(previousOwner);
           await runClearLocalSyncData();
           if (!mountedRef.current || authEpochRef.current !== epoch) {
             return null;
@@ -334,9 +439,11 @@ export function AuthProvider({
 
       if (isUnauthorizedError(error)) {
         closeSyncWebSocket();
+        const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
         if (hadActiveOwner) {
           clearStoredSyncOwner();
+          clearWorkspaceCachesForUser(previousOwner);
           await runClearLocalSyncData();
           if (!mountedRef.current || authEpochRef.current !== epoch) {
             return null;
@@ -381,7 +488,7 @@ export function AuthProvider({
     }
 
     const wsOptions = wsOptionsRef.current;
-    const baseUrl = apiClient.baseUrl || appEnv.apiUrl;
+    const baseUrl = apiClient.baseUrl ?? appEnv.apiUrl;
     const connection = connectSyncWebSocket(
       baseUrl,
       (hint) => {
@@ -541,7 +648,9 @@ export function AuthProvider({
       // Always complete local cleanup and sign-out even when offline or already expired.
     }
 
+    const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
     clearStoredSyncOwner();
+    clearWorkspaceCachesForUser(previousOwner);
     await runClearLocalSyncData();
 
     if (mountedRef.current) {
@@ -580,6 +689,10 @@ export function AuthProvider({
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext);
 }
 
 export function useAuth(): AuthContextValue {

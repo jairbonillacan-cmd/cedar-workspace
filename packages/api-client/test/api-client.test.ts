@@ -1485,4 +1485,186 @@ describe('AI, Tasks, Calendar, and Search API namespaces', () => {
       );
     });
   });
+
+  it('supports calendar connections, in-mind items, notifications, account export/delete, and same-origin uploads', async () => {
+    const connection = {
+      id: 'conn-1',
+      userId: 'user-1',
+      providerId: 'google' as const,
+      externalAccountEmail: 'member@example.com',
+      externalCalendarId: 'primary',
+      calendarName: 'Principal',
+      status: 'active' as const,
+      lastSyncedAt: NOW,
+      watchExpiresAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+
+    const inMindItem = {
+      id: 'im-1',
+      userId: 'user-1',
+      title: 'Cotizar seguro anual',
+      context: 'Vence el proximo mes',
+      status: 'active' as const,
+      nudgeIntervalDays: 3,
+      nextNudgeAt: NOW,
+      nudgeCount: 0,
+      ignoredNudgeCount: 0,
+      sourceNoteId: null,
+      sourceQuote: null,
+      version: 1,
+      syncSeq: 5,
+      createdAt: NOW,
+      updatedAt: NOW,
+      deletedAt: null,
+    };
+
+    const scheduledTask = makeTaskFixture({ id: 'task-im-1', title: 'Cotizar seguro anual' });
+
+    const notificationItem = {
+      id: 'notif-1',
+      userId: 'user-1',
+      kind: 'in_mind_nudge' as const,
+      entityType: 'in_mind' as const,
+      entityId: 'im-1',
+      title: 'En mente: Cotizar seguro anual',
+      body: 'Quieres agendarlo para hoy?',
+      deepLink: '/tasks?view=in_mind',
+      readAt: null,
+      dismissedAt: null,
+      createdAt: NOW,
+    };
+
+    const prefs = {
+      locale: 'es' as const,
+      theme: 'dark' as const,
+      timezone: 'America/Mexico_City',
+      defaultAiEnabled: true,
+      autoAcceptAi: false,
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+      morningDigestTime: '08:00',
+      morningDigestEmailEnabled: false,
+      activePushSubscriptions: 1,
+    };
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ connections: [connection], googleConfigured: true }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://accounts.google.com/o/oauth2/v2/auth' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          connectionId: 'conn-1',
+          syncedEvents: 4,
+          deletedEvents: 1,
+          lastSyncedAt: NOW,
+          status: 'active',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ id: 'conn-1', deleted: true }))
+      .mockResolvedValueOnce(jsonResponse({ items: [inMindItem] }))
+      .mockResolvedValueOnce(jsonResponse(inMindItem, 201))
+      .mockResolvedValueOnce(
+        jsonResponse({ item: { ...inMindItem, status: 'scheduled' }, task: scheduledTask }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ...inMindItem, status: 'snoozed' }))
+      .mockResolvedValueOnce(jsonResponse({ ...inMindItem, status: 'done' }))
+      .mockResolvedValueOnce(jsonResponse({ items: [notificationItem], unreadCount: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ ...notificationItem, readAt: NOW }))
+      .mockResolvedValueOnce(jsonResponse({ updated: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ configured: true, publicKey: 'VAPID_PUB_KEY_TEST' }))
+      .mockResolvedValueOnce(jsonResponse(prefs))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          exportedAt: NOW,
+          schemaVersion: 1,
+          user: {
+            id: 'user-1',
+            email: 'member@example.com',
+            name: 'Member',
+            locale: 'es',
+            timezone: 'UTC',
+            createdAt: NOW,
+          },
+          notes: [],
+          tasks: [],
+          calendarEvents: [],
+          inMindItems: [inMindItem],
+          tags: [],
+          credits: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          deleted: true,
+          deletedAt: NOW,
+          purgedR2Objects: 2,
+          revokedConnections: 1,
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const client = createCedarApiClient({ baseUrl: '', fetchImpl: fetchMock });
+
+    const conns = await client.calendar.listConnections();
+    expect(conns.connections).toHaveLength(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/v1/calendar/connections');
+
+    const connectUrl = await client.calendar.startGoogleConnect({ returnUrl: '/settings' });
+    expect(connectUrl.url).toContain('accounts.google.com');
+
+    const syncRes = await client.calendar.syncConnection('conn-1');
+    expect(syncRes.syncedEvents).toBe(4);
+
+    const disc = await client.calendar.disconnectConnection('conn-1');
+    expect(disc.deleted).toBe(true);
+
+    const listedIm = await client.inMind.list({ status: 'open' });
+    expect(listedIm.items).toHaveLength(1);
+    expect(fetchMock.mock.calls[4]?.[0]).toBe('/v1/in-mind?status=open');
+
+    const createdIm = await client.inMind.create({ title: 'Cotizar seguro anual' });
+    expect(createdIm.id).toBe('im-1');
+
+    const scheduled = await client.inMind.scheduleToday('im-1');
+    expect(scheduled.task.id).toBe('task-im-1');
+
+    const snoozed = await client.inMind.snooze('im-1', { days: 3 });
+    expect(snoozed.status).toBe('snoozed');
+
+    const doneIm = await client.inMind.complete('im-1');
+    expect(doneIm.status).toBe('done');
+
+    const notifs = await client.notifications.list({ unreadOnly: true });
+    expect(notifs.unreadCount).toBe(1);
+
+    const readNotif = await client.notifications.markRead('notif-1');
+    expect(readNotif.readAt).toBe(NOW);
+
+    const readAll = await client.notifications.markAllRead();
+    expect(readAll.updated).toBe(1);
+
+    const vapid = await client.notifications.getVapidPublicKey();
+    expect(vapid.configured).toBe(true);
+
+    const updatedPrefs = await client.notifications.updatePreferences({ quietHoursStart: '22:00' });
+    expect(updatedPrefs.quietHoursStart).toBe('22:00');
+
+    const exported = await client.account.exportData();
+    expect(exported.inMindItems).toHaveLength(1);
+
+    const deletedAcc = await client.account.deleteAccount({ confirm: true });
+    expect(deletedAcc.deleted).toBe(true);
+
+    await client.attachments.uploadToPresignedUrl(
+      '/v1/attachments/att-1/upload?token=abc',
+      new Uint8Array([1, 2]).buffer,
+      {
+        'Content-Type': 'image/webp',
+      },
+    );
+    expect(fetchMock.mock.calls[16]?.[0]).toBe('/v1/attachments/att-1/upload?token=abc');
+    expect(fetchMock.mock.calls[16]?.[1]?.credentials).toBe('include');
+  });
 });

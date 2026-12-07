@@ -2,6 +2,7 @@ import {
   type AuthSessionResponse,
   type AuthUser,
   type FetchLike,
+  type SearchResultItem,
   createCedarApiClient,
 } from '@cedar/api-client';
 import type { CreditSummary, Note } from '@cedar/domain';
@@ -20,7 +21,7 @@ import {
   type WorkspaceTaskItem,
   writeStoredWorkspaceTasks,
 } from '../src/features/notes/useWorkspaceTasks';
-import { AuthProvider } from '../src/lib/auth-context';
+import { AuthProvider, useAuth } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
 import { RouterProvider, useRouter } from '../src/lib/router';
@@ -95,19 +96,33 @@ function makeTask(
   };
 }
 
-function createAuthFetch(): FetchLike {
-  return async (input) => {
+type SearchFetchHandler = (
+  query: string,
+  limit: string | null,
+  signal: AbortSignal | null | undefined,
+) => Promise<Response> | Response;
+
+interface CreateAuthFetchOptions {
+  readonly authenticated?: boolean;
+  readonly searchHandler?: SearchFetchHandler;
+}
+
+function createAuthFetch(options: CreateAuthFetchOptions = {}): FetchLike {
+  const { authenticated = true, searchHandler } = options;
+  return async (input, init) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes('/get-session')) {
-      const payload: AuthSessionResponse = {
-        session: {
-          id: 'session-demo-1',
-          userId: TEST_USER.id,
-          expiresAt: '2027-01-01T00:00:00.000Z',
-        },
-        user: TEST_USER,
-      };
+      const payload: AuthSessionResponse = authenticated
+        ? {
+            session: {
+              id: 'session-demo-1',
+              userId: TEST_USER.id,
+              expiresAt: '2027-01-01T00:00:00.000Z',
+            },
+            user: TEST_USER,
+          }
+        : null;
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -118,6 +133,14 @@ function createAuthFetch(): FetchLike {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
+    }
+    if (url.includes('/v1/search') && searchHandler) {
+      const parsedUrl = new URL(url);
+      return searchHandler(
+        parsedUrl.searchParams.get('q') ?? '',
+        parsedUrl.searchParams.get('limit'),
+        init?.signal,
+      );
     }
     return new Response(JSON.stringify({}), {
       status: 200,
@@ -148,12 +171,14 @@ function installMatchMediaMock(prefersDark = false): void {
 function StateProbes(): ReactNode {
   const { route, search } = useRouter();
   const { resolvedTheme, mode } = useTheme();
+  const { status } = useAuth();
   return (
     <div>
       <span data-testid="probe-route">{route}</span>
       <span data-testid="probe-search">{search}</span>
       <span data-testid="probe-theme">{resolvedTheme}</span>
       <span data-testid="probe-theme-mode">{mode}</span>
+      <span data-testid="probe-auth-status">{status}</span>
     </div>
   );
 }
@@ -204,6 +229,8 @@ interface RenderPaletteOptions {
   readonly initialUrl?: string;
   readonly initialTheme?: 'light' | 'dark' | 'system';
   readonly initialLocale?: SupportedLocale;
+  readonly authenticated?: boolean;
+  readonly searchHandler?: SearchFetchHandler;
   readonly notes?: readonly Note[];
   readonly tasks?: readonly WorkspaceTaskItem[];
   readonly shortcutEnabled?: boolean;
@@ -220,12 +247,15 @@ async function renderPalette(options: RenderPaletteOptions = {}) {
     await storage.putNote(note);
   }
   if (options.tasks) {
-    writeStoredWorkspaceTasks(TEST_USER.id, options.tasks);
+    writeStoredWorkspaceTasks(options.userId ?? TEST_USER.id, options.tasks);
   }
 
   const apiClient = createCedarApiClient({
     baseUrl: 'https://api.example.com',
-    fetchImpl: createAuthFetch(),
+    fetchImpl: createAuthFetch({
+      authenticated: options.authenticated,
+      searchHandler: options.searchHandler,
+    }),
   });
   const syncEngine = createWebSyncEngine(apiClient, storage, {
     isOnline: () => false,
@@ -253,7 +283,7 @@ async function renderPalette(options: RenderPaletteOptions = {}) {
     </ThemeProvider>,
   );
 
-  return { ...view, storage, syncEngine };
+  return { ...view, apiClient, storage, syncEngine };
 }
 
 beforeEach(() => {
@@ -671,5 +701,330 @@ describe('CommandPalette & useCommandPaletteShortcut', () => {
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     fireEvent.click(screen.getByRole('option', { name: /Ir a Notas/i }));
     expect(screen.getByTestId('probe-route')).toHaveTextContent('/notes');
+  });
+
+  it('merges authenticated remote FTS5 notes, tasks, and events, deduplicates local hits, and navigates on click', async () => {
+    const remoteResults: SearchResultItem[] = [
+      {
+        entityId: 'note-local-dup',
+        entityType: 'note',
+        title: 'Reunión de arquitectura',
+        snippet: 'Acuerdos de infraestructura y rendimiento',
+        updatedAt: '2026-12-06T15:00:00.000Z',
+      },
+      {
+        entityId: 'note-remote-only',
+        entityType: 'note',
+        title: 'Arquitectura offline-first',
+        snippet: 'Motor de sincronización en IndexedDB',
+        updatedAt: '2026-12-06T14:00:00.000Z',
+      },
+      {
+        entityId: 'task-local-dup',
+        entityType: 'task',
+        title: 'Revisar arquitectura API',
+        snippet: 'Validar contratos del servidor',
+        updatedAt: '2026-12-06T13:00:00.000Z',
+      },
+      {
+        entityId: 'task-remote-only',
+        entityType: 'task',
+        title: 'Auditar arquitectura de colas',
+        snippet: 'Prioridad alta para el lanzamiento',
+        updatedAt: '2026-12-06T12:30:00.000Z',
+      },
+      {
+        entityId: 'event-remote-1',
+        entityType: 'event',
+        title: 'Revisión de arquitectura Q1',
+        snippet: 'Sala norte · 10:00',
+        updatedAt: '2026-12-06T11:00:00.000Z',
+      },
+    ];
+
+    const { apiClient } = await renderPalette({
+      initialOpen: true,
+      initialUrl: '/settings',
+      notes: [
+        makeNote({
+          id: 'note-local-dup',
+          title: 'Reunión de arquitectura',
+          body: '',
+          summary: null,
+        }),
+      ],
+      tasks: [
+        makeTask({
+          id: 'task-local-dup',
+          title: 'Revisar arquitectura API',
+          status: 'in_progress',
+          tag: 'Backend',
+        }),
+      ],
+      searchHandler: (q) =>
+        new Response(
+          JSON.stringify({
+            query: q,
+            results: q.toLowerCase().includes('arquitectura') ? remoteResults : [],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        ),
+    });
+
+    const searchSpy = vi.spyOn(apiClient.search, 'query');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+      expect(screen.getByRole('option', { name: /Reunión de arquitectura/i })).toBeInTheDocument();
+    });
+
+    const combobox = screen.getByRole('combobox');
+    fireEvent.change(combobox, { target: { value: 'arquitectura' } });
+
+    // Local hits appear synchronously before the 150ms remote debounce fires
+    expect(screen.getByRole('option', { name: /Reunión de arquitectura/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Revisar arquitectura API/i })).toBeInTheDocument();
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    // After debounce, remote results merge cleanly into notes, tasks, and events groups
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('arquitectura', 15, {
+        signal: expect.any(AbortSignal),
+      });
+      expect(
+        screen.getByRole('option', { name: /Arquitectura offline-first/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('option', { name: /Auditar arquitectura de colas/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('option', { name: /Revisión de arquitectura Q1/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Local hits are deduplicated and empty local note preview is enriched with server snippet
+    const dedupedNotes = screen.getAllByRole('option', { name: /Reunión de arquitectura/i });
+    expect(dedupedNotes).toHaveLength(1);
+    expect(dedupedNotes[0]).toHaveTextContent('Acuerdos de infraestructura y rendimiento');
+
+    const dedupedTasks = screen.getAllByRole('option', { name: /Revisar arquitectura API/i });
+    expect(dedupedTasks).toHaveLength(1);
+    expect(dedupedTasks[0]).toHaveTextContent('Backend');
+
+    // Dedicated Eventos group surfaces calendar events with kind="event"
+    const listbox = screen.getByRole('listbox');
+    const eventsGroup = within(listbox).getByRole('group', { name: 'Eventos' });
+    const eventOption = within(eventsGroup).getByRole('option', {
+      name: /Revisión de arquitectura Q1/i,
+    });
+    expect(eventOption).toHaveAttribute('data-kind', 'event');
+    expect(eventOption).toHaveTextContent('Sala norte · 10:00');
+
+    // Clicking remote-only note navigates to /notes?note=<entityId>
+    fireEvent.click(screen.getByRole('option', { name: /Arquitectura offline-first/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/notes');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?note=note-remote-only');
+
+    // Clicking remote-only task navigates to /tasks?task=<entityId>
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'arquitectura' } });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('option', { name: /Auditar arquitectura de colas/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('option', { name: /Auditar arquitectura de colas/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/tasks');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?task=task-remote-only');
+
+    // Clicking remote calendar event navigates to /calendar
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'arquitectura' } });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('option', { name: /Revisión de arquitectura Q1/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('option', { name: /Revisión de arquitectura Q1/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/calendar');
+  });
+
+  it('never calls apiClient.search.query in unauthenticated guest mode or when offline', async () => {
+    const { apiClient, unmount } = await renderPalette({
+      initialOpen: true,
+      authenticated: false,
+      userId: 'local',
+      notes: [makeNote({ id: 'note-guest', title: 'Notas del invitado', body: 'Borrador local' })],
+    });
+
+    const guestSearchSpy = vi.spyOn(apiClient.search, 'query');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('unauthenticated');
+      expect(screen.getByRole('option', { name: /Notas del invitado/i })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'invitado' } });
+    expect(screen.getByRole('option', { name: /Notas del invitado/i })).toBeInTheDocument();
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    expect(guestSearchSpy).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Authenticated but offline should also skip remote search
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    const offlineView = await renderPalette({
+      initialOpen: true,
+      authenticated: true,
+      notes: [makeNote({ id: 'note-offline', title: 'Checklist sin conexión' })],
+    });
+    const offlineSearchSpy = vi.spyOn(offlineView.apiClient.search, 'query');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+      expect(screen.getByRole('option', { name: /Checklist sin conexión/i })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'checklist' } });
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    expect(offlineSearchSpy).not.toHaveBeenCalled();
+  });
+
+  it('degrades silently to local instant search when remote search fails', async () => {
+    const { apiClient } = await renderPalette({
+      initialOpen: true,
+      notes: [
+        makeNote({
+          id: 'note-local-resilient',
+          title: 'Presupuesto trimestral',
+          body: 'Resumen financiero local',
+        }),
+      ],
+      searchHandler: () => Promise.reject(new TypeError('Failed to fetch')),
+    });
+
+    const searchSpy = vi.spyOn(apiClient.search, 'query');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+      expect(screen.getByRole('option', { name: /Presupuesto trimestral/i })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'presupuesto' } });
+
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Local result stays intact and interactive without surfacing errors
+    const localOption = screen.getByRole('option', { name: /Presupuesto trimestral/i });
+    expect(localOption).toBeInTheDocument();
+    expect(localOption).toHaveTextContent('Resumen financiero local');
+
+    fireEvent.click(localOption);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/notes');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?note=note-local-resilient');
+  });
+
+  it('debounces rapid typing, aborts stale in-flight requests, and renders English Events group', async () => {
+    const firstRequestDeferred: { resolve: ((response: Response) => void) | null } = {
+      resolve: null,
+    };
+    const capturedRequests: Array<{ query: string; signal: AbortSignal | null | undefined }> = [];
+
+    const { apiClient } = await renderPalette({
+      initialOpen: true,
+      initialLocale: 'en',
+      searchHandler: (q, _limit, signal) => {
+        capturedRequests.push({ query: q, signal });
+        if (q === 'plan') {
+          return new Promise<Response>((resolve) => {
+            firstRequestDeferred.resolve = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            query: q,
+            results: [
+              {
+                entityId: 'event-en-1',
+                entityType: 'event',
+                title: 'Planning review',
+                snippet: 'North room · 10:00',
+                updatedAt: '2026-12-06T12:00:00.000Z',
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      },
+    });
+
+    const searchSpy = vi.spyOn(apiClient.search, 'query');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+    });
+
+    const combobox = screen.getByRole('combobox');
+
+    // Rapid typing collapses into a single debounced request for "plan"
+    fireEvent.change(combobox, { target: { value: 'pl' } });
+    fireEvent.change(combobox, { target: { value: 'pla' } });
+    fireEvent.change(combobox, { target: { value: 'plan' } });
+
+    await waitFor(() => {
+      expect(capturedRequests).toHaveLength(1);
+    });
+    expect(capturedRequests[0]?.query).toBe('plan');
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+
+    // Updating query while "plan" is in flight aborts the stale request
+    fireEvent.change(combobox, { target: { value: 'planning' } });
+    expect(capturedRequests[0]?.signal?.aborted).toBe(true);
+
+    // Even if the stale response resolves late, it must never overwrite fresh results
+    firstRequestDeferred.resolve?.(
+      new Response(
+        JSON.stringify({
+          query: 'plan',
+          results: [
+            {
+              entityId: 'note-stale',
+              entityType: 'note',
+              title: 'Stale note from plan',
+              snippet: 'Should never render',
+              updatedAt: '2026-12-06T11:00:00.000Z',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Planning review/i })).toBeInTheDocument();
+    });
+
+    expect(screen.queryByRole('option', { name: /Stale note from plan/i })).not.toBeInTheDocument();
+    const listbox = screen.getByRole('listbox');
+    const eventsGroup = within(listbox).getByRole('group', { name: 'Events' });
+    expect(
+      within(eventsGroup).getByRole('option', { name: /Planning review/i }),
+    ).toBeInTheDocument();
   });
 });

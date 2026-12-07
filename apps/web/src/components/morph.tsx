@@ -8,7 +8,11 @@ import {
   useRef,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { MORPH_SURFACE_TRANSITION } from './morph-motion';
+import {
+  HOVER_HIGHLIGHT_TRANSITION,
+  MORPH_SURFACE_TRANSITION,
+  SELECTION_PILL_TRANSITION,
+} from './morph-motion';
 import './morph.css';
 
 /**
@@ -139,6 +143,57 @@ export function MorphLayer({
       ) : null}
     </AnimatePresence>,
     document.body,
+  );
+}
+
+export interface SelectionPillProps {
+  /** Unique per option group: the highlight glides between options sharing it. */
+  readonly layoutId: string;
+  /** Option corner radius in px; inline so motion keeps corners round while it stretches. */
+  readonly radius: number;
+  readonly className?: string;
+}
+
+/**
+ * Sliding highlight for the selected option of a chip/segment group. Render it
+ * inside the selected option only (parent: position relative + isolation).
+ */
+export function SelectionPill({ layoutId, radius, className }: SelectionPillProps): ReactNode {
+  return (
+    <motion.span
+      layoutId={layoutId}
+      aria-hidden="true"
+      className={className ? `cedar-selection-pill ${className}` : 'cedar-selection-pill'}
+      style={{ borderRadius: radius }}
+      transition={SELECTION_PILL_TRANSITION}
+    />
+  );
+}
+
+export interface HoverHighlightProps {
+  /** Shared within one list (scope with <LayoutGroup id>): the wash glides between hovered rows. */
+  readonly layoutId: string;
+  readonly radius: number;
+  readonly className?: string;
+}
+
+/**
+ * Hover wash that follows the pointer from row to row instead of blinking on/off.
+ * Render inside the hovered row only, wrapped in <AnimatePresence> so it fades
+ * out when the pointer leaves the list (row: position relative + isolation).
+ */
+export function HoverHighlight({ layoutId, radius, className }: HoverHighlightProps): ReactNode {
+  return (
+    <motion.span
+      layoutId={layoutId}
+      aria-hidden="true"
+      className={className ? `cedar-hover-highlight ${className}` : 'cedar-hover-highlight'}
+      style={{ borderRadius: radius }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={HOVER_HIGHLIGHT_TRANSITION}
+    />
   );
 }
 

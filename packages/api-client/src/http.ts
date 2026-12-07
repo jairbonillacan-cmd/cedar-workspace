@@ -103,6 +103,9 @@ function resolveUploadTargetUrl(baseUrl: string, uploadUrl: string): string {
 }
 
 function isSameOrigin(baseUrl: string, targetUrl: string): boolean {
+  if (baseUrl.length === 0) {
+    return targetUrl.startsWith('/') && !targetUrl.startsWith('//');
+  }
   try {
     return new URL(baseUrl).origin === new URL(targetUrl).origin;
   } catch {

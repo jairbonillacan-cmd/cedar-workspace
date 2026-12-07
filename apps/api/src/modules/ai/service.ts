@@ -56,12 +56,16 @@ import {
   QuickActionTypeSchema,
   heuristicExtractFromText,
   heuristicQuickActionFromText,
+  normalizeOpenRouterEndpointUrl,
 } from './openrouter';
 
 const DEFAULT_ACTIVITY_LIMIT = 20;
 const MAX_ACTIVITY_LIMIT = 100;
 const FREE_BUSY_HORIZON_DAYS = 7;
 const BASE64_CHUNK_SIZE = 8_192;
+const WHISPER_STT_MODEL = '@cf/openai/whisper-large-v3-turbo' as const;
+const MAX_TRANSCRIPT_CHARS = 100_000;
+const MAX_PDF_EXTRACTED_TEXT_CHARS = 24_000;
 
 export const ExtractNoteInputSchema = z.object({
   noteId: IdSchema,
@@ -147,21 +151,39 @@ export function calculateExtractionCredits(params: {
   isReconcile: boolean;
   imageCount: number;
   digitalPdfCount: number;
+  unprocessedAudioMinutes?: number;
 }): { requiredCredits: number; actionType: CreditActionType } {
   const baseCredits = params.isReconcile ? CREDIT_WEIGHTS.RECONCILE : CREDIT_WEIGHTS.TEXT_EXTRACT;
   const imageCount = Math.max(0, Math.trunc(params.imageCount));
   const pdfCount = Math.max(0, Math.trunc(params.digitalPdfCount));
+  const rawAudioMinutes = params.unprocessedAudioMinutes ?? 0;
+  const audioMinutes = Number.isFinite(rawAudioMinutes)
+    ? Math.max(0, Math.trunc(rawAudioMinutes))
+    : 0;
   const requiredCredits =
-    baseCredits + imageCount * CREDIT_WEIGHTS.IMAGE_VISION + pdfCount * CREDIT_WEIGHTS.PDF_DIGITAL;
+    baseCredits +
+    imageCount * CREDIT_WEIGHTS.IMAGE_VISION +
+    pdfCount * CREDIT_WEIGHTS.PDF_DIGITAL +
+    audioMinutes * CREDIT_WEIGHTS.VOICE_PER_MINUTE;
 
   let actionType: CreditActionType = params.isReconcile ? 'reconcile' : 'text_extract';
   if (imageCount > 0) {
     actionType = 'image_vision';
   } else if (pdfCount > 0) {
     actionType = 'pdf_digital';
+  } else if (audioMinutes > 0) {
+    actionType = 'voice_stt';
   }
 
   return { requiredCredits, actionType };
+}
+
+function calculateAudioAttachmentMinutes(durationSeconds: number | null): number {
+  const safeSeconds =
+    durationSeconds !== null && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? durationSeconds
+      : 0;
+  return Math.max(1, Math.ceil(safeSeconds / 60));
 }
 
 function normalizeMatchText(value: string): string {
@@ -511,16 +533,84 @@ export function reconcileExtractionOutput(
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
+  const chunks: string[] = [];
   for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_SIZE) {
     const chunk = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE);
     let chunkStr = '';
     for (const byte of chunk) {
       chunkStr += String.fromCharCode(byte);
     }
-    binary += chunkStr;
+    chunks.push(chunkStr);
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
+}
+
+async function loadAttachmentBytes(
+  bucket: R2Bucket | undefined,
+  r2Key: string,
+  declaredSizeBytes: number,
+  maxBytes: number,
+  attachmentId: string,
+  kind: 'audio' | 'pdf',
+): Promise<Uint8Array> {
+  if (!bucket) {
+    throw new Error(`MEDIA_BUCKET is not configured for ${kind} attachment (${attachmentId})`);
+  }
+  if (declaredSizeBytes <= 0 || declaredSizeBytes > maxBytes) {
+    throw new Error(
+      `Invalid declared ${kind} size (${declaredSizeBytes}) for attachment (${attachmentId})`,
+    );
+  }
+  const object = await bucket.get(r2Key);
+  if (!object) {
+    throw new Error(`Missing ${kind} object in R2 for attachment (${attachmentId})`);
+  }
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    throw new Error(
+      `Invalid ${kind} byte length (${bytes.byteLength}) for attachment (${attachmentId})`,
+    );
+  }
+  return bytes;
+}
+
+function extractWhisperTranscript(response: unknown): string {
+  if (response !== null && typeof response === 'object' && 'text' in response) {
+    const rawText = (response as { text?: unknown }).text;
+    if (typeof rawText === 'string') {
+      return rawText.trim();
+    }
+  }
+  return '';
+}
+
+function extractWhisperDurationSeconds(response: unknown): number | null {
+  if (response !== null && typeof response === 'object' && 'transcription_info' in response) {
+    const info = (response as { transcription_info?: unknown }).transcription_info;
+    if (info !== null && typeof info === 'object' && 'duration' in info) {
+      const duration = (info as { duration?: unknown }).duration;
+      if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
+        return Math.max(1, Math.round(duration));
+      }
+    }
+  }
+  return null;
+}
+
+function extractPdfMarkdown(
+  results: ConversionResponse | readonly ConversionResponse[],
+  attachmentId: string,
+): string {
+  const first = Array.isArray(results) ? results[0] : results;
+  if (!first) {
+    throw new Error(`Workers AI toMarkdown returned an empty result for PDF (${attachmentId})`);
+  }
+  if (first.format === 'error') {
+    throw new Error(
+      `Workers AI toMarkdown failed for PDF (${attachmentId}): ${first.error || 'unknown error'}`,
+    );
+  }
+  return typeof first.data === 'string' ? first.data.trim() : '';
 }
 
 async function tryLoadImageDataUrl(
@@ -602,12 +692,21 @@ function resolveProvider(
 
   const apiKey = env.OPENROUTER_API_KEY?.trim() ?? '';
   if (apiKey.length > 0) {
+    const explicitEndpoint = deps?.openRouterEndpointUrl?.trim() ?? '';
+    const gatewayEndpoint = env.AI_GATEWAY_URL?.trim() ?? '';
+    const endpointUrl =
+      explicitEndpoint.length > 0
+        ? explicitEndpoint
+        : gatewayEndpoint.length > 0
+          ? normalizeOpenRouterEndpointUrl(gatewayEndpoint)
+          : undefined;
+
     return {
       provider: new OpenRouterExtractionProvider({
         apiKey,
         primaryModel,
         fallbackModel,
-        endpointUrl: deps?.openRouterEndpointUrl,
+        endpointUrl,
         referer: env.WEB_URL,
         fetch: deps?.fetch,
       }),
@@ -835,6 +934,17 @@ export async function extractNoteWithAi(
 
   const imageAttachments = attachmentRows.filter((att) => att.kind === 'image');
   const digitalPdfAttachments = attachmentRows.filter((att) => att.kind === 'pdf');
+  const hasExistingTranscript = (noteRow.transcript?.trim().length ?? 0) > 0;
+  const hasWorkersAiRun = env.AI !== undefined && typeof env.AI.run === 'function';
+  const hasWorkersAiToMarkdown = env.AI !== undefined && typeof env.AI.toMarkdown === 'function';
+  const unprocessedAudioAttachments =
+    !hasExistingTranscript && hasWorkersAiRun
+      ? attachmentRows.filter((att) => att.kind === 'audio' && att.uploadStatus === 'uploaded')
+      : [];
+  const unprocessedAudioMinutes = unprocessedAudioAttachments.reduce(
+    (sum, att) => sum + calculateAudioAttachmentMinutes(att.durationSeconds),
+    0,
+  );
   const isReconcile =
     Boolean(input.forceReanalyze) ||
     existingTaskRows.length > 0 ||
@@ -846,6 +956,7 @@ export async function extractNoteWithAi(
     isReconcile,
     imageCount: imageAttachments.length,
     digitalPdfCount: digitalPdfAttachments.length,
+    unprocessedAudioMinutes,
   });
 
   const { provider, initialModelId } = resolveProvider(env, deps, getNow);
@@ -920,24 +1031,148 @@ export async function extractNoteWithAi(
     ]);
     extractionRowInserted = true;
 
-    // 5. Build prompt attachments (optionally loading bounded image data URLs from R2)
-    const promptAttachments: AttachmentPromptContext[] = await Promise.all(
-      attachmentRows.map(async (att) => {
-        const imageDataUrl =
-          att.kind === 'image'
-            ? await tryLoadImageDataUrl(env.MEDIA_BUCKET, att.r2Key, att.mimeType, att.sizeBytes)
-            : undefined;
-        return {
-          id: att.id,
-          kind: att.kind,
-          fileName: att.fileName,
-          mimeType: att.mimeType,
-          pageCount: att.pageCount,
-          extractedText: att.extractedText,
-          ...(imageDataUrl !== undefined ? { imageDataUrl } : {}),
-        };
-      }),
-    );
+    // 5a. Transcribe uploaded audio attachments via Workers AI Whisper when transcript is blank
+    let resolvedTranscript = noteRow.transcript;
+    const processedAudioTextById = new Map<string, string>();
+    let transcribedVoiceSeconds = 0;
+
+    if (unprocessedAudioAttachments.length > 0 && env.AI) {
+      const transcriptParts: string[] = [];
+      const sttStatements: D1PreparedStatement[] = [];
+      const sttProcessedIso = getNow().toISOString();
+
+      for (const audioAtt of unprocessedAudioAttachments) {
+        const audioBytes = await loadAttachmentBytes(
+          env.MEDIA_BUCKET,
+          audioAtt.r2Key,
+          audioAtt.sizeBytes,
+          ATTACHMENT_LIMITS.MAX_AUDIO_BYTES,
+          audioAtt.id,
+          'audio',
+        );
+        const sttOutput = await env.AI.run(WHISPER_STT_MODEL, {
+          audio: uint8ArrayToBase64(audioBytes),
+          task: 'transcribe',
+        });
+        const segmentText = extractWhisperTranscript(sttOutput);
+        if (segmentText.length > 0) {
+          transcriptParts.push(segmentText);
+          processedAudioTextById.set(audioAtt.id, segmentText);
+        }
+        const reportedDuration = extractWhisperDurationSeconds(sttOutput);
+        if (audioAtt.durationSeconds !== null && audioAtt.durationSeconds > 0) {
+          transcribedVoiceSeconds += Math.trunc(audioAtt.durationSeconds);
+        } else if (reportedDuration !== null && reportedDuration > 0) {
+          transcribedVoiceSeconds += reportedDuration;
+        }
+        sttStatements.push(
+          env.DB.prepare(
+            `UPDATE note_attachments
+             SET upload_status = 'processed',
+                 extracted_text = COALESCE(?, extracted_text),
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          ).bind(
+            segmentText.length > 0 ? segmentText.slice(0, MAX_TRANSCRIPT_CHARS) : null,
+            sttProcessedIso,
+            audioAtt.id,
+            userId,
+          ),
+        );
+      }
+
+      const combinedTranscript = transcriptParts.join('\n\n').trim().slice(0, MAX_TRANSCRIPT_CHARS);
+      if (combinedTranscript.length > 0) {
+        resolvedTranscript = combinedTranscript;
+        sttStatements.unshift(
+          env.DB.prepare(
+            `UPDATE notes
+             SET transcript = ?,
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          ).bind(combinedTranscript, sttProcessedIso, noteRow.id, userId),
+        );
+      }
+
+      if (sttStatements.length > 0) {
+        await env.DB.batch(sttStatements);
+      }
+    }
+
+    // 5b. Convert uploaded digital PDFs with blank extractedText to Markdown via Workers AI toMarkdown
+    const processedPdfTextById = new Map<string, string | null>();
+    if (hasWorkersAiToMarkdown && env.AI) {
+      const pdfsToConvert = attachmentRows.filter(
+        (att) =>
+          att.kind === 'pdf' &&
+          att.uploadStatus === 'uploaded' &&
+          (att.extractedText?.trim().length ?? 0) === 0,
+      );
+
+      if (pdfsToConvert.length > 0) {
+        const pdfStatements: D1PreparedStatement[] = [];
+        const pdfProcessedIso = getNow().toISOString();
+
+        for (const pdfAtt of pdfsToConvert) {
+          const pdfBytes = await loadAttachmentBytes(
+            env.MEDIA_BUCKET,
+            pdfAtt.r2Key,
+            pdfAtt.sizeBytes,
+            ATTACHMENT_LIMITS.MAX_PDF_BYTES,
+            pdfAtt.id,
+            'pdf',
+          );
+          const conversionResults = await env.AI.toMarkdown([
+            {
+              name: pdfAtt.fileName,
+              blob: new Blob([pdfBytes], { type: pdfAtt.mimeType }),
+            },
+          ]);
+          const markdownText = extractPdfMarkdown(conversionResults, pdfAtt.id);
+          const normalizedMarkdown =
+            markdownText.length > 0 ? markdownText.slice(0, MAX_PDF_EXTRACTED_TEXT_CHARS) : null;
+          processedPdfTextById.set(pdfAtt.id, normalizedMarkdown);
+          pdfStatements.push(
+            env.DB.prepare(
+              `UPDATE note_attachments
+               SET extracted_text = ?,
+                   upload_status = 'processed',
+                   updated_at = ?
+               WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+            ).bind(normalizedMarkdown, pdfProcessedIso, pdfAtt.id, userId),
+          );
+        }
+
+        if (pdfStatements.length > 0) {
+          await env.DB.batch(pdfStatements);
+        }
+      }
+    }
+
+    // 5c. Build prompt attachments (including extracted PDF markdown and bounded image data URLs)
+    const promptAttachments: AttachmentPromptContext[] = [];
+    for (const att of attachmentRows) {
+      const imageDataUrl =
+        att.kind === 'image'
+          ? await tryLoadImageDataUrl(env.MEDIA_BUCKET, att.r2Key, att.mimeType, att.sizeBytes)
+          : undefined;
+      const extractedText =
+        att.kind === 'pdf' && processedPdfTextById.has(att.id)
+          ? (processedPdfTextById.get(att.id) ?? null)
+          : att.kind === 'audio' && processedAudioTextById.has(att.id)
+            ? (processedAudioTextById.get(att.id) ?? null)
+            : att.extractedText;
+
+      promptAttachments.push({
+        id: att.id,
+        kind: att.kind,
+        fileName: att.fileName,
+        mimeType: att.mimeType,
+        pageCount: att.pageCount,
+        extractedText,
+        ...(imageDataUrl !== undefined ? { imageDataUrl } : {}),
+      });
+    }
 
     const freeBusySlots: FreeBusySlot[] = upcomingBusyRows
       .filter((row) => new Date(row.endAt).getTime() > new Date(row.startAt).getTime())
@@ -952,7 +1187,7 @@ export async function extractNoteWithAi(
       noteId: noteRow.id,
       title: noteRow.title,
       body: noteRow.body,
-      transcript: noteRow.transcript,
+      transcript: resolvedTranscript,
       existingTagSlugs,
       frequentUserTagSlugs: userTagRows.map((row) => row.slug),
       existingTasks: existingTaskRows,
@@ -1040,6 +1275,7 @@ export async function extractNoteWithAi(
       ledgerId: reservation.ledgerId,
       inputTokens: providerResult.inputTokens,
       outputTokens: providerResult.outputTokens,
+      voiceSeconds: transcribedVoiceSeconds > 0 ? transcribedVoiceSeconds : null,
       modelId: providerResult.modelId,
       estimatedCostUsd: providerResult.estimatedCostUsd,
     });

@@ -1,16 +1,18 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
 import { Gauge, LogIn, LogOut, Moon, Palette, Settings, Sun } from 'lucide-react';
-import { motion } from 'motion/react';
-import { type ReactNode, useCallback, useRef } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { type ReactNode, useCallback, useId, useRef, useState } from 'react';
 import { useAuth } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
 import { useTheme } from '../lib/theme';
-import { MorphLayer } from './morph';
+import { HoverHighlight, MorphLayer } from './morph';
 import {
+  MORPH_SURFACE_TRANSITION,
   morphStaggerChild,
   morphStaggerProps,
+  morphStaggerRisingProps,
   morphSurfaceMotion,
   withToggleTrigger,
 } from './morph-motion';
@@ -63,6 +65,11 @@ export interface OptionsMenuProps {
   readonly onOpenAppearance: () => void;
   /** Shared layoutId with the trigger's <MorphGhost>, so the menu grows out of it. */
   readonly morphId?: string;
+  /**
+   * Shared layoutId with the trigger's text label: the label itself grows into
+   * the menu title (and shrinks back on close).
+   */
+  readonly titleMorphId?: string;
   readonly className?: string;
 }
 
@@ -75,6 +82,7 @@ export function OptionsMenu({
   sideOffset = 14,
   onOpenAppearance,
   morphId,
+  titleMorphId,
   className,
 }: OptionsMenuProps): ReactNode {
   const { locale, t } = useI18n();
@@ -146,15 +154,35 @@ export function OptionsMenu({
           style={{ borderRadius: 18 }}
           {...morphSurfaceMotion}
         >
-          <motion.div layout="position" className="cedar-options-menu__body" {...morphStaggerProps}>
-            <motion.header className="cedar-options-menu__header" variants={morphStaggerChild}>
-              <p className="cedar-options-menu__title">{copy.title}</p>
+          <motion.div
+            layout="position"
+            className="cedar-options-menu__body"
+            {...(side === 'top' ? morphStaggerRisingProps : morphStaggerProps)}
+          >
+            <header className="cedar-options-menu__header">
+              {titleMorphId ? (
+                <motion.p
+                  layoutId={titleMorphId}
+                  className="cedar-options-menu__title"
+                  transition={MORPH_SURFACE_TRANSITION}
+                >
+                  {copy.title}
+                </motion.p>
+              ) : (
+                <motion.p className="cedar-options-menu__title" variants={morphStaggerChild}>
+                  {copy.title}
+                </motion.p>
+              )}
               {user !== null ? (
-                <p className="cedar-options-menu__account" title={user.email}>
+                <motion.p
+                  className="cedar-options-menu__account"
+                  title={user.email}
+                  variants={morphStaggerChild}
+                >
                   {user.email}
-                </p>
+                </motion.p>
               ) : null}
-            </motion.header>
+            </header>
 
             <OptionsMenuItems
               copy={copy}
@@ -212,95 +240,143 @@ function OptionsMenuItems({
   onSignOut,
   onSignIn,
 }: OptionsMenuItemsProps): ReactNode {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const hoverScope = useId();
+  const rowProps = { hoveredId, onHover: setHoveredId };
+
   return (
-    <div className="cedar-options-menu__list" role="menu" aria-label={copy.title}>
-      <motion.button
-        variants={morphStaggerChild}
-        type="button"
-        role="menuitem"
-        className="cedar-options-menu__item cedar-pressable"
-        onClick={onOpenSettings}
+    <LayoutGroup id={hoverScope}>
+      <div
+        className="cedar-options-menu__list"
+        role="menu"
+        aria-label={copy.title}
+        onPointerLeave={() => setHoveredId(null)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setHoveredId(null);
+          }
+        }}
       >
-        <span className="cedar-options-menu__icon" aria-hidden="true">
-          <Settings size={15} strokeWidth={1.5} />
-        </span>
-        <span className="cedar-options-menu__label">{copy.settings}</span>
-      </motion.button>
+        <OptionsMenuRow
+          {...rowProps}
+          id="settings"
+          icon={<Settings size={15} strokeWidth={1.5} />}
+          label={copy.settings}
+          onSelect={onOpenSettings}
+        />
+        <OptionsMenuRow
+          {...rowProps}
+          id="appearance"
+          icon={<Palette size={15} strokeWidth={1.5} />}
+          label={copy.appearance}
+          onSelect={onOpenAppearance}
+        />
+        <OptionsMenuRow
+          {...rowProps}
+          id="credits"
+          icon={<Gauge size={15} strokeWidth={1.5} />}
+          label={copy.usageAndCredits}
+          onSelect={onOpenCredits}
+          trailing={
+            formattedCreditBadge !== null ? (
+              <span className="cedar-options-menu__badge cedar-tabular">
+                {formattedCreditBadge}
+              </span>
+            ) : null
+          }
+        />
+        <OptionsMenuRow
+          {...rowProps}
+          id="theme"
+          ariaLabel={themeAriaLabel}
+          icon={isDark ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
+          label={copy.toggleTheme}
+          onSelect={onToggleTheme}
+          trailing={<span className="cedar-options-menu__pill">{nextThemeLabel}</span>}
+        />
 
-      <motion.button
-        variants={morphStaggerChild}
-        type="button"
-        role="menuitem"
-        className="cedar-options-menu__item cedar-pressable"
-        onClick={onOpenAppearance}
-      >
-        <span className="cedar-options-menu__icon" aria-hidden="true">
-          <Palette size={15} strokeWidth={1.5} />
-        </span>
-        <span className="cedar-options-menu__label">{copy.appearance}</span>
-      </motion.button>
+        <motion.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
 
-      <motion.button
-        variants={morphStaggerChild}
-        type="button"
-        role="menuitem"
-        className="cedar-options-menu__item cedar-pressable"
-        onClick={onOpenCredits}
-      >
-        <span className="cedar-options-menu__icon" aria-hidden="true">
-          <Gauge size={15} strokeWidth={1.5} />
-        </span>
-        <span className="cedar-options-menu__label">{copy.usageAndCredits}</span>
-        {formattedCreditBadge !== null ? (
-          <span className="cedar-options-menu__badge cedar-tabular">{formattedCreditBadge}</span>
-        ) : null}
-      </motion.button>
+        {isSignedIn ? (
+          <OptionsMenuRow
+            {...rowProps}
+            id="sign-out"
+            danger
+            icon={<LogOut size={15} strokeWidth={1.5} />}
+            label={signOutLabel}
+            onSelect={onSignOut}
+          />
+        ) : (
+          <OptionsMenuRow
+            {...rowProps}
+            id="sign-in"
+            icon={<LogIn size={15} strokeWidth={1.5} />}
+            label={signInLabel}
+            onSelect={onSignIn}
+          />
+        )}
+      </div>
+    </LayoutGroup>
+  );
+}
 
-      <motion.button
-        variants={morphStaggerChild}
-        type="button"
-        role="menuitem"
-        aria-label={themeAriaLabel}
-        className="cedar-options-menu__item cedar-pressable"
-        onClick={onToggleTheme}
-      >
-        <span className="cedar-options-menu__icon" aria-hidden="true">
-          {isDark ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
-        </span>
-        <span className="cedar-options-menu__label">{copy.toggleTheme}</span>
-        <span className="cedar-options-menu__pill">{nextThemeLabel}</span>
-      </motion.button>
+interface OptionsMenuRowProps {
+  readonly id: string;
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly onSelect: () => void;
+  readonly hoveredId: string | null;
+  readonly onHover: (id: string) => void;
+  readonly ariaLabel?: string;
+  readonly trailing?: ReactNode;
+  readonly danger?: boolean;
+}
 
-      <motion.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
-
-      {isSignedIn ? (
-        <motion.button
-          variants={morphStaggerChild}
-          type="button"
-          role="menuitem"
-          className="cedar-options-menu__item cedar-options-menu__item--danger cedar-pressable"
-          onClick={onSignOut}
-        >
-          <span className="cedar-options-menu__icon" aria-hidden="true">
-            <LogOut size={15} strokeWidth={1.5} />
-          </span>
-          <span className="cedar-options-menu__label">{signOutLabel}</span>
-        </motion.button>
-      ) : (
-        <motion.button
-          variants={morphStaggerChild}
-          type="button"
-          role="menuitem"
-          className="cedar-options-menu__item cedar-pressable"
-          onClick={onSignIn}
-        >
-          <span className="cedar-options-menu__icon" aria-hidden="true">
-            <LogIn size={15} strokeWidth={1.5} />
-          </span>
-          <span className="cedar-options-menu__label">{signInLabel}</span>
-        </motion.button>
+function OptionsMenuRow({
+  id,
+  icon,
+  label,
+  onSelect,
+  hoveredId,
+  onHover,
+  ariaLabel,
+  trailing,
+  danger = false,
+}: OptionsMenuRowProps): ReactNode {
+  return (
+    <motion.button
+      variants={morphStaggerChild}
+      type="button"
+      role="menuitem"
+      aria-label={ariaLabel}
+      className={cn(
+        'cedar-options-menu__item cedar-pressable',
+        danger && 'cedar-options-menu__item--danger',
       )}
-    </div>
+      onClick={onSelect}
+      onPointerEnter={() => onHover(id)}
+      onFocus={(event) => {
+        // The menu focuses its first row on open; only light it up for keyboard users.
+        if (event.currentTarget.matches(':focus-visible')) {
+          onHover(id);
+        }
+      }}
+    >
+      <AnimatePresence>
+        {hoveredId === id ? (
+          <HoverHighlight
+            layoutId="options-hover"
+            radius={10}
+            className={danger ? 'cedar-hover-highlight--danger' : undefined}
+          />
+        ) : null}
+      </AnimatePresence>
+      <span className="cedar-options-menu__icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="cedar-options-menu__label">{label}</span>
+      {trailing}
+    </motion.button>
   );
 }
 

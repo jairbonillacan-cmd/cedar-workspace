@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Clock,
   Flag,
+  Lightbulb,
   ListFilter,
   Plus,
   Quote,
@@ -34,7 +35,7 @@ import {
   useState,
 } from 'react';
 import { MorphGhost } from '../../components/morph';
-import { MORPH_SURFACE_TRANSITION } from '../../components/morph-motion';
+import { MORPH_SURFACE_TRANSITION, morphListItemMotion } from '../../components/morph-motion';
 import { useAuth } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
@@ -60,6 +61,8 @@ import {
   isAiQuotaError,
   readLocalAiActivity,
 } from './aiLocalExtractor';
+import { useInMindItems } from './useInMindItems';
+import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
 import {
   type TasksFilterValue,
   type TasksGroupBy,
@@ -178,10 +181,7 @@ function hasNoteExtractableContent(note: Pick<Note, 'title' | 'body' | 'transcri
   );
 }
 
-export interface TasksPanelNotice {
-  readonly title: string;
-  readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
-}
+export type TasksPanelNotice = UndoableTaskNotice;
 
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
@@ -226,13 +226,27 @@ export function TasksSidePanel({
     updateTask,
     toggleTaskDone,
     updateTaskStatus,
-    archiveTask,
+    archiveTask: archiveTaskRaw,
     restoreTask,
     toggleSubtask,
     addSubtask,
-    deleteTask,
+    deleteTask: removeTask,
+    reinsertTask,
+    allTasks,
   } = useWorkspaceTasks(userId);
   const { addEvent } = useWorkspaceEvents(userId);
+  const { items: inMindItems, addItem: addInMindItem } = useInMindItems(userId);
+
+  // Destructive task actions confirm with an undoable pill notice.
+  const { deleteTask, archiveTask } = useUndoableTaskActions({
+    locale,
+    allTasks,
+    deleteTask: removeTask,
+    reinsertTask,
+    archiveTask: archiveTaskRaw,
+    restoreTask,
+    notify: onNotify,
+  });
 
   const [activeDock, setActiveDock] = useState<PanelDockMode>(null);
   // The dock (create / filters / archived / ai-activity) grows out of the header button that opened it.
@@ -550,23 +564,22 @@ export function TasksSidePanel({
 
   const handleAcceptProposedInMind = useCallback(
     (proposal: ProposedInMind) => {
-      addTask({
+      addInMindItem({
         title: proposal.title,
-        description: proposal.context ?? null,
-        noteId: activeNote?.id ?? null,
-        priority: 'low',
-        tag: locale === 'en' ? 'In mind' : 'En mente',
+        context: proposal.context ?? null,
+        nudgeIntervalDays: proposal.suggestedNudgeDays,
+        sourceNoteId: activeNote?.id ?? null,
         sourceQuote: proposal.sourceQuote,
       });
       onNotify?.({
         tone: 'neutral',
         title:
           locale === 'en'
-            ? `Saved in mind: ${proposal.title}`
-            : `Guardado en mente: ${proposal.title}`,
+            ? `Saved to In mind: ${proposal.title}`
+            : `Guardado en En mente: ${proposal.title}`,
       });
     },
-    [activeNote?.id, addTask, locale, onNotify],
+    [activeNote?.id, addInMindItem, locale, onNotify],
   );
 
   const handleAcceptAllProposals = useCallback(
@@ -606,28 +619,32 @@ export function TasksSidePanel({
         });
       }
       for (const proposal of bundle.inMindItems) {
-        addTask({
+        addInMindItem({
           title: proposal.title,
-          description: proposal.context ?? null,
-          noteId: activeNote?.id ?? null,
-          priority: 'low',
-          tag: locale === 'en' ? 'In mind' : 'En mente',
+          context: proposal.context ?? null,
+          nudgeIntervalDays: proposal.suggestedNudgeDays,
+          sourceNoteId: activeNote?.id ?? null,
           sourceQuote: proposal.sourceQuote,
         });
       }
       setTrayResolvedAll(true);
       const totalAccepted = bundle.tasks.length + bundle.events.length + bundle.inMindItems.length;
       if (totalAccepted > 0) {
+        const onlyInMind =
+          bundle.tasks.length === 0 && bundle.events.length === 0 && bundle.inMindItems.length > 0;
         onNotify?.({
-          tone: 'success',
-          title:
-            locale === 'en'
+          tone: onlyInMind ? 'neutral' : 'success',
+          title: onlyInMind
+            ? locale === 'en'
+              ? 'Saved to In mind'
+              : 'Guardado en En mente'
+            : locale === 'en'
               ? `${totalAccepted} ${totalAccepted === 1 ? 'proposal' : 'proposals'} accepted`
               : `${totalAccepted} ${totalAccepted === 1 ? 'propuesta aceptada' : 'propuestas aceptadas'}`,
         });
       }
     },
-    [activeNote?.id, addEvent, addTask, extraction?.tags, locale, onNotify],
+    [activeNote?.id, addEvent, addInMindItem, addTask, extraction?.tags, locale, onNotify],
   );
 
   const handleDismissAllProposals = useCallback(() => {
@@ -680,6 +697,7 @@ export function TasksSidePanel({
             cycleStatus: 'Change status',
             noTagGroup: 'General',
             noPriorityGroup: 'No priority',
+            inMind: 'In mind',
           }
         : {
             filterTasks: 'Filtros',
@@ -698,6 +716,7 @@ export function TasksSidePanel({
             cycleStatus: 'Cambiar estado',
             noTagGroup: 'General',
             noPriorityGroup: 'Sin prioridad',
+            inMind: 'En mente',
           },
     [locale],
   );
@@ -847,8 +866,9 @@ export function TasksSidePanel({
       hasSubtasks;
 
     return (
-      <li
+      <motion.li
         key={task.id}
+        {...morphListItemMotion}
         style={staggerStyle}
         data-task-morph-id={task.id}
         data-task-status={task.status}
@@ -1036,7 +1056,7 @@ export function TasksSidePanel({
             </Button>
           </form>
         ) : null}
-      </li>
+      </motion.li>
     );
   };
 
@@ -1058,8 +1078,20 @@ export function TasksSidePanel({
             exit={{ opacity: 0 }}
             transition={MORPH_SURFACE_TRANSITION}
           >
-            {/* layout child is scale-corrected, so the card is revealed rather than squashed */}
-            <motion.div layout className="cedar-dock-morph__content">
+            {/* layout child is scale-corrected, so the card is revealed rather than squashed.
+                The content waits for the shape to mostly settle, then comes into focus — no
+                half-clipped text while the surface is still growing out of its trigger. */}
+            <motion.div
+              layout
+              className="cedar-dock-morph__content"
+              initial={{ opacity: 0, filter: 'blur(4px)' }}
+              animate={{
+                opacity: 1,
+                filter: 'blur(0px)',
+                transition: { delay: 0.14, duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+              }}
+              exit={{ opacity: 0, transition: { duration: 0.08 } }}
+            >
               {activeDock === 'ai-activity' ? (
                 <AiActivityPanel
                   entries={aiActivityEntries}
@@ -1267,13 +1299,33 @@ export function TasksSidePanel({
                           group.label ? `${t('nav.tasks')} — ${group.label}` : t('nav.tasks')
                         }
                       >
-                        {group.items.map((task, idx) => renderTaskRow(task, idx))}
+                        <AnimatePresence initial={false}>
+                          {group.items.map((task, idx) => renderTaskRow(task, idx))}
+                        </AnimatePresence>
                       </ul>
                     </div>
                   ))}
                 </div>
               )}
             </div>
+
+            {inMindItems.length > 0 ? (
+              <button
+                type="button"
+                className="cedar-tasks-panel__in-mind-link cedar-pressable"
+                data-testid="tasks-panel-in-mind-link"
+                onClick={() => router?.push('/tasks', { query: { view: 'in_mind' } })}
+              >
+                <span className="cedar-tasks-panel__in-mind-lead">
+                  <Lightbulb size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{copy.inMind}</span>
+                </span>
+                <span className="cedar-tasks-panel__in-mind-meta">
+                  <span className="cedar-tabular">{inMindItems.length}</span>
+                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+                </span>
+              </button>
+            ) : null}
           </motion.div>
         )}
       </AnimatePresence>

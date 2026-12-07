@@ -49,6 +49,8 @@
   }
 
   .cedar-options-menu__item {
+    position: relative;
+    isolation: isolate;
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -72,6 +74,10 @@
   .cedar-options-menu__item:focus-visible {
     outline: 2px solid var(--text-on-glass-inverted);
     outline-offset: 1px;
+  }
+
+  .cedar-options-menu .cedar-hover-highlight--danger {
+    background-color: color-mix(in srgb, var(--status-danger) 28%, transparent);
   }
 
   .cedar-options-menu__icon {
@@ -121,13 +127,7 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .cedar-options-menu__item:hover {
-      background-color: rgba(255, 255, 255, 0.12);
-    }
-
-    .cedar-options-menu__item--danger:hover {
-      background-color: color-mix(in srgb, var(--status-danger) 28%, transparent);
-    }
+    /* Hover fill is the gliding .cedar-hover-highlight (see morph.css). */
   }
 
   @media (pointer: coarse) {

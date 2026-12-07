@@ -24,23 +24,56 @@ export type {
 } from './ai';
 
 export {
+  CalendarConnectionStatusSchema,
+  CalendarConnectionSummarySchema,
   CalendarEventSchema,
   CalendarEventStatusSchema,
   CalendarProviderIdSchema,
   CalendarSyncStatusSchema,
+  CreateInMindInputSchema,
   FreeBusySlotSchema,
   InMindItemSchema,
   InMindStatusSchema,
+  SnoozeInMindInputSchema,
+  UpdateInMindInputSchema,
 } from './calendar';
 export type {
+  CalendarConnectionStatus,
+  CalendarConnectionSummary,
   CalendarEvent,
   CalendarEventStatus,
   CalendarProviderId,
   CalendarSyncStatus,
+  CreateInMindInput,
   FreeBusySlot,
   InMindItem,
   InMindStatus,
+  SnoozeInMindInput,
+  UpdateInMindInput,
 } from './calendar';
+
+export {
+  AccountDeleteResultSchema,
+  AccountExportBundleSchema,
+  NotificationItemSchema,
+  NotificationKindSchema,
+  NotificationPreferencesSchema,
+  PushChannelTypeSchema,
+  PushSubscriptionInputSchema,
+  PushSubscriptionSummarySchema,
+  UpdateNotificationPreferencesInputSchema,
+} from './notifications';
+export type {
+  AccountDeleteResult,
+  AccountExportBundle,
+  NotificationItem,
+  NotificationKind,
+  NotificationPreferences,
+  PushChannelType,
+  PushSubscriptionInput,
+  PushSubscriptionSummary,
+  UpdateNotificationPreferencesInput,
+} from './notifications';
 
 export {
   ApiErrorCodeSchema,

@@ -35,9 +35,36 @@
     pointer-events: none;
   }
 
+  /* Sliding selection highlight; the option hosting it needs position: relative + isolation. */
+  .cedar-selection-pill {
+    position: absolute;
+    inset: -1px;
+    z-index: -1;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface-high);
+    pointer-events: none;
+  }
+
+  /* Gliding hover wash; tinted from the row's own ink so it works on any surface. */
+  .cedar-hover-highlight {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
+    pointer-events: none;
+  }
+
   @media (forced-colors: active) {
+    .cedar-hover-highlight {
+      display: none;
+    }
+
     .cedar-morph-surface {
       border: 1px solid CanvasText;
+    }
+
+    .cedar-selection-pill {
+      border-color: Highlight;
     }
   }
 }

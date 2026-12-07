@@ -78,13 +78,15 @@ export function parseAllowedOrigins(rawWebUrl?: string, rawAppEnv?: string): Set
 }
 
 /**
- * Matches a request `Origin` header strictly against configured allowed origins.
+ * Matches a request `Origin` header strictly against configured allowed origins
+ * (and, when provided, the exact same origin as `requestUrl` for single-origin deployments).
  * Rejects wildcard, `null`, malformed, or non-matching origins.
  */
 export function resolveAllowedOrigin(
   requestOrigin: string | undefined,
   rawWebUrl?: string,
   rawAppEnv?: string,
+  requestUrl?: string,
 ): string | null {
   if (!requestOrigin) {
     return null;
@@ -96,7 +98,18 @@ export function resolveAllowedOrigin(
   }
 
   const allowedOrigins = parseAllowedOrigins(rawWebUrl, rawAppEnv);
-  return allowedOrigins.has(normalized) ? normalized : null;
+  if (allowedOrigins.has(normalized)) {
+    return normalized;
+  }
+
+  if (requestUrl !== undefined) {
+    const requestUrlOrigin = normalizeOrigin(requestUrl);
+    if (requestUrlOrigin !== null && requestUrlOrigin === normalized) {
+      return normalized;
+    }
+  }
+
+  return null;
 }
 
 function isJsonContentType(rawContentType: string | undefined): boolean {
@@ -139,7 +152,12 @@ function appendVaryValue(c: Context<AppContextEnv>, value: string): void {
  * Never echoes untrusted origins or wildcard credentials, and preserves WebSocket 101 upgrades.
  */
 export const corsMiddleware: MiddlewareHandler<AppContextEnv> = async (c, next) => {
-  const allowedOrigin = resolveAllowedOrigin(c.req.header('origin'), c.env.WEB_URL, c.env.APP_ENV);
+  const allowedOrigin = resolveAllowedOrigin(
+    c.req.header('origin'),
+    c.env.WEB_URL,
+    c.env.APP_ENV,
+    c.req.url,
+  );
 
   if (c.req.method === 'OPTIONS') {
     const headers = new Headers();
@@ -190,7 +208,7 @@ export const csrfProtectionMiddleware: MiddlewareHandler<AppContextEnv> = async 
 
   const origin = c.req.header('origin');
   if (origin !== undefined) {
-    if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV) === null) {
+    if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV, c.req.url) === null) {
       return buildCsrfForbiddenResponse(c, 'Cross-origin request blocked');
     }
   } else {
