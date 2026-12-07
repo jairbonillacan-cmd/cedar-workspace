@@ -37,6 +37,7 @@ interface NavStyleOption {
 }
 
 const NAV_STYLE_OPTIONS: readonly NavStyleOption[] = [
+  { value: 'editorial', label: { es: 'Editorial', en: 'Editorial' } },
   { value: 'rail', label: { es: 'Flotante', en: 'Floating' } },
   { value: 'classic', label: { es: 'Clásica', en: 'Classic' } },
   { value: 'pill', label: { es: 'Compacta', en: 'Compact' } },

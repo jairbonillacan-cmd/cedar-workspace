@@ -149,26 +149,26 @@
     :root:not([data-theme="light"]) {
       color-scheme: dark;
 
-      --bg-canvas: #000000;
-      --bg-surface: #101012;
-      --bg-surface-low: #101012;
-      --bg-surface-subtle: #141417;
-      --bg-surface-high: #19191d;
-      --bg-surface-hover: #1e1e23;
-      --bg-surface-highest: #28282d;
-      --bg-overlay: rgba(0, 0, 0, 0.72);
+      --bg-canvas: #151517;
+      --bg-surface: #1f1f22;
+      --bg-surface-low: #1c1c1f;
+      --bg-surface-subtle: #242428;
+      --bg-surface-high: #2b2b30;
+      --bg-surface-hover: #323238;
+      --bg-surface-highest: #3c3c44;
+      --bg-overlay: rgba(0, 0, 0, 0.56);
 
-      --bg-glass-inverted: rgba(28, 28, 32, 0.88);
+      --bg-glass-inverted: rgba(30, 30, 34, 0.9);
       --text-on-glass-inverted: #ffffff;
-      --border-glass-inverted: rgba(255, 255, 255, 0.14);
+      --border-glass-inverted: rgba(255, 255, 255, 0.12);
 
       --text-primary: #eceaef;
-      --text-secondary: #a2a4ad;
+      --text-secondary: #a4a6b0;
       --text-muted: #8a8c96;
 
-      --border-subtle: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --border-control: #74767f;
+      --border-subtle: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-control: #7a7c86;
 
       --action-primary: #ffffff;
       --action-primary-hover: #e4e2e5;
@@ -207,26 +207,26 @@
   [data-theme="dark"] {
     color-scheme: dark;
 
-    --bg-canvas: #000000;
-    --bg-surface: #101012;
-    --bg-surface-low: #101012;
-    --bg-surface-subtle: #141417;
-    --bg-surface-high: #19191d;
-    --bg-surface-hover: #1e1e23;
-    --bg-surface-highest: #28282d;
-    --bg-overlay: rgba(0, 0, 0, 0.72);
+    --bg-canvas: #151517;
+    --bg-surface: #1f1f22;
+    --bg-surface-low: #1c1c1f;
+    --bg-surface-subtle: #242428;
+    --bg-surface-high: #2b2b30;
+    --bg-surface-hover: #323238;
+    --bg-surface-highest: #3c3c44;
+    --bg-overlay: rgba(0, 0, 0, 0.56);
 
-    --bg-glass-inverted: rgba(28, 28, 32, 0.88);
+    --bg-glass-inverted: rgba(30, 30, 34, 0.9);
     --text-on-glass-inverted: #ffffff;
-    --border-glass-inverted: rgba(255, 255, 255, 0.14);
+    --border-glass-inverted: rgba(255, 255, 255, 0.12);
 
     --text-primary: #eceaef;
-    --text-secondary: #a2a4ad;
+    --text-secondary: #a4a6b0;
     --text-muted: #8a8c96;
 
-    --border-subtle: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --border-control: #74767f;
+    --border-subtle: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-control: #7a7c86;
 
     --action-primary: #ffffff;
     --action-primary-hover: #e4e2e5;

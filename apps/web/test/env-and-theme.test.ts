@@ -227,14 +227,14 @@ describe('ThemeProvider and useTheme', () => {
 
     expect(CEDAR_PALETTES).toHaveLength(8);
     expect(DEFAULT_PALETTE).toBe('oled');
-    expect(DEFAULT_NAV_STYLE).toBe('rail');
+    expect(DEFAULT_NAV_STYLE).toBe('editorial');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
     expect(screen.getByTestId('theme-palette')).toHaveTextContent('oled');
     expect(document.documentElement.dataset.palette).toBe('oled');
-    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('rail');
-    expect(document.documentElement.dataset.navStyle).toBe('rail');
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('editorial');
+    expect(document.documentElement.dataset.navStyle).toBe('editorial');
 
     fireEvent.click(screen.getByText('set-palette-emerald'));
     expect(screen.getByTestId('theme-palette')).toHaveTextContent('emerald');
@@ -315,7 +315,7 @@ describe('ThemeProvider and useTheme', () => {
     };
     expect(readStoredThemeMode(brokenStorage)).toBe('system');
     expect(readStoredPalette(brokenStorage)).toBe('oled');
-    expect(readStoredNavStyle(brokenStorage)).toBe('rail');
+    expect(readStoredNavStyle(brokenStorage)).toBe('editorial');
   });
 });
 

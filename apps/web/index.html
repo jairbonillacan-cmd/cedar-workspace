@@ -29,11 +29,11 @@
           violet: 1,
           rose: 1,
         };
-        const NAV_STYLES = { rail: 1, classic: 1, pill: 1 };
+        const NAV_STYLES = { editorial: 1, rail: 1, classic: 1, pill: 1 };
 
         let mode = 'system';
         let palette = 'oled';
-        let navStyle = 'rail';
+        let navStyle = 'editorial';
         try {
           const storedTheme = localStorage.getItem(THEME_KEY);
           if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system') {

@@ -70,6 +70,13 @@ function resolveManualChunk(id: string): string | undefined {
     return 'vendor-radix';
   }
 
+  if (
+    normalized.includes('/node_modules/@tiptap/') ||
+    normalized.includes('/node_modules/prosemirror-')
+  ) {
+    return 'vendor-editor';
+  }
+
   return undefined;
 }
 

@@ -603,9 +603,9 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     const mainLandmark = screen.getByRole('main');
     expect(mainLandmark).toHaveAttribute('id', 'main-content');
 
-    // Shell defaults to borderless floating rail style
+    // Shell defaults to editorial typographic navigation style
     const shellRoot = container.querySelector('.cedar-shell');
-    expect(shellRoot).toHaveAttribute('data-nav-style', 'rail');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'editorial');
 
     // Desktop floating icon rail navigation & active aria-current="page"
     const primaryNav = screen.getByRole('navigation', { name: 'Navegación principal' });
@@ -660,7 +660,13 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     expect(document.documentElement.dataset.palette).toBe('emerald');
     expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
 
-    // Switch navigation style live: Flotante -> Clásica -> Compacta
+    // Switch navigation style live: Editorial -> Flotante -> Clásica -> Compacta
+    const railChoice = screen.getByRole('button', { name: 'Flotante' });
+    fireEvent.click(railChoice);
+    expect(railChoice).toHaveAttribute('aria-pressed', 'true');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'rail');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('rail');
+
     const classicChoice = screen.getByRole('button', { name: 'Clásica' });
     fireEvent.click(classicChoice);
     expect(classicChoice).toHaveAttribute('aria-pressed', 'true');

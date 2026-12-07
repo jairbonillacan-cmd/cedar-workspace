@@ -13,13 +13,15 @@ import {
   IconButton,
   ModalDialog,
   Skeleton,
-  Textarea,
   ThinkingStatus,
   VoiceCapsule,
   type VoiceCapsuleLabels,
   type VoiceCapsuleState,
   cn,
 } from '@cedar/ui';
+import Placeholder from '@tiptap/extension-placeholder';
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
   Bold,
@@ -28,6 +30,7 @@ import {
   FileText,
   Heading1,
   Heading2,
+  Heading3,
   Image as ImageIcon,
   Italic,
   List,
@@ -36,13 +39,15 @@ import {
   Plus,
   Quote,
   Sparkles,
+  Strikethrough,
   Trash2,
   Type,
+  Underline as UnderlineIcon,
 } from 'lucide-react';
 import {
   type ChangeEvent,
   type ClipboardEvent,
-  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -53,6 +58,12 @@ import {
   useState,
 } from 'react';
 import { useI18n } from '../../lib/i18n';
+import {
+  composeInitialNoteMarkdown,
+  deriveNoteTitle,
+  editorJsonToMarkdown,
+  markdownToEditorHtml,
+} from './noteMarkdown';
 import type { CreateNoteOptions, NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
 import {
   type UseVoiceRecorderOptions,
@@ -87,13 +98,33 @@ export interface NoteEditorProps {
   readonly onVoiceLimitWarning?: () => void;
 }
 
-type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'bullet' | 'quote';
+type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
 
 interface SyncBadgeDisplay {
   readonly label: string;
   readonly tone: BadgeTone;
   readonly state: 'saved' | 'saving' | 'offline' | 'pending' | 'error';
 }
+
+interface EditorToolbarState {
+  readonly activeBlock: BlockFormatKind;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly strike: boolean;
+  readonly bulletList: boolean;
+  readonly orderedList: boolean;
+}
+
+const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
+  activeBlock: 'paragraph',
+  bold: false,
+  italic: false,
+  underline: false,
+  strike: false,
+  bulletList: false,
+  orderedList: false,
+};
 
 const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>> = {
   es: {
@@ -247,102 +278,6 @@ function safePauseAudio(audioEl: HTMLAudioElement | null, resetTime = false): vo
   }
 }
 
-function detectBlockFormat(text: string, caretPos: number): BlockFormatKind {
-  const safeCaret = Math.max(0, Math.min(caretPos, text.length));
-  const lineStart = text.lastIndexOf('\n', Math.max(0, safeCaret - 1)) + 1;
-  const lineEndIndex = text.indexOf('\n', safeCaret);
-  const line = text.slice(lineStart, lineEndIndex === -1 ? text.length : lineEndIndex);
-
-  if (line.startsWith('## ')) {
-    return 'h2';
-  }
-  if (line.startsWith('# ')) {
-    return 'h1';
-  }
-  if (line.startsWith('- ') || line.startsWith('* ')) {
-    return 'bullet';
-  }
-  if (line.startsWith('> ')) {
-    return 'quote';
-  }
-  return 'paragraph';
-}
-
-function applyInlineWrap(
-  text: string,
-  start: number,
-  end: number,
-  marker: string,
-  placeholder: string,
-): { readonly nextText: string; readonly nextStart: number; readonly nextEnd: number } {
-  const selected = text.slice(start, end);
-  if (selected.length > 0) {
-    const alreadyWrapped =
-      selected.startsWith(marker) &&
-      selected.endsWith(marker) &&
-      selected.length >= marker.length * 2;
-    if (alreadyWrapped) {
-      const unwrapped = selected.slice(marker.length, selected.length - marker.length);
-      const nextText = `${text.slice(0, start)}${unwrapped}${text.slice(end)}`;
-      return {
-        nextText,
-        nextStart: start,
-        nextEnd: start + unwrapped.length,
-      };
-    }
-    const wrapped = `${marker}${selected}${marker}`;
-    const nextText = `${text.slice(0, start)}${wrapped}${text.slice(end)}`;
-    return {
-      nextText,
-      nextStart: start + marker.length,
-      nextEnd: start + marker.length + selected.length,
-    };
-  }
-
-  const inserted = `${marker}${placeholder}${marker}`;
-  const nextText = `${text.slice(0, start)}${inserted}${text.slice(end)}`;
-  return {
-    nextText,
-    nextStart: start + marker.length,
-    nextEnd: start + marker.length + placeholder.length,
-  };
-}
-
-function applyLinePrefix(
-  text: string,
-  start: number,
-  end: number,
-  prefix: string,
-  numbered = false,
-): { readonly nextText: string; readonly nextStart: number; readonly nextEnd: number } {
-  const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-  const rawLineEnd = text.indexOf('\n', end);
-  const lineEnd = rawLineEnd === -1 ? text.length : rawLineEnd;
-  const slice = text.slice(lineStart, lineEnd);
-  const lines = slice.split('\n');
-
-  const transformed = lines.map((line, idx) => {
-    const cleaned = line.replace(/^(#{1,3}\s+|[-*]\s+|\d+\.\s+|>\s+)/, '');
-    if (!numbered && prefix.length === 0) {
-      return cleaned;
-    }
-    const targetPrefix = numbered ? `${idx + 1}. ` : prefix;
-    if (!numbered && line.startsWith(prefix)) {
-      return line.slice(prefix.length);
-    }
-    return `${targetPrefix}${cleaned}`;
-  });
-
-  const replacement = transformed.join('\n');
-  const nextText = `${text.slice(0, lineStart)}${replacement}${text.slice(lineEnd)}`;
-  const cursorPos = lineStart + replacement.length;
-  return {
-    nextText,
-    nextStart: cursorPos,
-    nextEnd: cursorPos,
-  };
-}
-
 export function NoteEditor({
   note,
   attachments,
@@ -366,10 +301,8 @@ export function NoteEditor({
 }: NoteEditorProps): ReactNode {
   const { t, locale } = useI18n();
   const attachmentsHeadingId = useId();
-  const bodyFieldId = useId();
+  const editorRegionId = useId();
 
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -382,10 +315,212 @@ export function NoteEditor({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [playbackSeconds, setPlaybackSeconds] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<WorkspaceAttachment | null>(null);
-  const [activeBlockFormat, setActiveBlockFormat] = useState<BlockFormatKind>('paragraph');
+
   const lastHandledFocusRef = useRef(0);
   const warningNotifiedRef = useRef(false);
   const pendingAutoPlayIdRef = useRef<string | null>(null);
+  const lastEmittedRef = useRef<{ readonly noteId: string | null; readonly markdown: string }>({
+    noteId: note?.id ?? null,
+    markdown: composeInitialNoteMarkdown(note),
+  });
+
+  const copy = useMemo(
+    () =>
+      locale === 'en'
+        ? {
+            toolbarLabel: 'Note formatting and capture',
+            formatGroupLabel: 'Text formatting',
+            captureGroupLabel: 'Attachments and voice',
+            blockMenuLabel: 'Block format',
+            blockLabels: {
+              paragraph: 'Text',
+              h1: 'Title',
+              h2: 'Heading',
+              h3: 'Subheading',
+              quote: 'Quote',
+            } as const,
+            bold: 'Bold',
+            italic: 'Italic',
+            underline: 'Underline',
+            strike: 'Strikethrough',
+            bulletList: 'Bullet list',
+            numberedList: 'Numbered list',
+            bodyPlaceholder: 'Start writing…',
+            aiShortLabel: 'AI',
+            quotaBannerText: 'No credits available — your note was saved',
+            noCreditsChip: 'No credits',
+            aiStripLabel: 'Plan with AI enabled',
+            attachmentsHeading: 'Attachments',
+            transcriptHeading: 'Transcript',
+            openExternalLabel: 'Open document',
+            linkedQuoteLabel: 'Linked passage',
+          }
+        : {
+            toolbarLabel: 'Formato y captura de nota',
+            formatGroupLabel: 'Formato de texto',
+            captureGroupLabel: 'Adjuntos y voz',
+            blockMenuLabel: 'Formato de bloque',
+            blockLabels: {
+              paragraph: 'Texto',
+              h1: 'Título',
+              h2: 'Encabezado',
+              h3: 'Subencabezado',
+              quote: 'Cita',
+            } as const,
+            bold: 'Negrita',
+            italic: 'Cursiva',
+            underline: 'Subrayado',
+            strike: 'Tachado',
+            bulletList: 'Lista con viñetas',
+            numberedList: 'Lista numerada',
+            bodyPlaceholder: 'Empieza a escribir…',
+            aiShortLabel: 'IA',
+            quotaBannerText: 'Sin créditos disponibles — tu nota se guardó',
+            noCreditsChip: 'Sin créditos',
+            aiStripLabel: 'Planear con IA activo',
+            attachmentsHeading: 'Adjuntos',
+            transcriptHeading: 'Transcripción',
+            openExternalLabel: 'Abrir documento',
+            linkedQuoteLabel: 'Fragmento vinculado',
+          },
+    [locale],
+  );
+
+  const placeholderRef = useRef(copy.bodyPlaceholder);
+  placeholderRef.current = copy.bodyPlaceholder;
+
+  const commitMarkdownValue = useCallback(
+    (nextMarkdown: string) => {
+      const derivedTitle = deriveNoteTitle(nextMarkdown);
+      if (!noteIdRef.current) {
+        const created = onCreateNote({ title: derivedTitle, body: nextMarkdown });
+        noteIdRef.current = created.id;
+        lastEmittedRef.current = { noteId: created.id, markdown: nextMarkdown };
+        return;
+      }
+      lastEmittedRef.current = { noteId: noteIdRef.current, markdown: nextMarkdown };
+      onUpdateNote(noteIdRef.current, { title: derivedTitle, body: nextMarkdown });
+    },
+    [onCreateNote, onUpdateNote],
+  );
+
+  const commitMarkdownRef = useRef(commitMarkdownValue);
+  commitMarkdownRef.current = commitMarkdownValue;
+
+  const onFlushNoteSaveRef = useRef(onFlushNoteSave);
+  onFlushNoteSaveRef.current = onFlushNoteSave;
+
+  const initialHtmlRef = useRef<string | null>(null);
+  if (initialHtmlRef.current === null) {
+    initialHtmlRef.current = markdownToEditorHtml(composeInitialNoteMarkdown(note));
+  }
+
+  const editor = useEditor(
+    {
+      extensions: [
+        StarterKit.configure({
+          heading: { levels: [1, 2, 3] },
+          code: false,
+          codeBlock: false,
+          horizontalRule: false,
+          link: false,
+        }),
+        Placeholder.configure({
+          placeholder: () => placeholderRef.current,
+          showOnlyCurrent: true,
+        }),
+      ],
+      content: initialHtmlRef.current,
+      immediatelyRender: true,
+      editorProps: {
+        attributes: {
+          id: editorRegionId,
+          role: 'textbox',
+          'aria-multiline': 'true',
+          'aria-label': t('notes.bodyPlaceholder'),
+          'data-testid': 'note-rich-editor',
+          class: 'cedar-tiptap',
+        },
+      },
+      onUpdate({ editor: instance }) {
+        const nextMarkdown = editorJsonToMarkdown(instance.getJSON());
+        commitMarkdownRef.current(nextMarkdown);
+      },
+      onBlur() {
+        if (noteIdRef.current) {
+          void onFlushNoteSaveRef.current(noteIdRef.current);
+        }
+      },
+    },
+    [],
+  );
+
+  // Keep aria-label synced when locale changes
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) {
+      return;
+    }
+    editor.view.dom.setAttribute('aria-label', t('notes.bodyPlaceholder'));
+  }, [editor, t]);
+
+  // Hydrate TipTap content when switching notes or receiving external/remote sync updates
+  const composedNoteMarkdown = useMemo(
+    () => composeInitialNoteMarkdown(note),
+    [note?.body, note?.title, note],
+  );
+  const currentNoteId = note?.id ?? null;
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) {
+      return;
+    }
+
+    const last = lastEmittedRef.current;
+    if (last.noteId === currentNoteId && last.markdown === composedNoteMarkdown) {
+      return;
+    }
+
+    const currentEditorMarkdown = editorJsonToMarkdown(editor.getJSON());
+    lastEmittedRef.current = { noteId: currentNoteId, markdown: composedNoteMarkdown };
+
+    if (currentEditorMarkdown === composedNoteMarkdown) {
+      return;
+    }
+
+    editor.commands.setContent(markdownToEditorHtml(composedNoteMarkdown), {
+      emitUpdate: false,
+    });
+  }, [composedNoteMarkdown, currentNoteId, editor]);
+
+  const toolbarState =
+    useEditorState({
+      editor,
+      selector: ({ editor: activeEditor }): EditorToolbarState => {
+        if (!activeEditor) {
+          return DEFAULT_TOOLBAR_STATE;
+        }
+        let activeBlock: BlockFormatKind = 'paragraph';
+        if (activeEditor.isActive('heading', { level: 1 })) {
+          activeBlock = 'h1';
+        } else if (activeEditor.isActive('heading', { level: 2 })) {
+          activeBlock = 'h2';
+        } else if (activeEditor.isActive('heading', { level: 3 })) {
+          activeBlock = 'h3';
+        } else if (activeEditor.isActive('blockquote')) {
+          activeBlock = 'quote';
+        }
+
+        return {
+          activeBlock,
+          bold: activeEditor.isActive('bold'),
+          italic: activeEditor.isActive('italic'),
+          underline: activeEditor.isActive('underline'),
+          strike: activeEditor.isActive('strike'),
+          bulletList: activeEditor.isActive('bulletList'),
+          orderedList: activeEditor.isActive('orderedList'),
+        };
+      },
+    }) ?? DEFAULT_TOOLBAR_STATE;
 
   const audioAttachments = useMemo(
     () => attachments.filter((item) => item.kind === 'audio'),
@@ -467,7 +602,6 @@ export function NoteEditor({
   }, [onVoiceLimitWarning, voiceIsWarning, voiceStatus]);
 
   // Reset playback and recorder state only when switching away from an existing note
-  const currentNoteId = note?.id ?? null;
   const previousNoteIdRef = useRef<string | null>(currentNoteId);
   useEffect(() => {
     const prevId = previousNoteIdRef.current;
@@ -485,18 +619,17 @@ export function NoteEditor({
         }
         setVoicePanelOpen(false);
       }
-      setActiveBlockFormat('paragraph');
     }
   }, [currentNoteId, discardVoice, voiceStatus]);
 
   // Immediate 0ms focus when triggered via keyboard shortcut `N` or "Nueva nota"
   useLayoutEffect(() => {
-    if (focusSignal > lastHandledFocusRef.current) {
+    if (focusSignal > lastHandledFocusRef.current && editor && !editor.isDestroyed) {
       lastHandledFocusRef.current = focusSignal;
-      const target = titleInputRef.current ?? bodyTextareaRef.current;
-      target?.focus({ preventScroll: true });
+      (editor.view.dom as HTMLElement).focus({ preventScroll: true });
+      editor.commands.focus('start');
     }
-  }, [focusSignal]);
+  }, [editor, focusSignal]);
 
   // Fallback roving-tabindex keyboard nav for toolbar when native focusgroup is unsupported
   useEffect(() => {
@@ -635,100 +768,47 @@ export function NoteEditor({
     }
   }, [activeAudioAttachment?.contentUrl, isPlayingAudio]);
 
-  const handleTitleChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const value = event.currentTarget.value;
-      const nextTitle = value.length > 0 ? value : null;
-      if (!noteIdRef.current) {
-        const created = onCreateNote({ title: nextTitle });
-        noteIdRef.current = created.id;
-        return;
-      }
-      onUpdateNote(noteIdRef.current, { title: nextTitle });
-    },
-    [onCreateNote, onUpdateNote],
-  );
-
-  const commitBodyValue = useCallback(
-    (nextBody: string) => {
-      if (!noteIdRef.current) {
-        const created = onCreateNote({ body: nextBody });
-        noteIdRef.current = created.id;
-        return;
-      }
-      onUpdateNote(noteIdRef.current, { body: nextBody });
-    },
-    [onCreateNote, onUpdateNote],
-  );
-
-  const handleBodyChange = useCallback(
-    (event: ChangeEvent<HTMLTextAreaElement>) => {
-      const nextBody = event.currentTarget.value;
-      const caret = event.currentTarget.selectionStart ?? nextBody.length;
-      setActiveBlockFormat(detectBlockFormat(nextBody, caret));
-      commitBodyValue(nextBody);
-    },
-    [commitBodyValue],
-  );
-
-  const handleSyncCaretFormat = useCallback(() => {
-    const el = bodyTextareaRef.current;
-    if (!el) {
-      return;
-    }
-    setActiveBlockFormat(detectBlockFormat(el.value, el.selectionStart ?? 0));
-  }, []);
-
-  const applyBodyFormat = useCallback(
-    (
-      transform: (
-        text: string,
-        start: number,
-        end: number,
-      ) => { readonly nextText: string; readonly nextStart: number; readonly nextEnd: number },
-    ) => {
-      const el = bodyTextareaRef.current;
-      const currentText = note?.body ?? el?.value ?? '';
-      const start = el?.selectionStart ?? currentText.length;
-      const end = el?.selectionEnd ?? currentText.length;
-      const result = transform(currentText, start, end);
-      commitBodyValue(result.nextText);
-      setActiveBlockFormat(detectBlockFormat(result.nextText, result.nextEnd));
-
-      const restoreSelection = () => {
-        const node = bodyTextareaRef.current;
-        if (!node) {
-          return;
-        }
-        node.focus({ preventScroll: true });
-        try {
-          node.setSelectionRange(result.nextStart, result.nextEnd);
-        } catch {
-          // Ignore selection errors in restricted environments.
-        }
-      };
-
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(restoreSelection);
-      } else {
-        restoreSelection();
-      }
-    },
-    [commitBodyValue, note?.body],
-  );
-
   const handleApplyBlockFormat = useCallback(
     (kind: BlockFormatKind) => {
-      const prefixMap: Readonly<Record<BlockFormatKind, string>> = {
-        paragraph: '',
-        h1: '# ',
-        h2: '## ',
-        bullet: '- ',
-        quote: '> ',
-      };
-      applyBodyFormat((text, start, end) => applyLinePrefix(text, start, end, prefixMap[kind]));
+      if (!editor || editor.isDestroyed) {
+        return;
+      }
+      const chain = editor.chain().focus();
+      switch (kind) {
+        case 'h1':
+          chain.setHeading({ level: 1 }).run();
+          break;
+        case 'h2':
+          chain.setHeading({ level: 2 }).run();
+          break;
+        case 'h3':
+          chain.setHeading({ level: 3 }).run();
+          break;
+        case 'quote':
+          chain.toggleBlockquote().run();
+          break;
+        default:
+          chain.setParagraph().run();
+          break;
+      }
     },
-    [applyBodyFormat],
+    [editor],
+  );
+
+  const keepEditorFocusOnMouseDown = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+  }, []);
+
+  const handleCanvasSurfaceClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!editor || editor.isDestroyed) {
+        return;
+      }
+      if (event.target === event.currentTarget) {
+        editor.commands.focus('end');
+      }
+    },
+    [editor],
   );
 
   const handleOpenVoiceControl = useCallback(() => {
@@ -778,13 +858,6 @@ export function NoteEditor({
     },
     [ensureNoteId, onAttachImages],
   );
-
-  const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      bodyTextareaRef.current?.focus();
-    }
-  };
 
   const handleToggleAi = useCallback(() => {
     const nextChecked = !(note?.aiEnabled ?? false);
@@ -865,68 +938,6 @@ export function NoteEditor({
     capsuleState = 'recorded';
   }
 
-  const copy = useMemo(
-    () =>
-      locale === 'en'
-        ? {
-            toolbarLabel: 'Note formatting and capture',
-            formatGroupLabel: 'Text formatting',
-            captureGroupLabel: 'Attachments and voice',
-            blockMenuLabel: 'Block format',
-            blockLabels: {
-              paragraph: 'Text',
-              h1: 'Title',
-              h2: 'Heading',
-              bullet: 'List',
-              quote: 'Quote',
-            } as const,
-            bold: 'Bold',
-            italic: 'Italic',
-            bulletList: 'Bullet list',
-            numberedList: 'Numbered list',
-            quote: 'Quote',
-            boldPlaceholder: 'bold',
-            italicPlaceholder: 'italic',
-            bodyPlaceholder: 'Start writing an idea, task, or voice note…',
-            quotaBannerText: 'No credits available — your note was saved',
-            noCreditsChip: 'No credits',
-            aiStripLabel: 'Plan with AI enabled',
-            attachmentsHeading: 'Attachments',
-            transcriptHeading: 'Transcript',
-            openExternalLabel: 'Open document',
-            linkedQuoteLabel: 'Linked passage',
-          }
-        : {
-            toolbarLabel: 'Formato y captura de nota',
-            formatGroupLabel: 'Formato de texto',
-            captureGroupLabel: 'Adjuntos y voz',
-            blockMenuLabel: 'Formato de bloque',
-            blockLabels: {
-              paragraph: 'Texto',
-              h1: 'Título',
-              h2: 'Encabezado',
-              bullet: 'Lista',
-              quote: 'Cita',
-            } as const,
-            bold: 'Negrita',
-            italic: 'Cursiva',
-            bulletList: 'Lista con viñetas',
-            numberedList: 'Lista numerada',
-            quote: 'Cita',
-            boldPlaceholder: 'negrita',
-            italicPlaceholder: 'cursiva',
-            bodyPlaceholder: 'Empieza a escribir una idea, pendiente o nota de voz…',
-            quotaBannerText: 'Sin créditos disponibles — tu nota se guardó',
-            noCreditsChip: 'Sin créditos',
-            aiStripLabel: 'Planear con IA activo',
-            attachmentsHeading: 'Adjuntos',
-            transcriptHeading: 'Transcripción',
-            openExternalLabel: 'Abrir documento',
-            linkedQuoteLabel: 'Fragmento vinculado',
-          },
-    [locale],
-  );
-
   const isRecordingOrPaused =
     voiceRecorder.status === 'recording' || voiceRecorder.status === 'paused';
   const aiEnabled = note?.aiEnabled ?? false;
@@ -938,13 +949,13 @@ export function NoteEditor({
       aria-label={note?.title?.trim() || t('nav.notes')}
       onPaste={handlePaste}
     >
-      {/* ── Floating clean toolbar directly above the 28px rounded note canvas ── */}
+      {/* ── Seamless borderless floating toolbar above the unified matte note surface ── */}
       <header className="cedar-note-toolbar">
         <div
           ref={toolbarRef}
           role="toolbar"
           aria-label={copy.toolbarLabel}
-          aria-controls={bodyFieldId}
+          aria-controls={editorRegionId}
           className="cedar-note-toolbar__start"
           {...focusgroupAttrs}
         >
@@ -954,9 +965,9 @@ export function NoteEditor({
                 type="button"
                 aria-label={copy.blockMenuLabel}
                 title={copy.blockMenuLabel}
-                className="cedar-note-toolbar__format-pill cedar-pressable"
+                className="cedar-note-toolbar__format-trigger cedar-pressable"
               >
-                <span>{copy.blockLabels[activeBlockFormat]}</span>
+                <span>{copy.blockLabels[toolbarState.activeBlock]}</span>
                 <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </DropdownMenuTrigger>
@@ -983,11 +994,11 @@ export function NoteEditor({
                 {copy.blockLabels.h2}
               </DropdownMenuItem>
               <DropdownMenuItem
-                icon={<List size={16} strokeWidth={1.5} />}
-                shortcut="-"
-                onSelect={() => handleApplyBlockFormat('bullet')}
+                icon={<Heading3 size={16} strokeWidth={1.5} />}
+                shortcut="###"
+                onSelect={() => handleApplyBlockFormat('h3')}
               >
-                {copy.blockLabels.bullet}
+                {copy.blockLabels.h3}
               </DropdownMenuItem>
               <DropdownMenuItem
                 icon={<Quote size={16} strokeWidth={1.5} />}
@@ -999,67 +1010,80 @@ export function NoteEditor({
             </DropdownMenuContent>
           </DropdownMenu>
 
+          <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
+
           <fieldset aria-label={copy.formatGroupLabel} className="cedar-note-toolbar__group">
             <IconButton
               variant="ghost"
               size="sm"
               shape="squircle"
+              active={toolbarState.bold}
+              aria-pressed={toolbarState.bold}
               aria-label={copy.bold}
               title={copy.bold}
-              icon={<Bold size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                applyBodyFormat((text, start, end) =>
-                  applyInlineWrap(text, start, end, '**', copy.boldPlaceholder),
-                )
-              }
+              icon={<Bold size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleBold().run()}
             />
             <IconButton
               variant="ghost"
               size="sm"
               shape="squircle"
+              active={toolbarState.italic}
+              aria-pressed={toolbarState.italic}
               aria-label={copy.italic}
               title={copy.italic}
-              icon={<Italic size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                applyBodyFormat((text, start, end) =>
-                  applyInlineWrap(text, start, end, '*', copy.italicPlaceholder),
-                )
-              }
+              icon={<Italic size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleItalic().run()}
             />
             <IconButton
               variant="ghost"
               size="sm"
               shape="squircle"
+              active={toolbarState.underline}
+              aria-pressed={toolbarState.underline}
+              aria-label={copy.underline}
+              title={copy.underline}
+              icon={<UnderlineIcon size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleUnderline().run()}
+            />
+            <IconButton
+              variant="ghost"
+              size="sm"
+              shape="squircle"
+              active={toolbarState.strike}
+              aria-pressed={toolbarState.strike}
+              aria-label={copy.strike}
+              title={copy.strike}
+              icon={<Strikethrough size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleStrike().run()}
+            />
+            <IconButton
+              variant="ghost"
+              size="sm"
+              shape="squircle"
+              active={toolbarState.bulletList}
+              aria-pressed={toolbarState.bulletList}
               aria-label={copy.bulletList}
               title={copy.bulletList}
-              icon={<List size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                applyBodyFormat((text, start, end) => applyLinePrefix(text, start, end, '- '))
-              }
+              icon={<List size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleBulletList().run()}
             />
             <IconButton
               variant="ghost"
               size="sm"
               shape="squircle"
+              active={toolbarState.orderedList}
+              aria-pressed={toolbarState.orderedList}
               aria-label={copy.numberedList}
               title={copy.numberedList}
-              icon={<ListOrdered size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                applyBodyFormat((text, start, end) =>
-                  applyLinePrefix(text, start, end, '1. ', true),
-                )
-              }
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              aria-label={copy.quote}
-              title={copy.quote}
-              icon={<Quote size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                applyBodyFormat((text, start, end) => applyLinePrefix(text, start, end, '> '))
-              }
+              icon={<ListOrdered size={15} strokeWidth={1.75} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().toggleOrderedList().run()}
             />
           </fieldset>
 
@@ -1073,7 +1097,7 @@ export function NoteEditor({
                 shape="squircle"
                 aria-label={t('notes.attachImage')}
                 title={t('notes.attachImage')}
-                icon={<ImageIcon size={16} strokeWidth={1.5} />}
+                icon={<ImageIcon size={15} strokeWidth={1.5} />}
                 onClick={() => imageInputRef.current?.click()}
               />
               {imageCount > 0 ? (
@@ -1089,7 +1113,7 @@ export function NoteEditor({
               shape="squircle"
               aria-label={t('notes.attachPdf')}
               title={t('notes.attachPdf')}
-              icon={<FileText size={16} strokeWidth={1.5} />}
+              icon={<FileText size={15} strokeWidth={1.5} />}
               onClick={() => pdfInputRef.current?.click()}
             />
 
@@ -1101,7 +1125,7 @@ export function NoteEditor({
               aria-pressed={isRecordingOrPaused}
               aria-label={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
               title={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
-              icon={<Mic size={16} strokeWidth={1.5} />}
+              icon={<Mic size={15} strokeWidth={1.5} />}
               className={cn(isRecordingOrPaused && 'cedar-note-toolbar__voice-btn--active')}
               onClick={handleOpenVoiceControl}
             />
@@ -1161,7 +1185,7 @@ export function NoteEditor({
             shape="squircle"
             aria-label={t('notes.newNote')}
             title={`${t('notes.newNote')} (N)`}
-            icon={<Plus size={16} strokeWidth={1.5} />}
+            icon={<Plus size={15} strokeWidth={1.65} />}
             className="cedar-no-motion"
             onClick={() => onCreateNote()}
           />
@@ -1170,12 +1194,14 @@ export function NoteEditor({
             type="button"
             role="switch"
             aria-checked={aiEnabled}
+            aria-label={t('notes.planWithAi')}
+            title={t('notes.planWithAi')}
             data-active={aiEnabled ? 'true' : undefined}
             className="cedar-note-toolbar__ai-toggle cedar-pressable"
             onClick={handleToggleAi}
           >
-            <Sparkles size={15} strokeWidth={1.5} aria-hidden="true" />
-            <span className="cedar-note-toolbar__ai-label">{t('notes.planWithAi')}</span>
+            <Sparkles size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span className="cedar-note-toolbar__ai-label">{copy.aiShortLabel}</span>
             {aiEnabled ? <span className="cedar-note-toolbar__ai-dot" aria-hidden="true" /> : null}
           </button>
 
@@ -1186,7 +1212,7 @@ export function NoteEditor({
             disabled={note === null}
             aria-label={t('notes.deleteNote')}
             title={t('notes.deleteNote')}
-            icon={<Trash2 size={16} strokeWidth={1.5} />}
+            icon={<Trash2 size={15} strokeWidth={1.5} />}
             onClick={() => {
               if (note) {
                 onDeleteNote(note.id);
@@ -1196,8 +1222,12 @@ export function NoteEditor({
         </div>
       </header>
 
-      {/* ── Giant 28px rounded soft matte note surface (ZERO outer borders) ── */}
-      <div className="cedar-note-canvas cedar-scroll-contain" data-testid="note-canvas">
+      {/* ── Unified full-height matte rich-text document canvas (NO separate Title box) ── */}
+      <div
+        className="cedar-note-canvas cedar-scroll-contain"
+        data-testid="note-canvas"
+        onMouseDown={handleCanvasSurfaceClick}
+      >
         {isInitialLoading ? (
           <div
             className="cedar-note-canvas__loading"
@@ -1253,47 +1283,9 @@ export function NoteEditor({
               </output>
             ) : null}
 
-            <input
-              ref={titleInputRef}
-              type="text"
-              name="note-title"
-              autoComplete="off"
-              aria-label={t('notes.titlePlaceholder')}
-              placeholder={t('notes.titlePlaceholder')}
-              value={note?.title ?? ''}
-              onChange={handleTitleChange}
-              onKeyDown={handleTitleKeyDown}
-              onBlur={() => {
-                if (noteIdRef.current) {
-                  void onFlushNoteSave(noteIdRef.current);
-                }
-              }}
-              className="cedar-notes-editor__title-input"
-            />
-
-            <Textarea
-              id={bodyFieldId}
-              ref={bodyTextareaRef}
-              name="note-body"
-              variant="borderless"
-              autoGrow
-              minRows={10}
-              autoComplete="off"
-              aria-label={t('notes.bodyPlaceholder')}
-              placeholder={copy.bodyPlaceholder}
-              value={note?.body ?? ''}
-              onChange={handleBodyChange}
-              onSelect={handleSyncCaretFormat}
-              onClick={handleSyncCaretFormat}
-              onKeyUp={handleSyncCaretFormat}
-              onBlur={() => {
-                if (noteIdRef.current) {
-                  void onFlushNoteSave(noteIdRef.current);
-                }
-              }}
-              className="cedar-notes-editor__body-field"
-              textareaClassName="cedar-notes-editor__body-textarea"
-            />
+            <div className="cedar-tiptap-wrap">
+              <EditorContent editor={editor} />
+            </div>
 
             {note?.transcript ? (
               <div className="cedar-notes-editor__transcript cedar-flow-in">

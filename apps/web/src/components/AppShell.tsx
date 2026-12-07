@@ -236,16 +236,18 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           <AppearancePopover
             open={activeOverlay === 'desktop-appearance'}
             onOpenChange={handleDesktopAppearanceChange}
-            side="right"
-            align="end"
+            side="top"
+            align="start"
+            sideOffset={10}
             onBack={() => setActiveOverlay('desktop-options')}
             anchor={
               <div className="cedar-shell__options-anchor">
                 <OptionsMenu
                   open={activeOverlay === 'desktop-options'}
                   onOpenChange={handleDesktopOptionsChange}
-                  side="right"
-                  align="end"
+                  side="top"
+                  align="start"
+                  sideOffset={10}
                   onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
                   trigger={
                     <button

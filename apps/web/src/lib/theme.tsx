@@ -25,9 +25,9 @@ export const CEDAR_PALETTES = [
 export type CedarPalette = (typeof CEDAR_PALETTES)[number];
 export const DEFAULT_PALETTE: CedarPalette = 'oled';
 
-export const NAV_STYLES = ['rail', 'classic', 'pill'] as const;
+export const NAV_STYLES = ['editorial', 'rail', 'classic', 'pill'] as const;
 export type NavStyle = (typeof NAV_STYLES)[number];
-export const DEFAULT_NAV_STYLE: NavStyle = 'rail';
+export const DEFAULT_NAV_STYLE: NavStyle = 'editorial';
 
 export const THEME_STORAGE_KEY = 'cedar-theme';
 export const PALETTE_STORAGE_KEY = 'cedar-palette';
