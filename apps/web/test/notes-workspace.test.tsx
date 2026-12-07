@@ -31,6 +31,7 @@ import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
 import { ThemeProvider } from '../src/lib/theme';
+import WorkspacePlaceholderRoute from '../src/routes/WorkspacePlaceholderRoute';
 
 const SAMPLE_USER: AuthUser = {
   id: 'user-ada',
@@ -571,6 +572,7 @@ describe('NotesWorkspace integration', () => {
   const originalRevokeObjectURL = URL.revokeObjectURL;
 
   beforeEach(() => {
+    window.localStorage.clear();
     setNavigatorOnline(true);
     resetWebClients();
     FakeMediaRecorder.instances = [];
@@ -617,12 +619,12 @@ describe('NotesWorkspace integration', () => {
     const bodyTextarea = screen.getByLabelText('Escribe una nota o dicta tus pendientes');
     bodyTextarea.focus();
     fireEvent.keyDown(bodyTextarea, { key: 'n' });
-    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('1');
 
     // Pressing Ctrl+N outside inputs must also be ignored
     (document.activeElement as HTMLElement | null)?.blur();
     fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
-    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('1');
 
     // Pressing N outside inputs creates a new note immediately and focuses the editor title at 0ms
     fireEvent.keyDown(window, { key: 'n' });
@@ -630,7 +632,12 @@ describe('NotesWorkspace integration', () => {
     const titleInput = screen.getByLabelText('Título');
     expect(document.activeElement).toBe(titleInput);
     expect(titleInput).toHaveValue('');
-    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('2');
+
+    // Opening the Notes Switcher Popover displays both notes
+    fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+    const notesList = screen.getByTestId('notes-switcher-list');
+    expect(within(notesList).getAllByRole('listitem')).toHaveLength(2);
 
     await waitFor(async () => {
       const notes = await storage.listNotes();
@@ -765,8 +772,10 @@ describe('NotesWorkspace integration', () => {
       expect(await storage.listOutboxAttachments()).toHaveLength(4);
     });
 
-    // Switch to Nota B and attach 1 PDF (5th offline attachment -> allowed)
-    fireEvent.click(screen.getByRole('button', { name: /Nota B/ }));
+    // Switch to Nota B via the Notes Switcher Popover and attach 1 PDF (5th offline attachment -> allowed)
+    fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+    const switcherList = screen.getByTestId('notes-switcher-list');
+    fireEvent.click(within(switcherList).getByRole('button', { name: /^Nota B/ }));
     fireEvent.change(screen.getByTestId('notes-pdf-file-input'), {
       target: { files: [createFakeFile('resumen-b.pdf', 'application/pdf', 1024)] },
     });
@@ -953,14 +962,18 @@ describe('NotesWorkspace integration', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('Nota sincronizada')).toBeInTheDocument();
+      expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('2');
     });
 
-    // Local quick filter narrows list cleanly
-    const searchInput = screen.getByLabelText('Buscar');
+    // Open Notes Switcher Popover to verify synced note and test local quick filter
+    fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+    const switcherList = screen.getByTestId('notes-switcher-list');
+    expect(within(switcherList).getByText('Nota sincronizada')).toBeInTheDocument();
+
+    const searchInput = within(switcherList).getByLabelText('Buscar');
     fireEvent.change(searchInput, { target: { value: 'sincronizada' } });
-    expect(screen.getByText('Nota sincronizada')).toBeInTheDocument();
-    expect(screen.queryByText('Apunte local')).not.toBeInTheDocument();
+    expect(within(switcherList).getByText('Nota sincronizada')).toBeInTheDocument();
+    expect(within(switcherList).queryByText('Apunte local')).not.toBeInTheDocument();
   });
 
   it('localizes VoiceCapsule, AttachmentCard, voice errors, and attachments section landmark in English mode', async () => {
@@ -1019,5 +1032,240 @@ describe('NotesWorkspace integration', () => {
         within(capsule).getAllByText('Microphone permission denied').length,
       ).toBeGreaterThanOrEqual(1);
     });
+  });
+
+  it('renders an immediate ready-to-write draft canvas with zero empty-state wall and auto-creates on first keystroke or toolbar format', async () => {
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [],
+      online: false,
+    });
+
+    // Ready-to-write 28px rounded note canvas & right Tasks side panel render immediately on arrival
+    expect(screen.getByTestId('note-canvas')).toBeInTheDocument();
+    expect(screen.getByTestId('tasks-side-panel')).toBeInTheDocument();
+    expect(screen.queryByText('Selecciona o crea una nota')).not.toBeInTheDocument();
+    expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('0');
+
+    // Typing directly in the draft body auto-creates and persists the note without losing input
+    const bodyTextarea = screen.getByLabelText('Escribe una nota o dicta tus pendientes');
+    bodyTextarea.focus();
+    fireEvent.change(bodyTextarea, {
+      target: { value: 'Preparar agenda del sprint' },
+    });
+
+    expect(bodyTextarea).toHaveValue('Preparar agenda del sprint');
+    expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('1');
+
+    // Formatting button in floating toolbar formats the active body cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Lista con viñetas' }));
+    expect(bodyTextarea).toHaveValue('- Preparar agenda del sprint');
+
+    await waitFor(async () => {
+      const savedNotes = await storage.listNotes();
+      expect(savedNotes).toHaveLength(1);
+      expect(savedNotes[0]?.body).toBe('- Preparar agenda del sprint');
+    });
+  });
+
+  it('supports interactive TasksSidePanel creation, subtasks, filtering, source quote hover highlight, and persistence', async () => {
+    await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({
+          id: 'note-plan',
+          title: 'Lanzamiento',
+          body: 'Confirmar reserva del salón antes del viernes',
+        }),
+      ],
+      online: false,
+    });
+
+    const tasksPanel = screen.getByTestId('tasks-side-panel');
+    expect(within(tasksPanel).getByRole('heading', { name: 'Tareas' })).toBeInTheDocument();
+
+    // Open quick task creator with primary + button
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Nueva tarea' }));
+    const creator = within(tasksPanel).getByTestId('quick-task-creator');
+
+    fireEvent.change(within(creator).getByLabelText('Título de la tarea'), {
+      target: { value: 'Confirmar salón principal' },
+    });
+    fireEvent.change(within(creator).getByLabelText('Etiqueta (opcional)'), {
+      target: { value: 'Evento' },
+    });
+    fireEvent.click(within(creator).getByRole('button', { name: 'En proceso' }));
+    fireEvent.click(within(creator).getByRole('button', { name: 'Hoy' }));
+
+    // Add a subtask in the creator
+    fireEvent.change(within(creator).getByLabelText('Añadir subtarea…'), {
+      target: { value: 'Enviar anticipo' },
+    });
+    fireEvent.click(within(creator).getByRole('button', { name: 'Añadir subtarea' }));
+    fireEvent.click(within(creator).getByRole('button', { name: 'Añadir tarea' }));
+
+    // Verify tactile task card, metadata pills, and collapsible subtask list
+    expect(within(tasksPanel).getByText('Confirmar salón principal')).toBeInTheDocument();
+    expect(within(tasksPanel).getByText('En proceso')).toBeInTheDocument();
+    expect(within(tasksPanel).getByText('Evento')).toBeInTheDocument();
+    expect(within(tasksPanel).getByText('Hoy')).toBeInTheDocument();
+    expect(within(tasksPanel).getByText('Enviar anticipo')).toBeInTheDocument();
+    expect(within(tasksPanel).getByText('0/1')).toBeInTheDocument();
+
+    // Hovering a note-linked task highlights the source quote inside the active note canvas
+    const taskCard = within(tasksPanel).getAllByRole('listitem')[0] as HTMLElement;
+    fireEvent.mouseEnter(taskCard);
+    expect(screen.getByTestId('highlighted-source-quote')).toHaveTextContent(
+      'Confirmar reserva del salón antes del viernes',
+    );
+    fireEvent.mouseLeave(taskCard);
+    expect(screen.queryByTestId('highlighted-source-quote')).not.toBeInTheDocument();
+
+    // Check off subtask and collapse/expand subtasks
+    fireEvent.click(within(tasksPanel).getByRole('checkbox', { name: 'Enviar anticipo' }));
+    expect(within(tasksPanel).getByText('1/1')).toBeInTheDocument();
+
+    const subtasksToggle = within(tasksPanel).getByRole('button', {
+      name: /Mostrar u ocultar subtareas/,
+    });
+    fireEvent.click(subtasksToggle);
+    expect(within(tasksPanel).queryByText('Enviar anticipo')).not.toBeInTheDocument();
+    fireEvent.click(subtasksToggle);
+    expect(within(tasksPanel).getByText('Enviar anticipo')).toBeInTheDocument();
+
+    // Complete parent task and verify filter pills (Pendientes / Hechas)
+    fireEvent.click(
+      within(tasksPanel).getByRole('checkbox', { name: 'Confirmar salón principal' }),
+    );
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Filtrar tareas' }));
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: /Pendientes/ }));
+    expect(within(tasksPanel).queryByText('Confirmar salón principal')).not.toBeInTheDocument();
+
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: /Hechas/ }));
+    expect(within(tasksPanel).getByText('Confirmar salón principal')).toBeInTheDocument();
+
+    // Verify localStorage persistence
+    const storedKey = `cedar-workspace-tasks-v1:${SAMPLE_USER.id}`;
+    const storedRaw = window.localStorage.getItem(storedKey);
+    expect(storedRaw).toContain('Confirmar salón principal');
+  });
+
+  it('opens Notes Switcher in a BottomSheet on narrow mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('max-width: 959px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => true),
+      })),
+    });
+
+    try {
+      await renderNotesWorkspace({
+        initialNotes: [
+          makeNote({ id: 'note-m1', title: 'Nota móvil', body: 'Contenido compacto' }),
+        ],
+        online: false,
+      });
+
+      fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText('Nota móvil')).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+});
+
+describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    setNavigatorOnline(true);
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetWebClients();
+    vi.restoreAllMocks();
+  });
+
+  function renderRouteSection(section: 'tasks' | 'calendar') {
+    const storage = new InMemorySyncStorage();
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async () => jsonResponse(null),
+    });
+    const syncEngine = createWebSyncEngine(apiClient, storage);
+
+    return render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <WorkspacePlaceholderRoute section={section} />
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+  }
+
+  it('renders 3-column Kanban board and List toggle on /tasks with interactive quick task creation', () => {
+    renderRouteSection('tasks');
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Tareas' })).toBeInTheDocument();
+    expect(screen.getByText('Aún no tienes tareas')).toBeInTheDocument();
+
+    const board = screen.getByTestId('tasks-kanban-board');
+    expect(within(board).getByRole('heading', { name: 'Pendiente' })).toBeInTheDocument();
+    expect(within(board).getByRole('heading', { name: 'En proceso' })).toBeInTheDocument();
+    expect(within(board).getByRole('heading', { name: 'Hecha' })).toBeInTheDocument();
+    expect(within(board).getAllByText('Suelta una tarea aquí')).toHaveLength(3);
+
+    // Create a task via the primary + button
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva tarea' }));
+    fireEvent.change(screen.getByLabelText('Título de la tarea'), {
+      target: { value: 'Revisar calendario editorial' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir tarea' }));
+
+    expect(screen.getByText('Revisar calendario editorial')).toBeInTheDocument();
+
+    // Switch to Lista tab via SegmentedTabs
+    fireEvent.click(screen.getByRole('tab', { name: 'Lista' }));
+    expect(screen.getByTestId('tasks-list-view')).toHaveTextContent('Revisar calendario editorial');
+  });
+
+  it('renders Day / Week / Agenda tabs and rounded schedule surface on /calendar', () => {
+    renderRouteSection('calendar');
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Calendario' })).toBeInTheDocument();
+    expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
+    expect(screen.getByText('08:00')).toBeInTheDocument();
+
+    // Switch between Día, Semana, and Agenda tabs
+    fireEvent.click(screen.getByRole('tab', { name: 'Día' }));
+    expect(screen.getByTestId('calendar-surface')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
+    expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
+
+    // Add a local preview time block
+    fireEvent.click(screen.getByRole('button', { name: 'Nuevo bloque' }));
+    fireEvent.change(screen.getByLabelText('Título del bloque de tiempo'), {
+      target: { value: 'Sesión de enfoque' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir bloque' }));
+    expect(screen.getByText('Sesión de enfoque')).toBeInTheDocument();
   });
 });

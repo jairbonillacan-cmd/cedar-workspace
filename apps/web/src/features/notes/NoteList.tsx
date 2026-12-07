@@ -1,7 +1,7 @@
 import type { Note, NoteAiStatus, NoteCaptureType } from '@cedar/domain';
 import { formatRelativeDate } from '@cedar/i18n';
-import { Badge, type BadgeTone, Button, Input, Kbd, Skeleton } from '@cedar/ui';
-import { FileText, Image as ImageIcon, Layers, Mic, Plus, Search } from 'lucide-react';
+import { Badge, type BadgeTone, Button, IconButton, Input, Kbd, Skeleton } from '@cedar/ui';
+import { FileText, Image as ImageIcon, Layers, Mic, Plus, Search, Trash2 } from 'lucide-react';
 import { type KeyboardEvent, type ReactNode, useMemo, useRef } from 'react';
 import { useI18n } from '../../lib/i18n';
 import type { WorkspaceAttachment } from './useNotesWorkspace';
@@ -12,9 +12,11 @@ export interface NoteListProps {
   readonly attachmentsByNoteId: Readonly<Record<string, readonly WorkspaceAttachment[]>>;
   readonly filterQuery: string;
   readonly isLoading: boolean;
+  readonly hideHeading?: boolean;
   readonly onFilterChange: (query: string) => void;
   readonly onSelectNote: (noteId: string) => void;
   readonly onCreateNote: () => void;
+  readonly onDeleteNote?: (noteId: string) => void;
 }
 
 function getDisplayTitle(note: Note, untitledFallback: string): string {
@@ -25,7 +27,7 @@ function getDisplayTitle(note: Note, untitledFallback: string): string {
 
   const firstBodyLine = note.body
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map((line) => line.replace(/^[#>*\-\d.\s]+/, '').trim())
     .find((line) => line.length > 0);
   if (firstBodyLine) {
     return firstBodyLine.slice(0, 72);
@@ -121,9 +123,11 @@ export function NoteList({
   attachmentsByNoteId,
   filterQuery,
   isLoading,
+  hideHeading = false,
   onFilterChange,
   onSelectNote,
   onCreateNote,
+  onDeleteNote,
 }: NoteListProps): ReactNode {
   const { t, locale } = useI18n();
   const itemButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -161,21 +165,41 @@ export function NoteList({
     if (!targetNote) {
       return;
     }
-    onSelectNote(targetNote.id);
     itemButtonRefs.current.get(targetNote.id)?.focus();
   };
 
   return (
-    <section className="cedar-notes-list" aria-label={t('nav.notes')}>
+    <section
+      className="cedar-notes-list"
+      aria-label={t('nav.notes')}
+      data-testid="notes-switcher-list"
+    >
       <header className="cedar-notes-list__header">
         <div className="cedar-notes-list__title-row">
-          <h1 className="cedar-notes-list__title">{t('nav.notes')}</h1>
+          {hideHeading ? (
+            <span className="cedar-notes-list__count-caption cedar-tabular">
+              {notes.length}{' '}
+              {notes.length === 1
+                ? locale === 'en'
+                  ? 'note'
+                  : 'nota'
+                : locale === 'en'
+                  ? 'notes'
+                  : 'notas'}
+            </span>
+          ) : (
+            <div className="cedar-notes-list__heading-wrap">
+              <h2 className="cedar-notes-list__title">{t('nav.notes')}</h2>
+              <span className="cedar-notes-list__header-count cedar-tabular">{notes.length}</span>
+            </div>
+          )}
+
           <Button
             variant="primary"
             size="sm"
             leftIcon={<Plus size={16} strokeWidth={1.5} aria-hidden="true" />}
             onClick={onCreateNote}
-            className="cedar-notes-list__new-btn"
+            className="cedar-notes-list__new-btn cedar-no-motion"
           >
             <span>{t('notes.newNote')}</span>
             <Kbd size="sm" className="cedar-notes-new-kbd cedar-notes-desktop-only">
@@ -208,7 +232,7 @@ export function NoteList({
             aria-busy="true"
             aria-label={t('common.loading')}
           >
-            {[0, 1, 2, 3].map((row) => (
+            {[0, 1, 2].map((row) => (
               <div key={`note-skeleton-${row}`} className="cedar-notes-list__skeleton-item">
                 <Skeleton variant="text" width="68%" height={16} />
                 <Skeleton variant="text" width="92%" height={13} />
@@ -245,7 +269,11 @@ export function NoteList({
               const relativeDate = formatRelativeDate(note.updatedAt, locale);
 
               return (
-                <li key={note.id} className="cedar-notes-list__item">
+                <li
+                  key={note.id}
+                  className="cedar-notes-list__item"
+                  data-active={isSelected ? 'true' : undefined}
+                >
                   <button
                     ref={(node) => {
                       if (node) {
@@ -291,6 +319,19 @@ export function NoteList({
                       </span>
                     </span>
                   </button>
+
+                  {onDeleteNote ? (
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      shape="squircle"
+                      aria-label={`${t('notes.deleteNote')}: ${title}`}
+                      title={t('notes.deleteNote')}
+                      icon={<Trash2 size={14} strokeWidth={1.5} />}
+                      className="cedar-notes-list__item-delete"
+                      onClick={() => onDeleteNote(note.id)}
+                    />
+                  ) : null}
                 </li>
               );
             })}

@@ -34,6 +34,7 @@ export { resolveNoteCaptureType, useNotesWorkspace } from './useNotesWorkspace';
 export type {
   AttachmentActionErrorCode,
   AttachmentActionResult,
+  CreateNoteOptions,
   NoteUpdatePatch,
   UseNotesWorkspaceOptions,
   UseNotesWorkspaceResult,
@@ -45,6 +46,23 @@ export type { NoteListProps } from './NoteList';
 
 export { NoteEditor } from './NoteEditor';
 export type { NoteEditorProps } from './NoteEditor';
+
+export {
+  TasksSidePanel,
+  getTaskStatusPresentation,
+  readStoredWorkspaceTasks,
+  useWorkspaceTasks,
+  writeStoredWorkspaceTasks,
+} from './TasksSidePanel';
+export type {
+  CreateWorkspaceTaskInput,
+  TasksFilterValue,
+  TasksSidePanelProps,
+  UseWorkspaceTasksResult,
+  WorkspaceTaskItem,
+  WorkspaceTaskStatus,
+  WorkspaceTaskSubtask,
+} from './TasksSidePanel';
 
 export { NotesWorkspace, default } from './NotesWorkspace';
 export type { NotesWorkspaceProps } from './NotesWorkspace';

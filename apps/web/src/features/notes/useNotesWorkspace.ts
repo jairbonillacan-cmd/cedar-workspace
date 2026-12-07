@@ -80,6 +80,12 @@ export interface UseNotesWorkspaceOptions {
   ) => Promise<CompressedImageResult>;
 }
 
+export interface CreateNoteOptions {
+  readonly title?: string | null;
+  readonly body?: string;
+  readonly aiEnabled?: boolean;
+}
+
 export interface UseNotesWorkspaceResult {
   readonly notes: readonly Note[];
   readonly selectedNoteId: string | null;
@@ -91,7 +97,7 @@ export interface UseNotesWorkspaceResult {
   readonly isOnline: boolean;
   readonly isNoteSaving: (noteId: string) => boolean;
   readonly selectNote: (noteId: string | null) => void;
-  readonly createNote: (options?: { readonly aiEnabled?: boolean }) => Note;
+  readonly createNote: (options?: CreateNoteOptions) => Note;
   readonly updateNote: (
     noteId: string,
     patch: NoteUpdatePatch,
@@ -568,15 +574,15 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   );
 
   const createNote = useCallback(
-    (createOptions?: { readonly aiEnabled?: boolean }): Note => {
+    (createOptions?: CreateNoteOptions): Note => {
       void flushNoteSave();
       const now = new Date().toISOString();
       const aiEnabled = createOptions?.aiEnabled ?? defaultAiEnabled;
       const newNote: Note = {
         id: generateLocalId(),
         userId: userIdRef.current,
-        title: null,
-        body: '',
+        title: createOptions?.title ?? null,
+        body: createOptions?.body ?? '',
         transcript: null,
         summary: null,
         captureType: 'text',

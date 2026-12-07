@@ -1,11 +1,25 @@
-import { ToastStack, cn, useToastQueue } from '@cedar/ui';
+import {
+  BottomSheet,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  ToastStack,
+  cn,
+  useToastQueue,
+} from '@cedar/ui';
+import { ChevronDown, FileText } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../lib/i18n';
 import { NoteEditor } from './NoteEditor';
 import { NoteList } from './NoteList';
 import './NotesWorkspace.css';
+import { TasksSidePanel } from './TasksSidePanel';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
-import { type AttachmentActionResult, useNotesWorkspace } from './useNotesWorkspace';
+import {
+  type AttachmentActionResult,
+  type CreateNoteOptions,
+  useNotesWorkspace,
+} from './useNotesWorkspace';
 import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRecorder';
 
 export interface NotesWorkspaceProps {
@@ -20,6 +34,7 @@ export interface NotesWorkspaceProps {
 }
 
 const UNDO_TOAST_DURATION_MS = 8000;
+const MOBILE_BREAKPOINT_QUERY = '(max-width: 959px)';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -42,6 +57,35 @@ function isEditableElement(target: EventTarget | null): boolean {
   return false;
 }
 
+function useIsNarrowViewport(): boolean {
+  const [isNarrow, setIsNarrow] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(MOBILE_BREAKPOINT_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(MOBILE_BREAKPOINT_QUERY);
+    setIsNarrow(mql.matches);
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsNarrow(event.matches);
+    };
+
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    return undefined;
+  }, []);
+
+  return isNarrow;
+}
+
 export function NotesWorkspace({
   defaultAiEnabled = false,
   saveDebounceMs,
@@ -51,6 +95,7 @@ export function NotesWorkspace({
 }: NotesWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 6 });
+  const isNarrowViewport = useIsNarrowViewport();
 
   const workspace = useNotesWorkspace({
     defaultAiEnabled,
@@ -58,24 +103,15 @@ export function NotesWorkspace({
     compressImage,
   });
 
-  const {
-    createNote,
-    selectNote,
-    deleteNote,
-    restoreNote,
-    attachVoice,
-    attachImages,
-    attachPdf,
-    notes,
-  } = workspace;
+  const { createNote, selectNote, deleteNote, restoreNote, attachVoice, attachImages, attachPdf } =
+    workspace;
 
   const [filterQuery, setFilterQuery] = useState('');
-  const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
+  const [notesSwitcherOpen, setNotesSwitcherOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
 
   const prevSyncStateRef = useRef(workspace.syncSnapshot.state);
-  const notesCountRef = useRef(notes.length);
-  notesCountRef.current = notes.length;
 
   // Surface calm quota notice when SyncEngine transitions into quota_blocked
   useEffect(() => {
@@ -90,17 +126,38 @@ export function NotesWorkspace({
     prevSyncStateRef.current = currentState;
   }, [pushToast, t, workspace.syncSnapshot.state]);
 
-  const handleCreateNote = useCallback(() => {
-    createNote();
-    setFilterQuery('');
-    setMobileView('editor');
-    setFocusSignal((count) => count + 1);
-  }, [createNote]);
+  // Clear hovered quote highlight when switching notes
+  const activeNoteId = workspace.selectedNoteId;
+  useEffect(() => {
+    if (activeNoteId === null || activeNoteId.length >= 0) {
+      setHighlightedQuote(null);
+    }
+  }, [activeNoteId]);
+
+  const handleCreateNote = useCallback(
+    (options?: CreateNoteOptions) => {
+      const created = createNote(options);
+      const isExplicitBlankCreate =
+        !options ||
+        (options.title === undefined &&
+          options.body === undefined &&
+          options.aiEnabled === undefined);
+
+      if (isExplicitBlankCreate) {
+        setFilterQuery('');
+        setNotesSwitcherOpen(false);
+        setFocusSignal((count) => count + 1);
+      }
+
+      return created;
+    },
+    [createNote],
+  );
 
   const handleSelectNote = useCallback(
     (noteId: string) => {
       selectNote(noteId);
-      setMobileView('editor');
+      setNotesSwitcherOpen(false);
     },
     [selectNote],
   );
@@ -216,10 +273,6 @@ export function NotesWorkspace({
         return;
       }
 
-      if (notesCountRef.current <= 1) {
-        setMobileView('list');
-      }
-
       pushToast({
         tone: 'neutral',
         title: locale === 'en' ? 'Note deleted' : 'Nota eliminada',
@@ -228,7 +281,6 @@ export function NotesWorkspace({
           label: t('notes.undo'),
           onClick: () => {
             void restoreNote(deletedNote);
-            setMobileView('editor');
           },
         },
       });
@@ -268,25 +320,72 @@ export function NotesWorkspace({
     });
   }, [pushToast, t]);
 
+  const switcherTriggerLabel =
+    locale === 'en'
+      ? `Recent notes (${workspace.notes.length})`
+      : `Notas recientes (${workspace.notes.length})`;
+
+  const switcherTriggerButton = (
+    <button
+      type="button"
+      data-testid="notes-switcher-trigger"
+      aria-label={switcherTriggerLabel}
+      aria-expanded={notesSwitcherOpen}
+      className="cedar-note-toolbar__notes-pill cedar-pressable"
+      onClick={isNarrowViewport ? () => setNotesSwitcherOpen(true) : undefined}
+    >
+      <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
+      <span>{t('nav.notes')}</span>
+      <span className="cedar-note-toolbar__notes-count cedar-tabular">
+        {workspace.notes.length}
+      </span>
+      <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  );
+
+  const noteListNode = (
+    <NoteList
+      notes={workspace.notes}
+      selectedNoteId={workspace.selectedNoteId}
+      attachmentsByNoteId={workspace.attachmentsByNoteId}
+      filterQuery={filterQuery}
+      isLoading={workspace.isInitialLoading}
+      hideHeading={isNarrowViewport}
+      onFilterChange={setFilterQuery}
+      onSelectNote={handleSelectNote}
+      onCreateNote={() => {
+        handleCreateNote();
+      }}
+      onDeleteNote={(id) => void handleDeleteNote(id)}
+    />
+  );
+
+  const notesSwitcher = isNarrowViewport ? (
+    <>
+      {switcherTriggerButton}
+      <BottomSheet
+        open={notesSwitcherOpen}
+        onOpenChange={setNotesSwitcherOpen}
+        title={t('nav.notes')}
+        closeLabel={t('common.close')}
+        className="cedar-notes-switcher-sheet"
+      >
+        {noteListNode}
+      </BottomSheet>
+    </>
+  ) : (
+    <Popover open={notesSwitcherOpen} onOpenChange={setNotesSwitcherOpen}>
+      <PopoverTrigger asChild>{switcherTriggerButton}</PopoverTrigger>
+      <PopoverContent align="end" width="lg" compact className="cedar-notes-switcher-popover">
+        {noteListNode}
+      </PopoverContent>
+    </Popover>
+  );
+
   return (
     <>
-      <div
-        className={cn('cedar-notes-workspace', className)}
-        data-mobile-view={mobileView}
-        data-testid="notes-workspace"
-      >
-        <div className="cedar-notes-workspace__list-pane">
-          <NoteList
-            notes={workspace.notes}
-            selectedNoteId={workspace.selectedNoteId}
-            attachmentsByNoteId={workspace.attachmentsByNoteId}
-            filterQuery={filterQuery}
-            isLoading={workspace.isInitialLoading}
-            onFilterChange={setFilterQuery}
-            onSelectNote={handleSelectNote}
-            onCreateNote={handleCreateNote}
-          />
-        </div>
+      <div className={cn('cedar-notes-workspace', className)} data-testid="notes-workspace">
+        <h1 className="sr-only">{t('nav.notes')}</h1>
 
         <div className="cedar-notes-workspace__editor-pane">
           <NoteEditor
@@ -297,9 +396,11 @@ export function NotesWorkspace({
             isSaving={
               workspace.selectedNote ? workspace.isNoteSaving(workspace.selectedNote.id) : false
             }
+            isInitialLoading={workspace.isInitialLoading}
             focusSignal={focusSignal}
+            highlightedQuote={highlightedQuote}
+            notesSwitcher={notesSwitcher}
             voiceRecorderOptions={voiceRecorderOptions}
-            onBackMobile={() => setMobileView('list')}
             onCreateNote={handleCreateNote}
             onUpdateNote={workspace.updateNote}
             onFlushNoteSave={workspace.flushNoteSave}
@@ -309,6 +410,13 @@ export function NotesWorkspace({
             onAttachPdf={handleAttachPdf}
             onRemoveAttachment={workspace.removeAttachment}
             onVoiceLimitWarning={handleVoiceLimitWarning}
+          />
+        </div>
+
+        <div className="cedar-notes-workspace__tasks-pane">
+          <TasksSidePanel
+            activeNote={workspace.selectedNote}
+            onHoverSourceQuote={setHighlightedQuote}
           />
         </div>
       </div>
