@@ -1,7 +1,107 @@
 import type { Meta, StoryObj } from '@storybook/react';
-import { useRef, useState } from 'react';
+import { Calendar, CheckSquare, FileText, Search } from 'lucide-react';
+import { type CSSProperties, useRef, useState } from 'react';
 import { cn } from '../lib/cn';
 import './design-tokens.stories.css';
+
+type CSSVars = CSSProperties & {
+  [key: `--${string}`]: string | number;
+};
+
+type CedarPaletteId =
+  | 'oled'
+  | 'cedar'
+  | 'graphite'
+  | 'crimson'
+  | 'emerald'
+  | 'cobalt'
+  | 'violet'
+  | 'rose';
+
+interface PaletteSpec {
+  id: CedarPaletteId;
+  label: string;
+  tone: string;
+  lightAccent: string;
+  darkAccent: string;
+  orbCore: string;
+  orbGlow: string;
+}
+
+const PALETTES: readonly [PaletteSpec, ...PaletteSpec[]] = [
+  {
+    id: 'oled',
+    label: 'OLED',
+    tone: 'Monocromo + terciario violeta',
+    lightAccent: '#8b3fc7',
+    darkAccent: '#b46df0',
+    orbCore: '#222226',
+    orbGlow: '#b46df0',
+  },
+  {
+    id: 'cedar',
+    label: 'Cedar',
+    tone: 'Terracota cálida',
+    lightAccent: '#b85324',
+    darkAccent: '#e07a47',
+    orbCore: '#b85324',
+    orbGlow: '#f2a179',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    tone: 'Pizarra fría',
+    lightAccent: '#4f5563',
+    darkAccent: '#9ba3b4',
+    orbCore: '#4f5563',
+    orbGlow: '#b9c1d1',
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson',
+    tone: 'Rojo coral cálido',
+    lightAccent: '#d13639',
+    darkAccent: '#f26b6e',
+    orbCore: '#d13639',
+    orbGlow: '#f89295',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    tone: 'Verde botánico',
+    lightAccent: '#1b8045',
+    darkAccent: '#43c77a',
+    orbCore: '#1b8045',
+    orbGlow: '#6ee09e',
+  },
+  {
+    id: 'cobalt',
+    label: 'Cobalt',
+    tone: 'Azul estudio',
+    lightAccent: '#2563eb',
+    darkAccent: '#609bff',
+    orbCore: '#2563eb',
+    orbGlow: '#8bb8ff',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    tone: 'Amatista profunda',
+    lightAccent: '#7c3aed',
+    darkAccent: '#a77bff',
+    orbCore: '#7c3aed',
+    orbGlow: '#c5a5ff',
+  },
+  {
+    id: 'rose',
+    label: 'Rose',
+    tone: 'Rosa estudio suave',
+    lightAccent: '#bd3f7e',
+    darkAccent: '#ee7db5',
+    orbCore: '#bd3f7e',
+    orbGlow: '#f6a8cf',
+  },
+];
 
 interface ColorTokenSpec {
   token: string;
@@ -11,29 +111,67 @@ interface ColorTokenSpec {
 }
 
 const COLOR_TOKENS: readonly ColorTokenSpec[] = [
-  { token: '--bg-canvas', lightHex: '#faf9f7', darkHex: '#000000', usage: 'Fondo del viewport' },
-  { token: '--bg-surface', lightHex: '#ffffff', darkHex: '#0e0e10', usage: 'Editor y tarjetas' },
+  { token: '--bg-canvas', lightHex: '#fbf9fc', darkHex: '#000000', usage: 'Lienzo base mate' },
+  {
+    token: '--bg-surface',
+    lightHex: '#ffffff',
+    darkHex: '#101012',
+    usage: 'Modales y tarjetas elevadas',
+  },
+  {
+    token: '--bg-surface-low',
+    lightHex: '#f5f3f6',
+    darkHex: '#101012',
+    usage: 'Editor, columnas y ajustes',
+  },
   {
     token: '--bg-surface-subtle',
-    lightHex: '#f3f1ee',
-    darkHex: '#161619',
-    usage: 'Inputs y paneles',
+    lightHex: '#f2f0f4',
+    darkHex: '#141417',
+    usage: 'Paneles secundarios',
   },
-  { token: '--bg-surface-hover', lightHex: '#ebe8e3', darkHex: '#1f1f24', usage: 'Hover neutro' },
-  { token: '--text-primary', lightHex: '#171615', darkHex: '#f2f1ef', usage: 'Texto principal' },
-  { token: '--text-secondary', lightHex: '#5c5853', darkHex: '#a19e99', usage: 'Fechas y notas' },
-  { token: '--text-muted', lightHex: '#68645e', darkHex: '#8c8881', usage: 'Placeholders y meta' },
+  {
+    token: '--bg-surface-high',
+    lightHex: '#eceaef',
+    darkHex: '#19191d',
+    usage: 'Chips, píldoras y hover',
+  },
+  {
+    token: '--bg-surface-highest',
+    lightHex: '#e4e2e5',
+    darkHex: '#28282d',
+    usage: 'Controles activos suaves',
+  },
+  {
+    token: '--bg-glass-inverted',
+    lightHex: 'rgba(54,54,58,.84)',
+    darkHex: 'rgba(28,28,32,.88)',
+    usage: 'Menú flotante escarchado',
+  },
+  { token: '--text-primary', lightHex: '#1b1b1e', darkHex: '#eceaef', usage: 'Texto principal' },
+  { token: '--text-secondary', lightHex: '#585a63', darkHex: '#a2a4ad', usage: 'Fechas y notas' },
+  {
+    token: '--text-muted',
+    lightHex: '#686a73',
+    darkHex: '#8a8c96',
+    usage: 'Metadatos WCAG AA',
+  },
   {
     token: '--border-control',
-    lightHex: '#8a857e',
-    darkHex: '#6e6c67',
-    usage: 'Borde de controles',
+    lightHex: '#84868f',
+    darkHex: '#74767f',
+    usage: 'Borde de controles 3:1+',
   },
-  { token: '--action-primary', lightHex: '#171615', darkHex: '#f2f1ef', usage: 'Acción primaria' },
-  { token: '--accent', lightHex: '#b85324', darkHex: '#e07a47', usage: 'Tinta cedro firma' },
-  { token: '--accent-soft', lightHex: '12% accent', darkHex: '16% accent', usage: 'source_quote' },
-  { token: '--status-success', lightHex: '#237a4b', darkHex: '#4ade80', usage: 'Sincronizado' },
-  { token: '--status-warning', lightHex: '#a16207', darkHex: '#facc15', usage: 'Cuota cercana' },
+  { token: '--action-primary', lightHex: '#000000', darkHex: '#ffffff', usage: 'Acción primaria' },
+  {
+    token: '--accent',
+    lightHex: 'Paleta activa',
+    darkHex: 'Paleta activa',
+    usage: 'Acento curado',
+  },
+  { token: '--accent-soft', lightHex: '12% accent', darkHex: '18% accent', usage: 'source_quote' },
+  { token: '--status-success', lightHex: '#1b7844', darkHex: '#4ade80', usage: 'Sincronizado' },
+  { token: '--status-warning', lightHex: '#9a5b06', darkHex: '#facc15', usage: 'Cuota cercana' },
   { token: '--status-danger', lightHex: '#b91c1c', darkHex: '#f87171', usage: 'Error / borrado' },
 ];
 
@@ -103,24 +241,152 @@ const SPACING_TOKENS = [
   { token: '--space-12', rem: '3rem', px: '48px' },
 ] as const;
 
-const RADIUS_TOKENS = [
-  { token: '--radius-sm', value: '8px', usage: 'Checkboxes y keycaps' },
-  { token: '--radius-md', value: '10px', usage: 'Botones e inputs' },
-  { token: '--radius-lg', value: '16px', usage: 'Tarjetas y popovers' },
-  { token: '--radius-xl', value: '20px', usage: 'Modales y sheets' },
-  { token: '--radius-pill', value: '9999px', usage: 'Chips y dock móvil' },
+const SQUIRCLE_RADIUS_TOKENS = [
+  { token: '--radius-modal', value: '2rem (32px)', usage: 'Modales y hojas flotantes' },
+  {
+    token: '--radius-surface',
+    value: '1.75rem (28px)',
+    usage: 'Lienzo de nota, popovers y vidrio',
+  },
+  { token: '--radius-card', value: '1.25rem (20px)', usage: 'Tarjetas, menús y columnas' },
+  { token: '--radius-input', value: '1rem (16px)', usage: 'Inputs flotantes y orbes activos' },
+  { token: '--radius-control', value: '0.875rem (14px)', usage: 'Botones e iconos activos' },
+  { token: '--radius-pill', value: '9999px', usage: 'Chips, toggles y dock móvil' },
 ] as const;
 
 const MOTION_CURVES = [
-  { token: '--ease-out', value: 'cubic-bezier(0.23, 1, 0.32, 1)', usage: 'Entradas y feedback' },
-  { token: '--ease-in-out', value: 'cubic-bezier(0.77, 0, 0.175, 1)', usage: 'Tabs deslizantes' },
+  {
+    token: '--ease-spring',
+    value: 'cubic-bezier(0.38, 0.49, 0, 1.38)',
+    usage: 'Morph círculo a squircle (.cedar-morph-pill)',
+  },
+  {
+    token: '--ease-spring-soft',
+    value: 'cubic-bezier(0.34, 1.28, 0.64, 1)',
+    usage: 'Pop de modales, popovers y retorno de presión',
+  },
+  {
+    token: '--ease-flow',
+    value: 'cubic-bezier(0.25, 0.1, 0.25, 1)',
+    usage: 'Aparición con desenfoque (.cedar-flow-in)',
+  },
+  { token: '--ease-out', value: 'cubic-bezier(0.23, 1, 0.32, 1)', usage: 'Salidas y feedback' },
   { token: '--ease-drawer', value: 'cubic-bezier(0.32, 0.72, 0, 1)', usage: 'Sheets móviles' },
   { token: '--dur-none', value: '0ms', usage: 'Atajos frecuentes (Cmd/Ctrl+K)' },
   { token: '--dur-micro', value: '120ms', usage: 'Presión táctil y hover' },
-  { token: '--dur-fast', value: '160ms', usage: 'Salidas rápidas y tooltips' },
-  { token: '--dur-base', value: '220ms', usage: 'Popovers, modales y checkboxes' },
-  { token: '--dur-slow', value: '300ms', usage: 'Sheets, drawers y toasts' },
+  { token: '--dur-fast', value: '160ms', usage: 'Salidas rápidas' },
+  { token: '--dur-spring', value: '300ms', usage: 'Spring pop y retorno táctil' },
+  { token: '--dur-flow', value: '380ms', usage: 'Blur-reveal escalonado (45ms stagger)' },
 ] as const;
+
+const NAV_MORPH_ITEMS = [
+  { id: 'notes', label: 'Notas', icon: FileText },
+  { id: 'tasks', label: 'Tareas', icon: CheckSquare },
+  { id: 'calendar', label: 'Calendario', icon: Calendar },
+  { id: 'search', label: 'Buscar', icon: Search },
+] as const;
+
+function PaletteOrbsShowcase() {
+  const [selectedPalette, setSelectedPalette] = useState<CedarPaletteId>('oled');
+  const activeSpec = PALETTES.find((item) => item.id === selectedPalette) ?? PALETTES[0];
+
+  return (
+    <section className="cedar-doc-section" aria-labelledby="cedar-orbs-heading">
+      <h2 id="cedar-orbs-heading" className="cedar-doc-section-title">
+        Paletas curadas y orbes táctiles
+      </h2>
+      <p className="cedar-doc-section-desc">
+        Ocho paletas sobre superficies monocromas limpias. Al seleccionar un orbe, su geometría pasa
+        de círculo a squircle de 16px con resorte y tiñe suavemente el acento y la malla ambiental.
+      </p>
+
+      <div className="cedar-doc-orbs-panel">
+        <fieldset className="cedar-doc-fieldset">
+          <legend className="sr-only">Selector de paleta curada</legend>
+          <div className="cedar-doc-orb-grid">
+            {PALETTES.map((palette) => {
+              const isSelected = palette.id === selectedPalette;
+              const orbVars: CSSVars = {
+                '--orb-core': palette.orbCore,
+                '--orb-glow': palette.orbGlow,
+              };
+
+              return (
+                <button
+                  key={palette.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={cn(
+                    'cedar-doc-orb-item cedar-pressable',
+                    isSelected && 'cedar-doc-orb-item--active',
+                  )}
+                  onClick={() => setSelectedPalette(palette.id)}
+                >
+                  <span
+                    className={cn(
+                      'cedar-doc-orb cedar-morph-pill',
+                      isSelected && 'cedar-doc-orb--selected',
+                    )}
+                    style={orbVars}
+                    aria-hidden="true"
+                  />
+                  <span className="cedar-doc-orb-label">{palette.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div className="cedar-doc-preview-grid" data-palette={selectedPalette}>
+          <div className="cedar-ambient-card cedar-doc-ambient-preview">
+            <div className="cedar-doc-ambient-head">
+              <div>
+                <h3 className="cedar-doc-panel-title">
+                  {activeSpec.label} — {activeSpec.tone}
+                </h3>
+                <span className="cedar-doc-mono-meta">
+                  {`data-palette="${activeSpec.id}"`} · Claro {activeSpec.lightAccent} · OLED{' '}
+                  {activeSpec.darkAccent}
+                </span>
+              </div>
+              <span className="cedar-doc-accent-chip">Malla ambiental</span>
+            </div>
+
+            <p className="cedar-doc-signature-note">
+              Preparar entrega de arquitectura antes del{' '}
+              <mark className="cedar-source-highlight">viernes 09:30 con resumen de avances</mark>{' '}
+              para la revisión semanal.
+            </p>
+
+            <div className="cedar-doc-signature-meta">
+              <button type="button" className="cedar-doc-primary-btn cedar-pressable">
+                Acción primaria
+              </button>
+              <button type="button" className="cedar-doc-accent-btn cedar-pressable">
+                Acento de paleta
+              </button>
+            </div>
+          </div>
+
+          <div className="cedar-ambient-card cedar-doc-glass-stage">
+            <span className="cedar-doc-mono-meta">Superficie flotante invertida</span>
+            <div className="cedar-glass-inverted cedar-doc-glass-menu">
+              <div className="cedar-doc-glass-header">
+                <span className="cedar-doc-glass-title">Opciones de nota</span>
+                <span className="cedar-doc-glass-badge">.cedar-glass-inverted</span>
+              </div>
+              <div className="cedar-doc-glass-items">
+                <span className="cedar-doc-glass-row">Extraer tareas con IA</span>
+                <span className="cedar-doc-glass-row">Fijar en la parte superior</span>
+                <span className="cedar-doc-glass-row">Archivar nota</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function ThemePalettePanel({
   mode,
@@ -136,11 +402,11 @@ function ThemePalettePanel({
     <section
       className="cedar-doc-theme-panel"
       data-theme={mode}
-      aria-label={isDark ? 'Paleta Oscuro OLED' : 'Paleta Claro Papel Mate'}
+      aria-label={isDark ? 'Paleta Oscuro OLED' : 'Paleta Claro Mate Suave'}
     >
       <div className="cedar-doc-panel-head">
         <Heading className="cedar-doc-panel-title">
-          {isDark ? 'Oscuro — OLED puro' : 'Claro — Papel mate'}
+          {isDark ? 'Oscuro — OLED puro' : 'Claro — Mate suave'}
         </Heading>
         <span className="cedar-doc-mono-meta">{`data-theme="${mode}"`}</span>
       </div>
@@ -168,7 +434,7 @@ function ThemePalettePanel({
           equipo de producto.
         </p>
         <div className="cedar-doc-signature-meta">
-          <span className="cedar-doc-pill tabular-nums">Hilo cedro · source_quote</span>
+          <span className="cedar-doc-pill tabular-nums">Cita origen · source_quote</span>
           <button type="button" className="cedar-doc-primary-btn cedar-pressable">
             Aceptar propuesta
           </button>
@@ -179,6 +445,9 @@ function ThemePalettePanel({
 }
 
 function MotionPlaygroundSection() {
+  const [flowKey, setFlowKey] = useState(0);
+  const [popKey, setPopKey] = useState(0);
+  const [activeNav, setActiveNav] = useState<(typeof NAV_MORPH_ITEMS)[number]['id']>('notes');
   const [checked, setChecked] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -196,18 +465,103 @@ function MotionPlaygroundSection() {
   return (
     <section className="cedar-doc-section" aria-labelledby="cedar-motion-heading">
       <h2 id="cedar-motion-heading" className="cedar-doc-section-title">
-        Lenguaje de movimiento
+        Motor de movimiento blur-reveal y spring-morph
       </h2>
       <p className="cedar-doc-section-desc">
-        Curvas calibradas por frecuencia de uso. Todas las primitivas animan únicamente propiedades
-        compuestas por GPU y respetan prefers-reduced-motion.
+        Curvas táctiles calibradas por frecuencia de uso. Todas las primitivas animan propiedades
+        compuestas por GPU, nunca escalan desde 0 y degradan limpiamente con prefers-reduced-motion.
       </p>
 
       <div className="cedar-doc-motion-grid">
         <div className="cedar-doc-motion-card">
           <div>
-            <h3 className="cedar-doc-panel-title">Presión táctil</h3>
-            <p className="cedar-doc-section-desc">.cedar-pressable escala a 0.97 en :active</p>
+            <h3 className="cedar-doc-panel-title">Blur-reveal escalonado</h3>
+            <p className="cedar-doc-section-desc">
+              .cedar-flow-in con --stagger-index (45ms por elemento)
+            </p>
+          </div>
+          <div key={flowKey} className="cedar-doc-flow-list">
+            {['Revisar agenda de hoy', 'Transcribir nota de voz', 'Confirmar bloque 10:30'].map(
+              (item, index) => {
+                const staggerStyle: CSSVars = { '--stagger-index': index };
+                return (
+                  <div
+                    key={item}
+                    className="cedar-doc-flow-item cedar-flow-in"
+                    style={staggerStyle}
+                  >
+                    {item}
+                  </div>
+                );
+              },
+            )}
+          </div>
+          <button
+            type="button"
+            className="cedar-doc-secondary-btn cedar-pressable"
+            onClick={() => setFlowKey((prev) => prev + 1)}
+          >
+            Reproducir entrada
+          </button>
+        </div>
+
+        <div className="cedar-doc-motion-card">
+          <div>
+            <h3 className="cedar-doc-panel-title">Spring morph de navegación</h3>
+            <p className="cedar-doc-section-desc">
+              .cedar-morph-pill transforma círculo en squircle de 14px
+            </p>
+          </div>
+          <nav className="cedar-doc-morph-bar" aria-label="Navegación demostrativa">
+            {NAV_MORPH_ITEMS.map(({ id, label, icon: Icon }) => {
+              const isActive = activeNav === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={label}
+                  aria-pressed={isActive}
+                  className={cn(
+                    'cedar-doc-nav-pill cedar-morph-pill cedar-pressable',
+                    isActive && 'cedar-doc-nav-pill--active',
+                  )}
+                  onClick={() => setActiveNav(id)}
+                >
+                  <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              );
+            })}
+          </nav>
+          <span className="cedar-doc-mono-meta">
+            Activo: {NAV_MORPH_ITEMS.find((item) => item.id === activeNav)?.label}
+          </span>
+        </div>
+
+        <div className="cedar-doc-motion-card">
+          <div>
+            <h3 className="cedar-doc-panel-title">Spring pop con desenfoque</h3>
+            <p className="cedar-doc-section-desc">
+              .cedar-spring-pop entra desde scale(0.93) y blur(8px)
+            </p>
+          </div>
+          <div key={popKey} className="cedar-doc-spring-box cedar-spring-pop">
+            Propuesta detectada para el jueves 10:30
+          </div>
+          <button
+            type="button"
+            className="cedar-doc-secondary-btn cedar-pressable"
+            onClick={() => setPopKey((prev) => prev + 1)}
+          >
+            Reproducir spring pop
+          </button>
+        </div>
+
+        <div className="cedar-doc-motion-card">
+          <div>
+            <h3 className="cedar-doc-panel-title">Presión táctil con resorte</h3>
+            <p className="cedar-doc-section-desc">
+              .cedar-pressable aplica scaleX(0.96) scaleY(0.94) y retorno elástico
+            </p>
           </div>
           <button type="button" className="cedar-doc-primary-btn cedar-pressable">
             Mantener presionado
@@ -219,7 +573,7 @@ function MotionPlaygroundSection() {
             <h3 className="cedar-doc-panel-title">Error state shake</h3>
             <p className="cedar-doc-section-desc">.cedar-shake en validación fallida</p>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <div className="cedar-doc-stack-sm">
             <input
               ref={inputRef}
               type="text"
@@ -283,10 +637,12 @@ function MotionPlaygroundSection() {
 
         <div className="cedar-doc-motion-card">
           <div>
-            <h3 className="cedar-doc-panel-title">Popover origin-aware</h3>
-            <p className="cedar-doc-section-desc">.cedar-popover-pop escala desde 0.95 a 1</p>
+            <h3 className="cedar-doc-panel-title">Popover blur+spring</h3>
+            <p className="cedar-doc-section-desc">
+              .cedar-popover-pop anclado desde scale(0.95) y blur(6px)
+            </p>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <div className="cedar-doc-stack-sm">
             <button
               type="button"
               aria-expanded={popoverOpen}
@@ -311,7 +667,7 @@ function MotionPlaygroundSection() {
             <h3 className="cedar-doc-panel-title">Shimmer silencioso</h3>
             <p className="cedar-doc-section-desc">.cedar-shimmer y .cedar-shimmer-text</p>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <div className="cedar-doc-stack-sm">
             <div className="cedar-doc-skeleton-bar cedar-shimmer" aria-hidden="true" />
             <span
               className="cedar-shimmer-text"
@@ -352,18 +708,20 @@ function DesignTokensOverview() {
       <header className="cedar-doc-header">
         <h1 className="cedar-doc-title">Cedar Design System</h1>
         <p className="cedar-doc-subtitle">
-          Superficies monocromas en papel mate y OLED puro con un único acento cálido en tinta
-          cedro, escala tipográfica en rem y movimiento calibrado por frecuencia.
+          Sistema minimalista táctil con superficies monocromas en mate suave y OLED puro, ocho
+          paletas curadas, geometría squircle generosa y movimiento blur-reveal con resortes.
         </p>
       </header>
 
+      <PaletteOrbsShowcase />
+
       <section className="cedar-doc-section" aria-labelledby="cedar-palette-heading">
         <h2 id="cedar-palette-heading" className="cedar-doc-section-title">
-          Paleta semántica
+          Superficies y tokens semánticos
         </h2>
         <p className="cedar-doc-section-desc">
-          El chrome permanece silencioso en ambos temas. La tinta cedro ilumina la frase origen
-          vinculada, la hora actual y la grabación activa.
+          El chrome permanece limpio y sin bordes duros en ambos temas. La profundidad surge de
+          escalones sutiles de superficie y sombras ambientales suaves en tema claro.
         </p>
         <div className="cedar-doc-theme-grid">
           <ThemePalettePanel mode="light" />
@@ -383,7 +741,7 @@ function DesignTokensOverview() {
         <div className="cedar-doc-type-list">
           {TYPE_TOKENS.map((spec) => (
             <div key={spec.token} className="cedar-doc-type-row">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
+              <div className="cedar-doc-stack-xs">
                 <span className="cedar-doc-swatch-name">{spec.token}</span>
                 <span className="cedar-doc-mono-meta">
                   {spec.remSize} · {spec.weight}
@@ -421,33 +779,33 @@ function DesignTokensOverview() {
 
       <section className="cedar-doc-section" aria-labelledby="cedar-geometry-heading">
         <h2 id="cedar-geometry-heading" className="cedar-doc-section-title">
-          Espaciado y radios anidados
+          Geometría squircle y espaciado
         </h2>
         <p className="cedar-doc-section-desc">
-          Grilla estricta de 4px (0.25rem) y radios anidados calculados con inner = max(4px, outer -
-          padding).
+          Radios amplios y orgánicos desde 32px en modales hasta 14px en controles, sobre una grilla
+          estricta de 4px (0.25rem) y radios concéntricos.
         </p>
 
         <div className="cedar-doc-nested-outer">
           <div className="cedar-doc-nested-inner">
             <span className="cedar-doc-swatch-name">
-              --radius-outer (16px) - --space-2 (8px) = --radius-inner (8px)
+              --radius-surface (28px) - --space-3 (12px) = --radius-input (16px)
             </span>
             <span className="cedar-doc-section-desc">
-              Contenedor interior concéntrico sin esquinas discordantes
+              Contenedor interior concéntrico con curvas suaves y coherentes
             </span>
           </div>
         </div>
 
         <div className="cedar-doc-radius-grid">
-          {RADIUS_TOKENS.map((rad) => (
+          {SQUIRCLE_RADIUS_TOKENS.map((rad) => (
             <div key={rad.token} className="cedar-doc-radius-card">
               <div
                 className="cedar-doc-radius-preview"
                 aria-hidden="true"
                 style={{ borderRadius: `var(${rad.token})` }}
               />
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-0-5)' }}>
+              <div className="cedar-doc-stack-xxs">
                 <span className="cedar-doc-swatch-name">{rad.token}</span>
                 <span className="cedar-doc-mono-meta">
                   {rad.value} · {rad.usage}
@@ -494,7 +852,8 @@ export const Overview: Story = {};
 export const PaletteComparison: Story = {
   render: () => (
     <main className="cedar-doc">
-      <h1 className="cedar-doc-section-title">Comparativa Claro y Oscuro OLED</h1>
+      <h1 className="cedar-doc-title">Paletas y comparativa Claro / OLED</h1>
+      <PaletteOrbsShowcase />
       <div className="cedar-doc-theme-grid">
         <ThemePalettePanel mode="light" headingLevel="h2" />
         <ThemePalettePanel mode="dark" headingLevel="h2" />

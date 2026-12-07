@@ -25,10 +25,53 @@
     border-radius: var(--radius-outer);
   }
 
+  .cedar-surface-low {
+    background-color: var(--bg-surface-low);
+    border-radius: var(--radius-surface);
+  }
+
   .cedar-surface-subtle {
     background-color: var(--bg-surface-subtle);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
+  }
+
+  /* Translucent dark frosted popover surface */
+  .cedar-glass-inverted {
+    background-color: var(--bg-glass-inverted);
+    color: var(--text-on-glass-inverted);
+    backdrop-filter: blur(22px) saturate(1.4);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    border: 1px solid var(--border-glass-inverted);
+    border-radius: var(--radius-surface);
+    box-shadow: var(--shadow-modal);
+  }
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .cedar-glass-inverted {
+      background-color: rgba(28, 28, 32, 0.96);
+    }
+  }
+
+  /* Subtle dreamy soft-mesh ambient surface (palette-tinted, calm drift) */
+  .cedar-ambient-card {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: var(--bg-surface-low);
+    border-radius: var(--radius-surface);
+  }
+
+  .cedar-ambient-card::before {
+    content: "";
+    position: absolute;
+    inset: -24%;
+    z-index: -1;
+    pointer-events: none;
+    background-image: radial-gradient(60% 60% at 18% 22%, var(--ambient-a), transparent 70%),
+      radial-gradient(58% 58% at 84% 78%, var(--ambient-b), transparent 72%);
+    transform: translate3d(0, 0, 0);
+    animation: cedar-ambient-drift 18s var(--ease-in-out) infinite;
   }
 
   /* Interactive list/menu row with pointer-scoped hover (prevents sticky touch hover) */
@@ -57,6 +100,16 @@
     text-decoration-thickness: 1.5px;
     text-underline-offset: 3px;
     transition: background-color var(--dur-micro) var(--ease-out);
+  }
+
+  @media (forced-colors: active) {
+    .cedar-ambient-card {
+      border: 1px solid CanvasText;
+    }
+
+    .cedar-ambient-card::before {
+      display: none;
+    }
   }
 }
 
@@ -97,5 +150,10 @@
   .cedar-interactive-row,
   .cedar-source-highlight {
     transition: none;
+  }
+
+  .cedar-ambient-card::before {
+    animation: none;
+    transform: none;
   }
 }

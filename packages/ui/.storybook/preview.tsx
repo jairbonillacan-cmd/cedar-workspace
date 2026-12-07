@@ -8,19 +8,56 @@ import type { Decorator, Preview } from '@storybook/react';
 import { type ReactNode, useEffect } from 'react';
 
 type CedarTheme = 'light' | 'dark';
+type CedarPalette =
+  | 'oled'
+  | 'cedar'
+  | 'graphite'
+  | 'crimson'
+  | 'emerald'
+  | 'cobalt'
+  | 'violet'
+  | 'rose';
 
-function CedarStoryFrame({ theme, children }: { theme: CedarTheme; children: ReactNode }) {
+const VALID_PALETTES: ReadonlySet<string> = new Set<CedarPalette>([
+  'oled',
+  'cedar',
+  'graphite',
+  'crimson',
+  'emerald',
+  'cobalt',
+  'violet',
+  'rose',
+]);
+
+function resolvePalette(value: unknown): CedarPalette {
+  if (typeof value === 'string' && VALID_PALETTES.has(value)) {
+    return value as CedarPalette;
+  }
+  return 'oled';
+}
+
+function CedarStoryFrame({
+  theme,
+  palette,
+  children,
+}: {
+  theme: CedarTheme;
+  palette: CedarPalette;
+  children: ReactNode;
+}) {
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = theme;
+    root.dataset.palette = palette;
     root.style.colorScheme = theme;
     document.body.style.backgroundColor = 'var(--bg-canvas)';
     document.body.style.color = 'var(--text-primary)';
-  }, [theme]);
+  }, [theme, palette]);
 
   return (
     <div
       data-theme={theme}
+      data-palette={palette}
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
@@ -34,9 +71,10 @@ function CedarStoryFrame({ theme, children }: { theme: CedarTheme; children: Rea
 
 const withCedarTheme: Decorator = (Story, context) => {
   const theme: CedarTheme = context.globals.theme === 'dark' ? 'dark' : 'light';
+  const palette: CedarPalette = resolvePalette(context.globals.palette);
 
   return (
-    <CedarStoryFrame theme={theme}>
+    <CedarStoryFrame theme={theme} palette={palette}>
       <Story />
     </CedarStoryFrame>
   );
@@ -46,6 +84,7 @@ const preview: Preview = {
   decorators: [withCedarTheme],
   initialGlobals: {
     theme: 'light',
+    palette: 'oled',
   },
   globalTypes: {
     theme: {
@@ -54,8 +93,26 @@ const preview: Preview = {
         title: 'Tema',
         icon: 'mirror',
         items: [
-          { value: 'light', title: 'Claro — Papel Mate', icon: 'sun' },
-          { value: 'dark', title: 'Oscuro — OLED', icon: 'moon' },
+          { value: 'light', title: 'Claro — Mate suave', icon: 'sun' },
+          { value: 'dark', title: 'Oscuro — OLED puro', icon: 'moon' },
+        ],
+        dynamicTitle: true,
+      },
+    },
+    palette: {
+      description: 'Paleta curada de acento y ambiente de Cedar',
+      toolbar: {
+        title: 'Paleta',
+        icon: 'paintbrush',
+        items: [
+          { value: 'oled', title: 'OLED — Monocromo' },
+          { value: 'cedar', title: 'Cedar — Terracota' },
+          { value: 'graphite', title: 'Graphite — Pizarra' },
+          { value: 'crimson', title: 'Crimson — Coral' },
+          { value: 'emerald', title: 'Emerald — Botánico' },
+          { value: 'cobalt', title: 'Cobalt — Azul estudio' },
+          { value: 'violet', title: 'Violet — Amatista' },
+          { value: 'rose', title: 'Rose — Rosa estudio' },
         ],
         dynamicTitle: true,
       },

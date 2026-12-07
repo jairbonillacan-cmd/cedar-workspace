@@ -2,58 +2,89 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Versión** | 1.0 |
+| **Versión** | 2.0 |
 | **Fecha** | 2026-12-06 |
 | **Paquete objetivo** | `packages/ui` (React + TypeScript + Tailwind CSS v4 + Base UI/Radix + Motion) |
-| **Catálogo vivo** | Storybook (`@storybook/react-vite`) con `@storybook/addon-a11y` |
-| **Temas soportados (v1.0)** | **Claro (Papel Mate)** y **Oscuro (OLED Puro)** |
+| **Catálogo vivo** | Storybook (`@storybook/react-vite`) con `@storybook/addon-a11y`, selector de **Tema** y selector de **Paleta** |
+| **Temas soportados (v2.0)** | **Claro (Mate Suave)** y **Oscuro (OLED Puro)** × **8 paletas curadas** (`[data-palette]`) |
 
 ---
 
 ## 1. Dirección Creativa (Norte Visual)
 
 - **Producto:** Espacio personal de captura rápida (texto, voz, imágenes y PDFs) que convierte pensamientos sueltos en tareas, eventos de calendario y recordatorios suaves con un clic.
-- **Carácter:** Sereno, preciso y táctil (*calm, exact, tactile*).
-- **Mundo material:** Papel mate y tinta sobre un escritorio ordenado con luz natural (tema claro), o instrumentos de lectura nocturna sobre superficie OLED mate (tema oscuro).
+- **Carácter:** Aireado, minimalista, táctil y preciso (*airy, tactile, squircle-rounded minimalist*).
+- **Mundo material:** Superficies monocromas en mate suave con escalones tonales sin cajas duras (tema claro), o instrumentos nocturnos sobre negro OLED puro `#000000` (tema oscuro), complementados con superficies escarchadas invertidas (`.cedar-glass-inverted`) para menús de contexto flotantes y una malla ambiental muy sutil (`.cedar-ambient-card`) teñida por la paleta elegida.
 - **Momentos de riqueza visual:**
-  1. La cápsula de grabación/reproducción de voz y las tarjetas propuestas por la IA expandiéndose bajo la nota.
-  2. La vista de agenda donde los bloques de tiempo y el estado de disponibilidad respiran sin ruido visual.
-- **Detalle firma (*Signature*):** El **hilo de tinta cedro (`--accent`)** — un solo acento cálido usado con disciplina para iluminar la frase origen (`source_quote`) dentro de la nota al pasar sobre una tarea vinculada, marcar la hora actual en el calendario y señalar la grabación activa.
+  1. El morph táctil de círculo a squircle en iconos de navegación activos y orbes de paleta (`.cedar-morph-pill`).
+  2. La cápsula de grabación/reproducción de voz y las tarjetas propuestas por la IA revelándose con blur-reveal escalonado (`.cedar-flow-in`).
+  3. La vista de agenda donde los bloques de tiempo y la línea de hora actual respiran sin ruido visual.
+- **Detalle firma (*Signature*):** Superficies neutras ultra-limpias con una de **8 paletas curadas** (`oled` por defecto) que tiñe con disciplina el acento (`--accent`), el resaltado de frase origen (`source_quote` con `--accent-soft`) y la malla ambiental suave (`--ambient-a` / `--ambient-b`).
 
-> **Principio rector:** El *chrome* (navegación, bordes, botones neutros, fondos) siempre permanece silencioso. El contenido del usuario —sus notas, tareas y tiempo— es el protagonista.
+> **Principio rector:** El *chrome* (navegación, paneles base, botones neutros) permanece silencioso y libre de bordes pesados. El contenido del usuario —sus notas, tareas y tiempo— es siempre el protagonista.
 
 ---
 
-## 2. Tokens Semánticos de Color
+## 2. Tokens Semánticos de Color y Multi-Paleta
 
-Todos los colores se exponen como **CSS Custom Properties** en `:root` y `[data-theme="dark"]` (respetando `prefers-color-scheme` por defecto y permitiendo cambio manual). Se prohíben colores hexadecimales sueltos dentro de componentes.
+Todos los colores se exponen como **CSS Custom Properties** en `@layer theme` dentro de `packages/ui/src/styles/tokens.css`, soportando `:root` (sistema), `[data-theme="light"]`, `[data-theme="dark"]` y `[data-palette="..."]` en `<html>` (con resolución progresiva `light-dark()` y fallbacks completos + Forced Colors Mode). Se prohíben colores hexadecimales sueltos dentro de componentes.
 
-### Paleta Claro (Papel Mate) y Oscuro (OLED Puro)
+### Superficies Claro (Mate Suave) y Oscuro (OLED Puro)
 
 | Token semántico | Claro (`light`) | Oscuro (`dark` / OLED) | Uso |
 | :--- | :--- | :--- | :--- |
-| `--bg-canvas` | `#faf9f7` | `#000000` | Fondo base del viewport |
-| `--bg-surface` | `#ffffff` | `#0e0e10` | Panel principal (editor, tarjetas elevadas, modales) |
-| `--bg-surface-subtle` | `#f3f1ee` | `#161619` | Paneles secundarios, columnas, inputs, chips inactivos |
-| `--bg-surface-hover` | `#ebe8e3` | `#1f1f24` | Estado hover de filas, ítems de menú y botones neutros |
-| `--text-primary` | `#171615` | `#f2f1ef` | Títulos, cuerpo de notas, tareas activas |
-| `--text-secondary` | `#5c5853` | `#a19e99` | Subtítulos, descripciones, fechas, etiquetas |
-| `--text-muted` | `#8a857e` | `#6e6b66` | Placeholders, metadatos, contadores silenciosos |
-| `--border-subtle` | `color-mix(in srgb, #171615 7%, transparent)` | `color-mix(in srgb, #f2f1ef 8%, transparent)` | Divisores, bordes de tarjetas y campos |
-| `--border-strong` | `color-mix(in srgb, #171615 15%, transparent)` | `color-mix(in srgb, #f2f1ef 16%, transparent)` | Bordes en hover, botones secundarios, focus |
-| `--action-primary` | `#171615` | `#f2f1ef` | Botón primario (monocromo intencional) |
-| `--on-action-primary` | `#faf9f7` | `#09090b` | Texto/icono sobre botón primario |
-| `--accent` | `#b85324` | `#e07a47` | Detalle firma (cita origen, grabación activa, bloque actual) |
-| `--accent-soft` | `color-mix(in srgb, #b85324 12%, transparent)` | `color-mix(in srgb, #e07a47 16%, transparent)` | Fondo de resaltado `source_quote` y selecciones sutiles |
-| `--status-success` | `#237a4b` | `#4ade80` | Confirmaciones, sincronizado, completado |
-| `--status-warning` | `#a16207` | `#facc15` | Cuota cercana al límite, choque de horario |
+| `--bg-canvas` | `#fbf9fc` | `#000000` | Fondo base del viewport |
+| `--bg-surface` | `#ffffff` | `#101012` | Modales elevados, tarjetas flotantes, inputs limpios |
+| `--bg-surface-low` | `#f5f3f6` | `#101012` | Lienzo de nota, círculos de navegación, columnas kanban, ajustes (sin bordes duros) |
+| `--bg-surface-subtle` | `#f2f0f4` | `#141417` | Paneles secundarios y fondos atenuados |
+| `--bg-surface-high` | `#eceaef` | `#19191d` | Chips píldora, círculos en dark, rellenos hover |
+| `--bg-surface-hover` | `#eceaef` | `#1e1e23` | Estado hover de filas, menús y botones neutros |
+| `--bg-surface-highest` | `#e4e2e5` | `#28282d` | Controles secundarios presionados o elevados |
+| `--bg-glass-inverted` | `rgba(54, 54, 58, 0.84)` | `rgba(28, 28, 32, 0.88)` | Popovers y menús flotantes escarchados oscuros |
+| `--text-on-glass-inverted` | `#ffffff` | `#ffffff` | Texto e iconos sobre vidrio escarchado invertido |
+| `--border-glass-inverted` | `rgba(255, 255, 255, 0.14)` | `rgba(255, 255, 255, 0.14)` | Filete sutil de superficies escarchadas |
+| `--text-primary` | `#1b1b1e` | `#eceaef` | Títulos, cuerpo de notas, tareas activas |
+| `--text-secondary` | `#585a63` | `#a2a4ad` | Subtítulos, descripciones, fechas, etiquetas |
+| `--text-muted` | `#686a73` | `#8a8c96` | Placeholders y metadatos (WCAG AA ≥ 4.5:1 en todos los niveles de superficie) |
+| `--border-subtle` | `rgba(27, 27, 30, 0.08)` | `rgba(255, 255, 255, 0.09)` | Divisores finos y separadores suaves |
+| `--border-strong` | `rgba(27, 27, 30, 0.14)` | `rgba(255, 255, 255, 0.16)` | Bordes en hover y énfasis estructural |
+| `--border-control` | `#84868f` | `#74767f` | Contornos de controles e inputs (WCAG 1.4.11 ≥ 3:1 en todas las superficies) |
+| `--action-primary` | `#000000` | `#ffffff` | Botón primario (monocromo de máximo contraste) |
+| `--action-primary-hover` | `#222226` | `#e4e2e5` | Estado hover de acción primaria |
+| `--on-action-primary` | `#ffffff` | `#000000` | Texto e icono sobre botón primario |
+| `--status-success` | `#1b7844` | `#4ade80` | Confirmaciones, sincronizado, completado |
+| `--status-warning` | `#9a5b06` | `#facc15` | Cuota cercana al límite, choque de horario |
 | `--status-danger` | `#b91c1c` | `#f87171` | Errores de validación, borrado destructivo |
 
+### Elevación ambiental (Sombras)
+
+| Token | Claro (`light`) | Oscuro (`dark` / OLED) | Uso |
+| :--- | :--- | :--- | :--- |
+| `--shadow-soft` | `0 2px 12px rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(27, 27, 30, 0.06)` | `0 0 0 1px var(--border-subtle)` | Tarjetas elevadas, indicador de tab activo |
+| `--shadow-floating` | `0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04)` | `0 8px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--border-subtle)` | Popovers, dropdowns y controles flotantes |
+| `--shadow-modal` | `0 24px 64px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.06)` | `0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-strong)` | Modales, sheets y `.cedar-glass-inverted` |
+| `--shadow-pill` | `0 6px 24px rgba(0, 0, 0, 0.08)` | `0 8px 24px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--border-subtle)` | Dock móvil flotante y cápsulas |
+
+### 8 Paletas Curadas (`[data-palette="..."]`, por defecto `oled`)
+
+Cada paleta mantiene las superficies neutras completamente limpias y monocromas, y define 6 tokens sincronizados en Claro y OLED Oscuro: `--accent`, `--accent-hover`, `--accent-soft`, `--on-accent`, `--ambient-a` y `--ambient-b`.
+
+| Paleta (`data-palette`) | Carácter | `--accent` (Claro) | `--accent` (OLED) | `--on-accent` (Claro / OLED) |
+| :--- | :--- | :--- | :--- | :--- |
+| `oled` *(defecto)* | Monocromo + terciario violeta sutil | `#8b3fc7` | `#b46df0` | `#ffffff` / `#000000` |
+| `cedar` | Terracota cálida | `#b85324` | `#e07a47` | `#ffffff` / `#000000` |
+| `graphite` | Pizarra fría | `#4f5563` | `#9ba3b4` | `#ffffff` / `#000000` |
+| `crimson` | Rojo coral cálido | `#d13639` | `#f26b6e` | `#ffffff` / `#000000` |
+| `emerald` | Verde botánico | `#1b8045` | `#43c77a` | `#ffffff` / `#000000` |
+| `cobalt` | Azul estudio | `#2563eb` | `#609bff` | `#ffffff` / `#000000` |
+| `violet` | Amatista profunda | `#7c3aed` | `#a77bff` | `#ffffff` / `#000000` |
+| `rose` | Rosa estudio suave | `#bd3f7e` | `#ee7db5` | `#ffffff` / `#000000` |
+
 ### Reglas estrictas de color y profundidad
-- **Sin degradados de color en superficies ni texto degradado.** Tampoco se permiten *glows* neón, sombras de colores ni manchas radiales detrás del contenido.
-- **Profundidad en tema oscuro:** Exclusivamente por escalones de superficie (`#000000` → `#0e0e10` → `#161619` → `#1f1f24`) y líneas finas (`--border-subtle`), sin sombras difusas pesadas.
-- **Profundidad en tema claro:** Sombras neutras pequeñas y suaves únicamente en superficies flotantes (popovers, modales, dock móvil).
-- **Contraste mínimo:** WCAG AA ≥ 4.5:1 en todo texto y ≥ 3:1 en controles interactivos.
+- **Sin AI slop:** Se prohíben texto degradado, brillos neón, sombras de colores saturados, iconos emoji o adornos chillones. La malla ambiental suave (`.cedar-ambient-card`) es únicamente un velo radial contenido sobre `--bg-surface-low` usando `--ambient-a` y `--ambient-b`.
+- **Paneles aireados sin cajas rígidas:** Priorizar separación por escalón tonal (`--bg-canvas` → `--bg-surface-low` → `--bg-surface`) antes que acumular bordes sólidos.
+- **Profundidad en tema oscuro:** Escalones limpios (`#000000` → `#101012` → `#141417` → `#19191d` → `#28282d`) con filetes finos `--border-subtle` / `--border-strong`.
+- **Contraste y Forced Colors:** WCAG AA ≥ 4.5:1 en todo texto y botones `--accent` (`--on-accent`), ≥ 3:1 en controles (`--border-control`) y mapeo completo a colores del sistema en `@media (forced-colors: active)`.
 
 ---
 
@@ -84,117 +115,128 @@ Toda la escala tipográfica utiliza `rem` (nunca `px` fijos) para respetar las p
 
 ---
 
-## 4. Espaciado, Radios Anidados e Iconografía
+## 4. Espaciado, Geometría Squircle e Iconografía
 
 ### Grilla de espaciado (base `4px` / `0.25rem`)
 - Todo `padding`, `margin` y `gap` debe ser múltiplo de `4px` (`4, 8, 12, 16, 20, 24, 32, 40, 48`). Se permite un paso de `2px` solo para micro-ajustes dentro de controles compactos.
 - **Densidad consistente:**
-  - Ítems de navegación: altura `36px` (`2.25rem`), gap `4px`.
-  - Tarjetas y bloques internos: padding `16px`–`20px`.
+  - Objetivos táctiles mínimos: `44px` (`--tap-target-min: 2.75rem`) en punteros táctiles.
+  - Tarjetas y paneles de nota: padding `16px`–`24px`.
   - Márgenes exteriores de página: `24px` en escritorio, `16px` en móvil.
 
-### Regla de radios anidados (*Nested Radius*)
+### Geometría Squircle Generosa y Radios Anidados
 Cuando un elemento redondeado vive dentro de otro contenedor redondeado:
 
 $$\text{radio}_{\text{interno}} = \max(4\text{px},\ \text{radio}_{\text{externo}} - \text{padding})$$
 
-| Elemento | Token | Valor |
+| Token semántico | Valor | Uso |
 | :--- | :--- | :--- |
-| Controles pequeños, checkboxes, keycaps | `--radius-sm` | `6px` – `8px` |
-| Botones, inputs, filas seleccionables | `--radius-md` | `10px` – `12px` |
-| Tarjetas de tareas, propuestas IA, popovers | `--radius-lg` | `16px` |
-| Panel del editor, modales, sheets | `--radius-xl` | `20px` – `24px` |
-| Chips de estado, avatares, dock móvil, tabs pill | `--radius-full` | `9999px` |
+| `--radius-modal` | `2rem` (`32px`) | Modales y hojas flotantes amplias |
+| `--radius-surface` | `1.75rem` (`28px`) | Lienzo de nota, popovers, `.cedar-glass-inverted`, `.cedar-ambient-card` |
+| `--radius-card` | `1.25rem` (`20px`) | Tarjetas de tareas, propuestas IA, columnas kanban, menús |
+| `--radius-input` | `1rem` (`16px`) | Campos de texto, inputs flotantes y orbes de paleta activos |
+| `--radius-control` | `0.875rem` (`14px`) | Botones táctiles e iconos de navegación en estado activo |
+| `--radius-pill` | `9999px` | Chips, switches, tabs segmentadas, dock móvil y avatares |
+
+Se conservan los tokens base `--radius-xs` (`4px`), `--radius-sm` (`8px`), `--radius-md` (`10px`), `--radius-lg` (`16px`), `--radius-xl` (`20px`), `--radius-full` (`9999px`), `--radius-outer` y `--radius-inner` para compatibilidad completa.
 
 ### Iconografía
 - **Set único:** **Lucide Icons** (`lucide-react`).
 - **Tamaño y trazo consistentes:** `16px` (controles/chips/listas) o `18px` (navegación/toolbar), siempre con `strokeWidth={1.5}`.
-- **Color:** Heredan `--text-secondary` o `--text-muted` (cambian a `--text-primary` en estado activo). **Prohibido usar emojis como iconos de interfaz.**
+- **Color:** Heredan `--text-secondary` o `--text-muted` (cambian a `--text-primary` o `--on-action-primary` en estado activo). **Prohibido usar emojis como iconos de interfaz.**
 
 ---
 
-## 5. Lenguaje de Movimiento y Animaciones
+## 5. Lenguaje de Movimiento (Blur-Reveal y Spring-Morph)
 
-Basado en ingeniería de diseño táctil (*Emil Kowalski* + *transitions.dev* + *Modern Web Guidance*): **cada animación debe tener un propósito claro (continuidad espacial, confirmación de estado o guía visual)**.
+Basado en ingeniería de diseño táctil (*Emil Kowalski* + *transitions.dev* + *Modern Web Guidance*): **cada animación comunica continuidad espacial, respuesta física o confirmación de estado sin ralentizar flujos frecuentes**.
 
 ### Matriz de decisión por frecuencia
 | Frecuencia de uso | Regla | Ejemplos en Cedar |
 | :--- | :--- | :--- |
-| **100+ veces/día** (atajos de teclado) | **Sin animación (0 ms)** | Abrir `Cmd/Ctrl+K`, foco al compositor con `N`, navegar lista con flechas |
-| **Decenas de veces/día** | **Ultra-rápida (≤ 150 ms)** | Hover en filas, `:active` en botones (`scale(0.97)`), resaltar `source_quote` |
-| **Ocasional** | **Calibrada (180–280 ms)** | Abrir/cerrar modales, desplegar propuestas IA, tabs deslizantes, toasts, checkboxes |
-| **Poco frecuente** | **Con carácter (280–360 ms)** | Morph de detalle de tarea, reordenar lista, cambio de estado de grabación |
+| **100+ veces/día** (atajos de teclado) | **Sin animación (`0ms` / `.cedar-no-motion`)** | Abrir `Cmd/Ctrl+K`, foco al compositor con `N`, navegar lista con flechas |
+| **Decenas de veces/día** | **Táctil inmediata (`120–160ms`)** | Hover en filas, squash `:active` (`scaleX(0.96) scaleY(0.94)`), resaltar `source_quote`, salidas rápidas |
+| **Ocasional** | **Spring calibrado (`280–300ms`)** | Morph de icono de navegación o orbe (`.cedar-morph-pill`), pop blur+spring de modales y popovers, checkbox stroke-draw |
+| **Poco frecuente** | **Blur-reveal fluido (`380ms` + `45ms` stagger)** | Entrada escalonada de vistas, tarjetas de propuestas IA (`.cedar-flow-in`), cambio de estado de grabación |
 
-### Tokens de movimiento (CSS)
+### Tokens de movimiento (`packages/ui/src/styles/motion.css`)
 ```css
 :root {
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);        /* Entradas, salidas y feedback */
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);    /* Movimiento en pantalla / tabs */
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);     /* Drawers y sheets móviles */
-  --dur-instant: 120ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);         /* Salidas rápidas y feedback */
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);     /* Movimientos simétricos */
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);      /* Drawers y sheets móviles */
+  --ease-spring: cubic-bezier(0.38, 0.49, 0, 1.38);   /* Morph círculo ↔ squircle */
+  --ease-spring-soft: cubic-bezier(0.34, 1.28, 0.64, 1); /* Spring pop y retorno táctil */
+  --ease-flow: cubic-bezier(0.25, 0.1, 0.25, 1);      /* Blur-reveal suave */
+
+  --dur-none: 0ms;
+  --dur-micro: 120ms;
   --dur-fast: 160ms;
   --dur-base: 220ms;
   --dur-slow: 300ms;
+  --dur-spring: 300ms;
+  --dur-flow: 380ms;
 }
 ```
 
+### Primitivas CSS oficiales (`@layer components`)
+- `.cedar-flow-in`: entrada blur-reveal desde `opacity: 0; filter: blur(12px); transform: translateY(12px) scale(0.985)` hasta reposo en `380ms var(--ease-flow) both`, con `animation-delay: calc(var(--stagger-index, 0) * 45ms)`.
+- `.cedar-spring-pop`: entrada desde `opacity: 0; filter: blur(8px); transform: scale(0.93)` hasta `scale(1)` en `300ms var(--ease-spring-soft) both`.
+- `.cedar-morph-pill`: transición explícita de `border-radius` y `transform` (`280ms var(--ease-spring)`) junto con `background-color` y `color` (`140ms var(--ease-out)`), impulsando el morph de círculo `50%` a squircle `14px` (navegación) o `16px` (orbes de paleta).
+- `.cedar-pressable`: compresión táctil `transform: scaleX(0.96) scaleY(0.94)` en `:active` (`120ms var(--ease-out)`) con retorno elástico (`300ms var(--ease-spring-soft)`).
+- `.cedar-modal-pop` y `.cedar-popover-pop`: apertura blur+spring desde `filter: blur(6px)` y `scale(0.95)` (nunca `scale(0)`), y cierre limpio con `--ease-out` sin rebote.
+- `.cedar-glass-inverted`: superficie oscura translúcida escarchada (`backdrop-filter: blur(22px) saturate(1.4)` con fallback opaco).
+- `.cedar-ambient-card`: malla radial suave de `--ambient-a` y `--ambient-b` sobre `--bg-surface-low` con deriva lenta por `transform` (desactivada bajo `prefers-reduced-motion: reduce` y `forced-colors: active`).
+
 ### Reglas técnicas obligatorias de animación
-1. **Nunca usar `transition: all`.** Declarar propiedades explícitas (`transform`, `opacity`, `background-color`, `border-color`, `color`, `filter`).
-2. **Nunca escalar desde `scale(0)`.** Las entradas usan `scale(0.96)` + `opacity: 0` (opcionalmente un `blur(4px)` sutil en paneles/tarjetas IA).
-3. **Presión táctil en botones:** Todo botón interactivo responde con `transform: scale(0.97)` en `:active` (`120ms var(--ease-out)`).
-4. **Origen espacial:** Los dropdowns y popovers escalan desde su disparador (`transform-origin` anclado); los modales escalan centrados.
-5. **División de herramientas:**
-   - **CSS puro (`transitions.dev`):** `tabs-sliding`, `checkbox-check`, `toggle`, `menu-dropdown`, `modal`, `panel-reveal`, `thinking-states`, `toast`, `banner-stacking`, `error-state-shake`, `skeleton-reveal`, `icon-swap`.
-   - **Motion (`motion/react`):** Transiciones FLIP compartidas (`layoutId` para píldora activa y apertura de tarjeta → detalle) y gestos de arrastre en tareas/kanban.
-6. **Accesibilidad obligatoria:** Todo bloque animado incluye `@media (prefers-reduced-motion: reduce)` reduciendo desplazamientos/desenfoques a fundidos simples o 0 ms.
+1. **Nunca usar `transition: all`.** Declarar propiedades explícitas (`transform`, `opacity`, `filter`, `border-radius`, `background-color`, `border-color`, `color`).
+2. **Nunca escalar desde `scale(0)`.** Toda superficie entra desde `0.93`–`0.985` + `opacity: 0`.
+3. **Origen espacial:** Los dropdowns y popovers escalan desde su disparador (`transform-origin` anclado); los modales escalan centrados.
+4. **División de herramientas:**
+   - **CSS puro:** `.cedar-flow-in`, `.cedar-spring-pop`, `.cedar-morph-pill`, `.cedar-pressable`, `.cedar-popover-pop`, `.cedar-modal-pop`, `.cedar-check-draw`, `.cedar-shake`, `.cedar-shimmer`, `.cedar-shimmer-text`.
+   - **Motion (`motion/react`):** Transiciones FLIP compartidas (`layoutId` para píldora activa en `SegmentedTabs` y apertura de detalle) y gestos de arrastre táctil.
+5. **Accesibilidad obligatoria:** `@media (prefers-reduced-motion: reduce)` elimina desenfoques, escalas, rebotes, deriva ambiental y retrasos de stagger, conservando únicamente fundidos breves de opacidad (`120ms`) o transiciones de color.
 
 ---
 
 ## 6. Arquitectura de Layout y Responsive
 
 ### Escritorio (`≥ 768px`)
-- **Riel lateral limpio:** Barra izquierda compacta (`64px` iconos con tooltip o `220px` expandible con botón discreto) con 4 destinos principales: **Notas**, **Tareas**, **Calendario** y **Búsqueda (`Cmd+K`)** + acceso inferior a **Bandeja de avisos**, **Uso/Créditos** y **Ajustes**.
+- **Riel lateral limpio:** Barra izquierda compacta con iconos circulares en `--bg-surface-low` que se transforman en squircles de `14px` (`.cedar-morph-pill`) al activarse: **Notas**, **Tareas**, **Calendario** y **Búsqueda (`Cmd+K`)** + acceso inferior a **Bandeja de avisos**, **Uso/Créditos** y **Ajustes**.
 - **Vista Notas (pantalla principal *Notes-first*):**
-  - Distribución partida adaptable: **Editor de nota rápida** a la izquierda (libre, sin bordes pesados, barra superior mínima con micrófono, adjuntar imagen/PDF, toggle IA y punto sutil de guardado) + **Panel contextual derecho** con **Propuestas IA** (tarjetas en estado `proposed` con *Aceptar todo*) y **Tareas/Eventos vinculados** a esa nota (hover ilumina `source_quote` en el texto).
-- **Vista Tareas:** Conmutador **Lista ↔ Tablero** con filtros limpios (*Hoy*, *Próximas*, *En mente*, *Completadas*).
+  - Distribución partida adaptable: **Editor de nota rápida** en superficie mate sin bordes duros (`--bg-surface-low`, `--radius-surface`) + **Panel contextual derecho** con **Propuestas IA** y **Tareas/Eventos vinculados** (hover ilumina `source_quote` con `--accent-soft`).
+- **Vista Tareas:** Conmutador **Lista ↔ Tablero** con columnas suaves en `--bg-surface-low` y filtros píldora.
 - **Vista Calendario:** Vistas **Día / Semana / Agenda** con eventos internos + Google Calendar y línea de hora actual en `--accent`.
 
 ### Móvil PWA (`< 768px`)
 - Contenido a **1 columna** optimizado para el pulgar.
-- **Dock inferior flotante** (`position: sticky/fixed`, `border-radius: 9999px`, `env(safe-area-inset-bottom)`) con 4 iconos + botón circular dedicado de **Captura rápida (texto/voz)**.
+- **Dock inferior flotante** (`border-radius: var(--radius-pill)`, `box-shadow: var(--shadow-pill)`, `env(safe-area-inset-bottom)`) con 4 iconos + botón circular dedicado de **Captura rápida (texto/voz)**.
 - **Zoom habilitado:** Prohibido `user-scalable=no` en el `<meta name="viewport">`.
 
 ---
 
 ## 7. Inventario de Componentes Atómicos (`packages/ui` + Storybook)
 
-Cada componente listado aquí vive en `packages/ui/src/` con su historia correspondiente `*.stories.tsx` verificada en **Claro**, **Oscuro OLED**, **Móvil (390px)** y **`@storybook/addon-a11y`**:
+Cada componente en `packages/ui/src/` incluye su historia `*.stories.tsx` verificable desde la barra superior de Storybook en **Claro / Oscuro OLED**, en cualquiera de las **8 paletas**, en **Móvil (390px)** y con cero alertas en **`@storybook/addon-a11y`**:
 
 ### Átomos (`packages/ui/src/atoms/`)
-- `Button` (variantes: `primary`, `secondary`, `ghost`, `danger`; tamaños: `sm`, `md`, `lg`; con estado `loading` y `:active scale(0.97)`).
-- `IconButton` (siempre con `aria-label` obligatorio y `Tooltip` opcional).
-- `Badge` / `Chip` (etiquetas, fecha, prioridad, estado de sincronización; tonos neutros y semánticos atenuados).
-- `Input` / `Textarea` (etiqueta clara, mensaje de error accesible con `error-state-shake` en fallo).
-- `Checkbox` (animación stroke-draw de `transitions.dev`).
-- `Toggle` (interruptor táctil para *Planear con IA* y ajustes).
+- `Button` (variantes: `primary`, `secondary`, `ghost`, `accent`, `danger`; tamaños: `sm`, `md`, `lg`; `pill` opcional y squash táctil).
+- `IconButton` (siempre con `aria-label` obligatorio; soporte `squircle` / `circle` con morph activo).
+- `Badge` / `Chip` (píldoras suaves en `--bg-surface-high` y tonos semánticos atenuados).
+- `Input` / `Textarea` (radio `--radius-input`, variante `floating` opcional y `.cedar-shake` en error).
+- `Checkbox` (squircle con `.cedar-check-draw`).
+- `Toggle` (interruptor píldora táctil para *Planear con IA* y ajustes).
 - `Kbd` (teclas de atajo en `Geist Mono`, ej. `Ctrl` `K`).
-- `Skeleton` y `ThinkingStatus` (indicador silencioso de procesamiento IA con `shimmer-text` sin brillos exagerados).
+- `Skeleton` y `ThinkingStatus` (indicador silencioso con `.cedar-shimmer` y `.cedar-shimmer-text`).
 
 ### Moléculas (`packages/ui/src/molecules/`)
-- `SegmentedTabs` (control segmentado con píldora deslizante).
-- `DropdownMenu` y `Popover` (primitivos accesibles Base UI/Radix con origen anclado).
-- `ModalDialog` y `BottomSheet` (modal centrado en escritorio, sheet arrastrable en móvil).
-- `ToastStack` (notificaciones apiladas con acción rápida *Deshacer* y regiones `aria-live`).
+- `SegmentedTabs` (pista píldora con indicador deslizante `layoutId` horizontal o vertical).
+- `DropdownMenu` y `Popover` (primitivos accesibles con variante opcional `glass-inverted` y apertura blur+spring).
+- `ModalDialog` y `BottomSheet` (modal `--radius-modal` centrado en escritorio, sheet arrastrable en móvil).
+- `ToastStack` (notificaciones apiladas con acción *Deshacer* y regiones `aria-live`).
 - `VoiceCapsule` (grabación con temporizador `tabular-nums` hasta `05:00`, onda minimalista y reproductor integrado).
 - `AttachmentCard` (vista previa de imagen o PDF adjunto con estado de subida/análisis).
 - `CreditMeter` (barra discreta de créditos disponibles y enlace al desglose de actividad).
-
-### Organismos (`packages/ui/src/organisms/` — compuestos sobre átomos/moléculas)
-- `NoteEditorShell` (editor de texto, toolbar mínima, adjuntos, toggle IA y resaltado de `source_quote`).
-- `AiProposalTray` (bandeja de tarjetas propuestas con *Aceptar todo*, editar individual y descartar).
-- `TaskRow` y `TaskDetailModal` (checkbox, chips, subtareas anidadas con línea guía, hover vinculado a `source_quote`).
-- `AiActivityModal` (transparencia de ejecuciones recientes: reconciliación incremental, créditos usados y acciones).
-- `AppShell` (riel escritorio + dock móvil + paleta de comandos).
 
 ---
 
@@ -202,7 +244,7 @@ Cada componente listado aquí vive en `packages/ui/src/` con su historia corresp
 
 - **Sin signos de exclamación (`!`)** en textos de interfaz.
 - **Sin palabras vacías o hype:** prohibido usar *"mágico"*, *"potenciado por IA"*, *"revoluciona"*, *"increíble"* o badges tipo `Nuevo ✨`.
-- **Etiquetas breves y concretas:** `Buscar` (no `Busca cualquier cosa...`), `Hoy` (no `¡Bienvenido de nuevo! 👋`).
+- **Etiquetas breves y concretas:** `Buscar` (no `Busca cualquier cosa...`), `Hoy` (no `¡Bienvenido de nuevo!`).
 - **Sin punto final** en títulos, botones, etiquetas o captions cortos; solo párrafos de varias oraciones llevan punto final.
 - **Estados vacíos útiles:** Explican en una línea tranquila qué aparece ahí y ofrecen una única acción directa.
-- **Foco visible obligatorio:** Todo elemento interactivo conserva un anillo `:focus-visible` limpio (`2px solid var(--border-strong)` o `var(--accent)` con `outline-offset: 2px`).
+- **Foco visible obligatorio:** Todo elemento interactivo conserva un anillo `:focus-visible` limpio (`var(--focus-ring)` con `var(--focus-ring-offset)`).

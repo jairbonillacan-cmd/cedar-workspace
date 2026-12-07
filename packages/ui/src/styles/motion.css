@@ -5,6 +5,9 @@
     --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
     --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-spring: cubic-bezier(0.38, 0.49, 0, 1.38);
+    --ease-spring-soft: cubic-bezier(0.34, 1.28, 0.64, 1);
+    --ease-flow: cubic-bezier(0.25, 0.1, 0.25, 1);
     --ease-linear: linear;
 
     /* ── Duration scale (frequency-calibrated) ─────────────────── */
@@ -14,14 +17,21 @@
     --dur-fast: 160ms;
     --dur-base: 220ms;
     --dur-slow: 300ms;
+    --dur-spring: 300ms;
+    --dur-flow: 380ms;
     --dur-shimmer: 2000ms;
 
-    /* ── Motion scales & distances (subtle enter scale) ───────── */
+    /* ── Motion scales, blur & stagger steps (subtle enter scale) */
     --scale-press: 0.97;
     --scale-popover: 0.95;
-    --scale-modal: 0.96;
+    --scale-modal: 0.95;
+    --scale-spring-pop: 0.93;
     --scale-tooltip: 0.98;
     --blur-subtle: 2px;
+    --blur-pop: 6px;
+    --blur-spring: 8px;
+    --blur-flow: 12px;
+    --stagger-step: 45ms;
 
     /* Error shake legs (80 + 60 + 80 + 60 = 280ms) */
     --shake-distance: 6px;
@@ -36,7 +46,45 @@
   }
 }
 
-/* ── GPU-composited keyframes (transform / opacity / clip-path) ── */
+/* ── GPU-composited keyframes (transform / opacity / filter) ───── */
+@keyframes cedar-flow-in {
+  from {
+    opacity: 0;
+    filter: blur(var(--blur-flow));
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+@keyframes cedar-spring-pop {
+  from {
+    opacity: 0;
+    filter: blur(var(--blur-spring));
+    transform: scale(var(--scale-spring-pop));
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes cedar-ambient-drift {
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+}
+
 @keyframes cedar-shake {
   0% {
     transform: translateX(0);
@@ -98,10 +146,12 @@
 @keyframes cedar-popover-in {
   from {
     opacity: 0;
+    filter: blur(var(--blur-pop));
     transform: scale(var(--scale-popover));
   }
   to {
     opacity: 1;
+    filter: blur(0);
     transform: scale(1);
   }
 }
@@ -109,10 +159,12 @@
 @keyframes cedar-popover-out {
   from {
     opacity: 1;
+    filter: blur(0);
     transform: scale(1);
   }
   to {
     opacity: 0;
+    filter: blur(var(--blur-pop));
     transform: scale(var(--scale-popover));
   }
 }
@@ -120,10 +172,12 @@
 @keyframes cedar-modal-in {
   from {
     opacity: 0;
+    filter: blur(var(--blur-pop));
     transform: scale(var(--scale-modal));
   }
   to {
     opacity: 1;
+    filter: blur(0);
     transform: scale(1);
   }
 }
@@ -131,10 +185,12 @@
 @keyframes cedar-modal-out {
   from {
     opacity: 1;
+    filter: blur(0);
     transform: scale(1);
   }
   to {
     opacity: 0;
+    filter: blur(var(--blur-pop));
     transform: scale(var(--scale-modal));
   }
 }
@@ -164,10 +220,12 @@
 @keyframes cedar-toast-in {
   from {
     opacity: 0;
+    filter: blur(var(--blur-subtle));
     transform: translateY(12px) scale(var(--scale-press));
   }
   to {
     opacity: 1;
+    filter: blur(0);
     transform: translateY(0) scale(1);
   }
 }
@@ -175,24 +233,59 @@
 @keyframes cedar-toast-out {
   from {
     opacity: 1;
+    filter: blur(0);
     transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
+    filter: blur(var(--blur-subtle));
     transform: translateY(8px) scale(var(--scale-press));
   }
 }
 
 @layer components {
-  /* Tactile button/control press feedback */
+  /* Signature blur-reveal entrance with optional stagger (--stagger-index) */
+  .cedar-flow-in {
+    animation: cedar-flow-in var(--dur-flow) var(--ease-flow) both;
+    animation-delay: calc(var(--stagger-index, 0) * var(--stagger-step));
+  }
+
+  /* Signature blur + spring scale pop entrance (subtle enter scale) */
+  .cedar-spring-pop {
+    animation: cedar-spring-pop var(--dur-spring) var(--ease-spring-soft) both;
+    animation-delay: calc(var(--stagger-index, 0) * var(--stagger-step));
+  }
+
+  /* Circle <-> squircle spring morph for nav controls and palette orbs */
+  .cedar-morph-pill {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-radius 280ms var(--ease-spring), transform 280ms var(--ease-spring),
+      background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  /* Tactile active squash with spring release */
   .cedar-pressable {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: transform var(--dur-micro) var(--ease-out);
+    transition: transform var(--dur-spring) var(--ease-spring-soft);
   }
 
   .cedar-pressable:active:not(:disabled, [aria-disabled="true"]) {
-    transform: scale(var(--scale-press));
+    transform: scaleX(0.96) scaleY(0.94);
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+
+  /* Preserve spring border-radius/color transitions when combined with .cedar-pressable */
+  .cedar-morph-pill.cedar-pressable {
+    transition: border-radius 280ms var(--ease-spring), transform var(--dur-spring)
+      var(--ease-spring-soft), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  .cedar-morph-pill.cedar-pressable:active:not(:disabled, [aria-disabled="true"]) {
+    transition: border-radius 280ms var(--ease-spring), transform var(--dur-micro) var(--ease-out),
+      background-color 140ms var(--ease-out), color 140ms var(--ease-out);
   }
 
   /* Validation / error state shake (replay by removing -> reflow -> re-adding) */
@@ -278,7 +371,7 @@
     animation: cedar-overlay-out var(--dur-fast) var(--ease-out) forwards;
   }
 
-  /* Origin-aware popover / dropdown pop (scale 0.95 -> 1) */
+  /* Origin-aware popover / dropdown blur+spring pop (scale 0.95 -> 1) */
   .cedar-popover-pop {
     transform-origin: var(
       --cedar-transform-origin,
@@ -313,31 +406,31 @@
 
   .cedar-popover-pop[data-state="open"],
   .cedar-popover-pop.is-open {
-    animation: cedar-popover-in var(--dur-base) var(--ease-out) forwards;
-    will-change: transform, opacity;
+    animation: cedar-popover-in var(--dur-spring) var(--ease-spring-soft) forwards;
+    will-change: transform, opacity, filter;
   }
 
   .cedar-popover-pop[data-state="closed"],
   .cedar-popover-pop.is-closing {
     animation: cedar-popover-out var(--dur-fast) var(--ease-out) forwards;
-    will-change: transform, opacity;
+    will-change: transform, opacity, filter;
   }
 
-  /* Centered modal pop (scale 0.96 -> 1) */
+  /* Centered modal blur+spring pop (scale 0.95 -> 1) */
   .cedar-modal-pop {
     transform-origin: center;
   }
 
   .cedar-modal-pop[data-state="open"],
   .cedar-modal-pop.is-open {
-    animation: cedar-modal-in var(--dur-base) var(--ease-out) forwards;
-    will-change: transform, opacity;
+    animation: cedar-modal-in var(--dur-spring) var(--ease-spring-soft) forwards;
+    will-change: transform, opacity, filter;
   }
 
   .cedar-modal-pop[data-state="closed"],
   .cedar-modal-pop.is-closing {
     animation: cedar-modal-out var(--dur-fast) var(--ease-out) forwards;
-    will-change: transform, opacity;
+    will-change: transform, opacity, filter;
   }
 
   /* Mobile bottom sheet slide (percentage translateY adapts to sheet height) */
@@ -356,7 +449,7 @@
   /* Toast rise and fade */
   .cedar-toast-motion[data-state="open"],
   .cedar-toast-motion.is-open {
-    animation: cedar-toast-in var(--dur-slow) var(--ease-out) forwards;
+    animation: cedar-toast-in var(--dur-slow) var(--ease-spring-soft) forwards;
   }
 
   .cedar-toast-motion[data-state="closed"],
@@ -375,6 +468,20 @@
 
 /* ── Mandatory reduced-motion override ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
+  .cedar-flow-in,
+  .cedar-spring-pop {
+    animation: cedar-overlay-in var(--dur-micro) ease both;
+    animation-delay: 0ms;
+    filter: none;
+    transform: none;
+  }
+
+  .cedar-morph-pill,
+  .cedar-morph-pill.cedar-pressable,
+  .cedar-morph-pill.cedar-pressable:active:not(:disabled, [aria-disabled="true"]) {
+    transition: background-color var(--dur-micro) ease, color var(--dur-micro) ease;
+  }
+
   .cedar-pressable {
     transition: none;
   }
@@ -411,6 +518,7 @@
   .cedar-toast-motion[data-state="open"],
   .cedar-toast-motion.is-open {
     animation: cedar-overlay-in var(--dur-micro) ease forwards;
+    filter: none;
     transform: none;
   }
 
@@ -425,6 +533,7 @@
   .cedar-toast-motion[data-state="closed"],
   .cedar-toast-motion.is-closing {
     animation: cedar-overlay-out var(--dur-micro) ease forwards;
+    filter: none;
     transform: none;
   }
 }
