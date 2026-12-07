@@ -1,7 +1,7 @@
 @layer components {
   .cedar-skeleton {
     display: block;
-    background-color: var(--bg-surface-subtle);
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     user-select: none;
     pointer-events: none;
   }
@@ -15,8 +15,7 @@
   .cedar-skeleton--rect {
     inline-size: 100%;
     block-size: 5rem;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card, 1.25rem);
   }
 
   .cedar-skeleton--circle {

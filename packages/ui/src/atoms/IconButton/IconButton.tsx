@@ -4,12 +4,15 @@ import './IconButton.css';
 
 export type IconButtonVariant = 'ghost' | 'secondary' | 'danger';
 export type IconButtonSize = 'sm' | 'md' | 'lg';
+export type IconButtonShape = 'squircle' | 'circle';
 
 export interface IconButtonProps
   extends Omit<ComponentPropsWithRef<'button'>, 'aria-label' | 'children'> {
   'aria-label': string;
   variant?: IconButtonVariant;
   size?: IconButtonSize;
+  shape?: IconButtonShape;
+  active?: boolean;
   loading?: boolean;
   icon?: ReactNode;
   children?: ReactNode;
@@ -19,6 +22,8 @@ export function IconButton({
   'aria-label': ariaLabel,
   variant = 'ghost',
   size = 'md',
+  shape = 'squircle',
+  active = false,
   loading = false,
   disabled = false,
   type = 'button',
@@ -40,10 +45,14 @@ export function IconButton({
       data-loading={loading ? 'true' : undefined}
       data-variant={variant}
       data-size={size}
+      data-shape={shape}
+      data-active={active ? 'true' : undefined}
       className={cn(
         'cedar-icon-button',
         `cedar-icon-button--${variant}`,
         `cedar-icon-button--${size}`,
+        `cedar-icon-button--${shape}`,
+        active && 'cedar-icon-button--active',
         className,
       )}
       {...rest}

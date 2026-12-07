@@ -13,6 +13,7 @@ export interface SegmentedTabOption<T extends string = string> {
 }
 
 export type SegmentedTabsSize = 'sm' | 'md';
+export type SegmentedTabsOrientation = 'horizontal' | 'vertical';
 
 export interface SegmentedTabsProps<T extends string = string>
   extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange'> {
@@ -20,6 +21,7 @@ export interface SegmentedTabsProps<T extends string = string>
   value: T;
   onValueChange: (value: T) => void;
   size?: SegmentedTabsSize;
+  orientation?: SegmentedTabsOrientation;
   fullWidth?: boolean;
   layoutId?: string;
   idPrefix?: string;
@@ -27,8 +29,9 @@ export interface SegmentedTabsProps<T extends string = string>
 
 const SPRING_TRANSITION = {
   type: 'spring' as const,
-  stiffness: 460,
-  damping: 34,
+  stiffness: 420,
+  damping: 30,
+  mass: 0.9,
 };
 
 const INSTANT_TRANSITION = {
@@ -40,6 +43,7 @@ export function SegmentedTabs<T extends string = string>({
   value,
   onValueChange,
   size = 'md',
+  orientation = 'horizontal',
   fullWidth = false,
   layoutId,
   idPrefix,
@@ -88,13 +92,15 @@ export function SegmentedTabs<T extends string = string>({
     }
 
     let nextIndex: number | undefined;
+    const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
+    const prevKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
 
     switch (event.key) {
-      case 'ArrowRight': {
+      case nextKey: {
         nextIndex = enabledIndices[(currentEnabledPos + 1) % enabledIndices.length];
         break;
       }
-      case 'ArrowLeft': {
+      case prevKey: {
         nextIndex =
           enabledIndices[(currentEnabledPos - 1 + enabledIndices.length) % enabledIndices.length];
         break;
@@ -120,10 +126,12 @@ export function SegmentedTabs<T extends string = string>({
   return (
     <div
       role="tablist"
-      aria-orientation="horizontal"
+      aria-orientation={orientation}
+      data-orientation={orientation}
       className={cn(
         'cedar-segmented-tabs',
         `cedar-segmented-tabs--${size}`,
+        `cedar-segmented-tabs--${orientation}`,
         fullWidth && 'cedar-segmented-tabs--full',
         className,
       )}

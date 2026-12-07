@@ -74,4 +74,26 @@ describe('IconButton', () => {
     const isRequired: HasRequiredAriaLabel = true;
     expect(isRequired).toBe(true);
   });
+
+  it('supports optional shape and active props for circle-to-squircle morphing', () => {
+    const { rerender } = render(
+      <IconButton aria-label="Menú lateral" variant="secondary">
+        <span />
+      </IconButton>,
+    );
+    let button = screen.getByRole('button', { name: 'Menú lateral' });
+    expect(button).toHaveAttribute('data-shape', 'squircle');
+    expect(button).toHaveClass('cedar-icon-button--squircle');
+    expect(button).not.toHaveAttribute('data-active');
+
+    rerender(
+      <IconButton aria-label="Menú lateral" variant="secondary" shape="circle" active>
+        <span />
+      </IconButton>,
+    );
+    button = screen.getByRole('button', { name: 'Menú lateral' });
+    expect(button).toHaveAttribute('data-shape', 'circle');
+    expect(button).toHaveAttribute('data-active', 'true');
+    expect(button).toHaveClass('cedar-icon-button--circle', 'cedar-icon-button--active');
+  });
 });

@@ -1,28 +1,106 @@
+@keyframes cedar-popover-blur-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes cedar-popover-blur-out {
+  from {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(4px);
+    transform: scale(0.95);
+  }
+}
+
+@keyframes cedar-popover-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cedar-popover-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @layer components {
   .cedar-popover-content {
     z-index: var(--z-popover);
-    border-radius: var(--radius-outer);
-    padding: var(--space-4);
+    border-radius: var(--radius-surface, 1.75rem);
+    padding: var(--space-5);
     background-color: var(--bg-surface);
     color: var(--text-primary);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-floating);
+    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.14));
     transform-origin: var(--cedar-transform-origin, var(--radix-popover-content-transform-origin));
     max-width: calc(100vw - var(--space-8));
     outline: none;
   }
 
-  :root[data-theme="dark"] .cedar-popover-content,
-  [data-theme="dark"] .cedar-popover-content {
+  .cedar-popover-content.cedar-popover-pop[data-state="open"] {
+    animation: cedar-popover-blur-in 260ms
+      var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)) forwards;
+    will-change: transform, opacity, filter;
+  }
+
+  .cedar-popover-content.cedar-popover-pop[data-state="closed"] {
+    animation: cedar-popover-blur-out var(--dur-fast)
+      var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)) forwards;
+    will-change: transform, opacity, filter;
+  }
+
+  :root[data-theme="dark"] .cedar-popover-content:not(.cedar-popover-content--glass-inverted),
+  [data-theme="dark"] .cedar-popover-content:not(.cedar-popover-content--glass-inverted) {
     border-color: var(--border-strong);
-    box-shadow: none;
   }
 
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .cedar-popover-content {
+    :root:not([data-theme="light"])
+      .cedar-popover-content:not(.cedar-popover-content--glass-inverted) {
       border-color: var(--border-strong);
-      box-shadow: none;
     }
+  }
+
+  /* ── Translucent dark glass-inverted surface variant ─────────── */
+  .cedar-popover-content--glass-inverted {
+    background-color: var(--bg-glass-inverted, rgba(46, 46, 52, 0.86));
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    color: var(--text-on-glass-inverted, #ffffff);
+    border-color: var(--border-glass-inverted, rgba(255, 255, 255, 0.14));
+    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.28));
+  }
+
+  .cedar-popover-content--glass-inverted .cedar-popover-title {
+    color: var(--text-on-glass-inverted, #ffffff);
+  }
+
+  .cedar-popover-content--glass-inverted .cedar-popover-description {
+    color: color-mix(in srgb, var(--text-on-glass-inverted, #ffffff) 74%, transparent);
+  }
+
+  .cedar-popover-content--glass-inverted .cedar-popover-arrow {
+    fill: var(--bg-glass-inverted, rgba(46, 46, 52, 0.86));
+    stroke: var(--border-glass-inverted, rgba(255, 255, 255, 0.14));
   }
 
   .cedar-popover-content--auto {
@@ -92,6 +170,32 @@
   }
 
   .cedar-popover-nested-item {
-    border-radius: var(--radius-inner);
+    border-radius: max(0.5rem, calc(var(--radius-surface, 1.75rem) - var(--space-3)));
+  }
+
+  @media (forced-colors: active) {
+    .cedar-popover-content,
+    .cedar-popover-content--glass-inverted {
+      background-color: Canvas;
+      color: CanvasText;
+      border-color: CanvasText;
+      backdrop-filter: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-popover-content.cedar-popover-pop[data-state="open"] {
+    animation: cedar-popover-fade-in var(--dur-micro) ease forwards;
+    transform: none;
+    filter: none;
+    will-change: auto;
+  }
+
+  .cedar-popover-content.cedar-popover-pop[data-state="closed"] {
+    animation: cedar-popover-fade-out var(--dur-micro) ease forwards;
+    transform: none;
+    filter: none;
+    will-change: auto;
   }
 }

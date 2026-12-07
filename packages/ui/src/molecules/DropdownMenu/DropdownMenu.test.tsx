@@ -99,4 +99,21 @@ describe('DropdownMenu', () => {
     fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  it('supports variant="glass-inverted" on DropdownMenuContent', () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger asChild>
+          <button type="button">Opciones</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent variant="glass-inverted">
+          <DropdownMenuItem>Exportar</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const menu = screen.getByRole('menu');
+    expect(menu).toHaveAttribute('data-variant', 'glass-inverted');
+    expect(menu).toHaveClass('cedar-dropdown-content--glass-inverted');
+  });
 });

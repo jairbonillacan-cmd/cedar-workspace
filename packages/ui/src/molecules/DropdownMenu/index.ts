@@ -4,6 +4,7 @@ export {
   type DropdownMenuCheckboxItemProps,
   DropdownMenuContent,
   type DropdownMenuContentProps,
+  type DropdownMenuContentVariant,
   DropdownMenuGroup,
   DropdownMenuItem,
   type DropdownMenuItemProps,

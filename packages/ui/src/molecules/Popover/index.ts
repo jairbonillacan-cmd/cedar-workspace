@@ -4,6 +4,7 @@ export {
   PopoverClose,
   PopoverContent,
   type PopoverContentProps,
+  type PopoverContentVariant,
   type PopoverContentWidth,
   PopoverDescription,
   type PopoverDescriptionProps,

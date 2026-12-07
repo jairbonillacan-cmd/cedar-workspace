@@ -12,10 +12,12 @@ export const PopoverPortal = PopoverPrimitive.Portal;
 export const PopoverClose = PopoverPrimitive.Close;
 
 export type PopoverContentWidth = 'auto' | 'sm' | 'md' | 'lg';
+export type PopoverContentVariant = 'default' | 'glass-inverted';
 
 export interface PopoverContentProps
   extends ComponentPropsWithoutRef<typeof PopoverPrimitive.Content> {
   width?: PopoverContentWidth;
+  variant?: PopoverContentVariant;
   compact?: boolean;
   showArrow?: boolean;
   container?: HTMLElement | null;
@@ -28,6 +30,7 @@ export function PopoverContent({
   sideOffset = 8,
   collisionPadding = 12,
   width = 'md',
+  variant = 'default',
   compact = false,
   showArrow = false,
   container,
@@ -42,10 +45,12 @@ export function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
+        data-variant={variant}
         className={cn(
           'cedar-popover-pop',
           'cedar-popover-content',
           `cedar-popover-content--${width}`,
+          variant === 'glass-inverted' && 'cedar-popover-content--glass-inverted',
           compact && 'cedar-popover-content--compact',
           className,
         )}

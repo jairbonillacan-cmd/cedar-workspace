@@ -15,6 +15,7 @@ import { cn } from '../../lib/cn';
 import './Input.css';
 
 export type InputSize = 'sm' | 'md' | 'lg';
+export type InputVariant = 'default' | 'floating';
 
 export interface InputProps extends Omit<ComponentPropsWithRef<'input'>, 'size'> {
   label?: ReactNode;
@@ -27,6 +28,7 @@ export interface InputProps extends Omit<ComponentPropsWithRef<'input'>, 'size'>
   onClear?: () => void;
   clearLabel?: string;
   size?: InputSize;
+  variant?: InputVariant;
   inputClassName?: string;
 }
 
@@ -60,6 +62,7 @@ export function Input({
   onClear,
   clearLabel = 'Limpiar campo',
   size = 'md',
+  variant = 'default',
   className,
   inputClassName,
   disabled = false,
@@ -170,16 +173,40 @@ export function Input({
   ].filter((part): part is string => Boolean(part));
 
   const resolvedAriaInvalid = ariaInvalid ?? hasError;
+  const isFloating = variant === 'floating';
+  const hasLabel = Boolean(label);
+
+  const nativeInput = (
+    <input
+      {...rest}
+      ref={(node) => {
+        inputRef.current = node;
+        assignRef(ref, node);
+      }}
+      id={inputId}
+      className={cn('cedar-input-native', inputClassName)}
+      disabled={disabled}
+      readOnly={readOnly}
+      required={required}
+      value={isControlled ? value : undefined}
+      defaultValue={isControlled ? undefined : defaultValue}
+      onChange={handleChange}
+      aria-invalid={resolvedAriaInvalid}
+      aria-describedby={describedByIds.length > 0 ? describedByIds.join(' ') : undefined}
+    />
+  );
 
   return (
     <div
-      className={cn('cedar-input-field', className)}
+      className={cn('cedar-input-field', isFloating && 'cedar-input-field--floating', className)}
       data-size={size}
+      data-variant={variant}
+      data-has-label={hasLabel ? 'true' : 'false'}
       data-disabled={disabled ? 'true' : undefined}
       data-invalid={hasError ? 'true' : undefined}
       data-clearable={clearable ? 'true' : undefined}
     >
-      {label ? (
+      {!isFloating && label ? (
         <label className="cedar-input-label" htmlFor={inputId}>
           <span>{label}</span>
           {required ? (
@@ -192,7 +219,12 @@ export function Input({
 
       <div
         ref={controlRef}
-        className={cn('cedar-input-control', isShaking && 'cedar-shake')}
+        className={cn(
+          'cedar-input-control',
+          isFloating && 'cedar-input-control--floating',
+          isShaking && 'cedar-shake',
+        )}
+        data-variant={variant}
         data-invalid={hasError ? 'true' : undefined}
         data-disabled={disabled ? 'true' : undefined}
         onAnimationEnd={handleControlAnimationEnd}
@@ -203,23 +235,23 @@ export function Input({
           </span>
         ) : null}
 
-        <input
-          {...rest}
-          ref={(node) => {
-            inputRef.current = node;
-            assignRef(ref, node);
-          }}
-          id={inputId}
-          className={cn('cedar-input-native', inputClassName)}
-          disabled={disabled}
-          readOnly={readOnly}
-          required={required}
-          value={isControlled ? value : undefined}
-          defaultValue={isControlled ? undefined : defaultValue}
-          onChange={handleChange}
-          aria-invalid={resolvedAriaInvalid}
-          aria-describedby={describedByIds.length > 0 ? describedByIds.join(' ') : undefined}
-        />
+        {isFloating ? (
+          <div className="cedar-input-floating-stack">
+            {label ? (
+              <label className="cedar-input-label cedar-input-label--floating" htmlFor={inputId}>
+                <span>{label}</span>
+                {required ? (
+                  <span className="cedar-input-required" aria-hidden="true">
+                    *
+                  </span>
+                ) : null}
+              </label>
+            ) : null}
+            {nativeInput}
+          </div>
+        ) : (
+          nativeInput
+        )}
 
         {clearable ? (
           <button

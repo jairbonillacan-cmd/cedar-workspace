@@ -62,4 +62,21 @@ describe('Popover', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('supports variant="glass-inverted" on PopoverContent', () => {
+    render(
+      <Popover defaultOpen>
+        <PopoverTrigger asChild>
+          <button type="button">Opciones</button>
+        </PopoverTrigger>
+        <PopoverContent variant="glass-inverted">
+          <PopoverTitle>Opciones rápidas</PopoverTitle>
+        </PopoverContent>
+      </Popover>,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('data-variant', 'glass-inverted');
+    expect(dialog).toHaveClass('cedar-popover-content--glass-inverted');
+  });
 });

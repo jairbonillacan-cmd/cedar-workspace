@@ -40,12 +40,14 @@
     position: relative;
     display: flex;
     width: 100%;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-control);
-    background-color: var(--bg-surface-subtle);
+    border-radius: var(--radius-input, 1rem);
+    border: 1px solid transparent;
+    background-color: var(--bg-surface);
     color: var(--text-primary);
-    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
-      var(--ease-out);
+    box-shadow: 0 0 0 1px var(--border-control), 0 1px 3px rgba(0, 0, 0, 0.04);
+    transition: box-shadow var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
+      border-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
+      background-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -54,13 +56,14 @@
         [data-invalid="true"],
         [data-variant="borderless"]
       ) {
-      border-color: var(--text-secondary);
+      box-shadow: 0 0 0 1px var(--text-secondary),
+        var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
     }
   }
 
   .cedar-textarea-control:focus-within:not([data-disabled="true"], [data-variant="borderless"]) {
     background-color: var(--bg-surface);
-    border-color: var(--text-primary);
+    box-shadow: 0 0 0 1.5px var(--text-primary), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
   }
 
   .cedar-textarea-control:has(.cedar-textarea-native:focus-visible) {
@@ -71,6 +74,7 @@
   .cedar-textarea-control[data-variant="borderless"] {
     border-color: transparent;
     background-color: transparent;
+    box-shadow: none;
     border-radius: var(--radius-sm);
   }
 
@@ -80,14 +84,15 @@
   }
 
   .cedar-textarea-control[data-invalid="true"] {
-    border-color: var(--status-danger);
-    transition: border-color var(--dur-base) var(--ease-out), background-color var(--dur-fast)
+    box-shadow: 0 0 0 1.5px var(--status-danger), 0 1px 3px rgba(0, 0, 0, 0.04);
+    transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-fast)
       var(--ease-out);
   }
 
   .cedar-textarea-control[data-variant="borderless"][data-invalid="true"] {
     border-color: transparent;
     border-bottom-color: var(--status-danger);
+    box-shadow: none;
     border-radius: 0;
   }
 
@@ -95,7 +100,7 @@
       [data-disabled="true"],
       [data-variant="borderless"]
     ) {
-    border-color: var(--status-danger);
+    box-shadow: 0 0 0 1.5px var(--status-danger), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
   }
 
   .cedar-textarea-control[data-invalid="true"]:has(.cedar-textarea-native:focus-visible) {
@@ -104,6 +109,7 @@
 
   .cedar-textarea-control[data-disabled="true"] {
     opacity: 0.56;
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     cursor: not-allowed;
   }
 
@@ -199,10 +205,12 @@
   @media (forced-colors: active) {
     .cedar-textarea-control:not([data-variant="borderless"]) {
       border-color: CanvasText;
+      box-shadow: none;
     }
 
     .cedar-textarea-control[data-invalid="true"] {
       border-color: Mark;
+      box-shadow: none;
     }
   }
 }

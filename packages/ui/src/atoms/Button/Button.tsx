@@ -8,6 +8,7 @@ export type ButtonSize = 'sm' | 'md' | 'lg';
 export interface ButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'children'> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  pill?: boolean;
   loading?: boolean;
   loadingLabel?: string;
   leftIcon?: ReactNode;
@@ -19,6 +20,7 @@ export interface ButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'chil
 export function Button({
   variant = 'primary',
   size = 'md',
+  pill = false,
   loading = false,
   loadingLabel,
   leftIcon,
@@ -42,10 +44,12 @@ export function Button({
       data-loading={loading ? 'true' : undefined}
       data-variant={variant}
       data-size={size}
+      data-pill={pill ? 'true' : undefined}
       className={cn(
         'cedar-button',
         `cedar-button--${variant}`,
         `cedar-button--${size}`,
+        pill && 'cedar-button--pill',
         fullWidth && 'cedar-button--full',
         className,
       )}

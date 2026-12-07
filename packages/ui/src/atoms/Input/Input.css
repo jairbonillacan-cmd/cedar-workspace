@@ -2,7 +2,7 @@
   .cedar-input-field {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
+    gap: 0.375rem;
     width: 100%;
     font-family: var(--font-sans);
   }
@@ -17,6 +17,7 @@
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);
     cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
   }
 
   .cedar-input-field[data-disabled="true"] .cedar-input-label {
@@ -35,35 +36,81 @@
     align-items: center;
     gap: var(--space-2);
     width: 100%;
-    min-height: var(--control-height-md);
-    padding-inline: var(--space-3);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-control);
-    background-color: var(--bg-surface-subtle);
-    color: var(--text-primary);
-    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
-      var(--ease-out);
-  }
-
-  .cedar-input-field[data-size="sm"] .cedar-input-control {
-    min-height: var(--control-height-sm);
-    padding-inline: var(--space-2);
-  }
-
-  .cedar-input-field[data-size="lg"] .cedar-input-control {
-    min-height: var(--control-height-lg);
+    min-height: 2.75rem;
     padding-inline: var(--space-4);
+    border-radius: var(--radius-input, 1rem);
+    border: 1px solid transparent;
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 0 0 1px var(--border-control), 0 1px 3px rgba(0, 0, 0, 0.04);
+    transition: box-shadow var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
+      border-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
+      background-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
+  }
+
+  .cedar-input-field[data-size="sm"] .cedar-input-control:not(.cedar-input-control--floating) {
+    min-height: 2.25rem;
+    padding-inline: var(--space-3);
+  }
+
+  .cedar-input-field[data-size="lg"] .cedar-input-control:not(.cedar-input-control--floating) {
+    min-height: 3.25rem;
+    padding-inline: var(--space-4);
+  }
+
+  /* ── Floating label variant (iconic 60px tucked-label box) ──── */
+  .cedar-input-control--floating {
+    min-height: 3.75rem;
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-input, 1rem);
+    background-color: var(--bg-surface);
+    box-shadow: 0 0 0 1px var(--border-control), 0 1px 3px rgba(0, 0, 0, 0.04);
+  }
+
+  .cedar-input-floating-stack {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 3.75rem;
+  }
+
+  .cedar-input-label--floating {
+    position: absolute;
+    top: 0.5625rem;
+    left: 0;
+    z-index: 1;
+    max-width: 100%;
+    font-size: var(--text-xs);
+    line-height: 1rem;
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cedar-input-control--floating:focus-within:not([data-disabled="true"])
+    .cedar-input-label--floating {
+    color: var(--text-primary);
+  }
+
+  .cedar-input-control--floating[data-invalid="true"] .cedar-input-label--floating {
+    color: var(--status-danger);
   }
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-input-control:hover:not([data-disabled="true"], [data-invalid="true"]) {
-      border-color: var(--text-secondary);
+      box-shadow: 0 0 0 1px var(--text-secondary),
+        var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
     }
   }
 
   .cedar-input-control:focus-within:not([data-disabled="true"]) {
     background-color: var(--bg-surface);
-    border-color: var(--text-primary);
+    box-shadow: 0 0 0 1.5px var(--text-primary), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
   }
 
   .cedar-input-control:has(.cedar-input-native:focus-visible) {
@@ -72,13 +119,13 @@
   }
 
   .cedar-input-control[data-invalid="true"] {
-    border-color: var(--status-danger);
-    transition: border-color var(--dur-base) var(--ease-out), background-color var(--dur-fast)
+    box-shadow: 0 0 0 1.5px var(--status-danger), 0 1px 3px rgba(0, 0, 0, 0.04);
+    transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-fast)
       var(--ease-out);
   }
 
   .cedar-input-control[data-invalid="true"]:focus-within:not([data-disabled="true"]) {
-    border-color: var(--status-danger);
+    box-shadow: 0 0 0 1.5px var(--status-danger), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
   }
 
   .cedar-input-control[data-invalid="true"]:has(.cedar-input-native:focus-visible) {
@@ -87,6 +134,7 @@
 
   .cedar-input-control[data-disabled="true"] {
     opacity: 0.56;
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     cursor: not-allowed;
   }
 
@@ -108,10 +156,19 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .cedar-input-field[data-size="sm"] .cedar-input-native {
+  .cedar-input-field[data-size="sm"]:not([data-variant="floating"]) .cedar-input-native {
     padding-block: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
+  }
+
+  .cedar-input-field[data-variant="floating"] .cedar-input-native {
+    padding-top: 1.375rem;
+    padding-bottom: 0.5rem;
+  }
+
+  .cedar-input-field[data-variant="floating"][data-has-label="false"] .cedar-input-native {
+    padding-block: var(--space-3);
   }
 
   .cedar-input-native::placeholder {
@@ -148,12 +205,12 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    width: 1.5rem;
-    height: 1.5rem;
+    width: 1.625rem;
+    height: 1.625rem;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-full);
-    background-color: transparent;
+    border-radius: var(--radius-pill, 9999px);
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     color: var(--text-muted);
     cursor: pointer;
     user-select: none;
@@ -166,7 +223,7 @@
     transform: scale(0.92);
     transition:
       opacity var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out),
+      transform 220ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)),
       background-color var(--dur-micro) var(--ease-out),
       color var(--dur-micro) var(--ease-out),
       visibility 0s linear var(--dur-fast);
@@ -179,7 +236,7 @@
     transform: scale(1);
     transition:
       opacity var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out),
+      transform 220ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)),
       background-color var(--dur-micro) var(--ease-out),
       color var(--dur-micro) var(--ease-out),
       visibility 0s linear 0s;
@@ -187,13 +244,13 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-input-clear[data-visible="true"]:hover {
-      background-color: var(--bg-surface-hover);
+      background-color: var(--bg-surface-high, var(--bg-surface-hover));
       color: var(--text-primary);
     }
   }
 
   .cedar-input-clear[data-visible="true"]:active {
-    transform: scale(var(--scale-press));
+    transform: scale(0.92);
   }
 
   .cedar-input-clear:focus-visible {
@@ -227,13 +284,13 @@
 
   /* Coarse pointers (phones/tablets): enforce 1rem (16px) minimum to prevent iOS Safari zoom */
   @media (pointer: coarse) {
-    .cedar-input-control,
-    .cedar-input-field[data-size="sm"] .cedar-input-control {
+    .cedar-input-control:not(.cedar-input-control--floating),
+    .cedar-input-field[data-size="sm"] .cedar-input-control:not(.cedar-input-control--floating) {
       min-height: var(--tap-target-min);
     }
 
     .cedar-input-native,
-    .cedar-input-field[data-size="sm"] .cedar-input-native {
+    .cedar-input-field[data-size="sm"]:not([data-variant="floating"]) .cedar-input-native {
       font-size: 1rem;
       line-height: var(--leading-base);
     }
@@ -242,17 +299,19 @@
     .cedar-input-clear::after {
       content: "";
       position: absolute;
-      inset: -0.625rem;
+      inset: -0.5625rem;
     }
   }
 
   @media (forced-colors: active) {
     .cedar-input-control {
       border-color: CanvasText;
+      box-shadow: none;
     }
 
     .cedar-input-control[data-invalid="true"] {
       border-color: Mark;
+      box-shadow: none;
     }
   }
 }
@@ -269,6 +328,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cedar-input-label,
   .cedar-input-control,
   .cedar-input-slot,
   .cedar-input-clear,

@@ -106,4 +106,16 @@ describe('Button', () => {
     render(<Button ref={ref}>Enfocar</Button>);
     expect(ref.current).toBeInstanceOf(HTMLButtonElement);
   });
+
+  it('supports optional pill prop for capsule geometry', () => {
+    const { rerender } = render(<Button>Acción</Button>);
+    let button = screen.getByRole('button', { name: 'Acción' });
+    expect(button).not.toHaveClass('cedar-button--pill');
+    expect(button).not.toHaveAttribute('data-pill');
+
+    rerender(<Button pill>Acción</Button>);
+    button = screen.getByRole('button', { name: 'Acción' });
+    expect(button).toHaveClass('cedar-button--pill');
+    expect(button).toHaveAttribute('data-pill', 'true');
+  });
 });

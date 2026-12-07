@@ -133,4 +133,35 @@ describe('Input', () => {
       'false',
     );
   });
+
+  it('supports variant="floating" with tucked accessible label, shake on error, and clearable', () => {
+    const { container, rerender } = render(
+      <Input variant="floating" label="Nombre completo" defaultValue="Ana" clearable />,
+    );
+
+    const field = container.querySelector('.cedar-input-field');
+    const control = container.querySelector('.cedar-input-control');
+    const input = screen.getByLabelText('Nombre completo');
+    const label = container.querySelector('.cedar-input-label--floating');
+
+    expect(field).toHaveAttribute('data-variant', 'floating');
+    expect(field).toHaveClass('cedar-input-field--floating');
+    expect(control).toHaveAttribute('data-variant', 'floating');
+    expect(control).toHaveClass('cedar-input-control--floating');
+    expect(label).not.toBeNull();
+    expect(control?.contains(label)).toBe(true);
+    expect(input).toHaveValue('Ana');
+
+    rerender(
+      <Input
+        variant="floating"
+        label="Nombre completo"
+        error="Campo obligatorio"
+        errorShakeKey={1}
+      />,
+    );
+    expect(control).toHaveClass('cedar-shake');
+    expect(screen.getByRole('alert')).toHaveTextContent('Campo obligatorio');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+  });
 });

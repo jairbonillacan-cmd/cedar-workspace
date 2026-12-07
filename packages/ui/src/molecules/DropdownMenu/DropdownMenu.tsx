@@ -11,14 +11,18 @@ export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 export const DropdownMenuGroup = DropdownMenuPrimitive.Group;
 export const DropdownMenuPortal = DropdownMenuPrimitive.Portal;
 
+export type DropdownMenuContentVariant = 'default' | 'glass-inverted';
+
 export interface DropdownMenuContentProps
   extends ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> {
+  variant?: DropdownMenuContentVariant;
   container?: HTMLElement | null;
   ref?: Ref<HTMLDivElement>;
 }
 
 export function DropdownMenuContent({
   className,
+  variant = 'default',
   sideOffset = 6,
   collisionPadding = 12,
   container,
@@ -31,7 +35,12 @@ export function DropdownMenuContent({
         ref={ref}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        className={cn('cedar-dropdown-content', className)}
+        data-variant={variant}
+        className={cn(
+          'cedar-dropdown-content',
+          variant === 'glass-inverted' && 'cedar-dropdown-content--glass-inverted',
+          className,
+        )}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>

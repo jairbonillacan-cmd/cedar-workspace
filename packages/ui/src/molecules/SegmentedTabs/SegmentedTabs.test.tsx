@@ -123,4 +123,48 @@ describe('SegmentedTabs', () => {
     expect(doneTab).toHaveFocus();
     expect(doneTab).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('supports vertical orientation with ArrowDown, ArrowUp, Home, and End navigation', () => {
+    function VerticalControlledTabs() {
+      const [value, setValue] = useState<'today' | 'upcoming' | 'done'>('today');
+      return (
+        <SegmentedTabs
+          aria-label="Secciones de ajustes"
+          orientation="vertical"
+          options={OPTIONS}
+          value={value}
+          onValueChange={setValue}
+        />
+      );
+    }
+
+    render(<VerticalControlledTabs />);
+
+    const tablist = screen.getByRole('tablist', { name: 'Secciones de ajustes' });
+    expect(tablist).toHaveAttribute('aria-orientation', 'vertical');
+    expect(tablist).toHaveAttribute('data-orientation', 'vertical');
+    expect(tablist).toHaveClass('cedar-segmented-tabs--vertical');
+
+    const [todayTab, upcomingTab, doneTab] = screen.getAllByRole('tab');
+    if (!todayTab || !upcomingTab || !doneTab) {
+      throw new Error('Expected three vertical tabs');
+    }
+
+    todayTab.focus();
+    fireEvent.keyDown(todayTab, { key: 'ArrowDown' });
+    expect(upcomingTab).toHaveFocus();
+    expect(upcomingTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(upcomingTab, { key: 'ArrowUp' });
+    expect(todayTab).toHaveFocus();
+    expect(todayTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(todayTab, { key: 'End' });
+    expect(doneTab).toHaveFocus();
+    expect(doneTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(doneTab, { key: 'Home' });
+    expect(todayTab).toHaveFocus();
+    expect(todayTab).toHaveAttribute('aria-selected', 'true');
+  });
 });

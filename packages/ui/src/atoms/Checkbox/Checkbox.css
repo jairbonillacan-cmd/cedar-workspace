@@ -1,3 +1,15 @@
+@keyframes cedar-checkbox-pop {
+  0% {
+    transform: scale(0.92);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 @layer components {
   .cedar-checkbox {
     display: inline-flex;
@@ -37,16 +49,16 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    width: 1.125rem;
-    height: 1.125rem;
-    margin-top: 0.1875rem;
-    border-radius: 6px;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-top: 0.125rem;
+    border-radius: 7px;
     border: 1.5px solid var(--border-control);
     background-color: var(--bg-surface);
     color: var(--on-action-primary);
     transition: background-color var(--cedar-check-box-dur, 150ms) var(--ease-smooth-out),
-      border-color var(--cedar-check-box-dur, 150ms) var(--ease-smooth-out), transform
-      var(--dur-micro) var(--ease-out);
+      border-color var(--cedar-check-box-dur, 150ms) var(--ease-smooth-out), transform 240ms
+      var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1));
   }
 
   .cedar-checkbox[data-has-label="false"] .cedar-checkbox-box {
@@ -56,18 +68,19 @@
   @media (hover: hover) and (pointer: fine) {
     .cedar-checkbox:hover:not([data-disabled="true"]) .cedar-checkbox-box[data-state="unchecked"] {
       border-color: var(--text-secondary);
-      background-color: var(--bg-surface-subtle);
+      background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     }
   }
 
   .cedar-checkbox:active:not([data-disabled="true"]) .cedar-checkbox-box {
-    transform: scale(0.94);
+    transform: scale(0.92);
   }
 
   .cedar-checkbox-box[data-state="checked"],
   .cedar-checkbox-box[data-state="indeterminate"] {
     background-color: var(--action-primary);
     border-color: var(--action-primary);
+    animation: cedar-checkbox-pop 280ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1));
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -85,8 +98,8 @@
 
   .cedar-checkbox-svg {
     display: block;
-    width: 0.75rem;
-    height: 0.75rem;
+    width: 0.8125rem;
+    height: 0.8125rem;
     overflow: visible;
   }
 
@@ -170,7 +183,7 @@
     .cedar-checkbox-box::before {
       content: "";
       position: absolute;
-      inset: -0.8125rem;
+      inset: -0.75rem;
     }
   }
 
@@ -198,6 +211,11 @@
   .cedar-checkbox-label,
   .cedar-checkbox-description {
     transition: none;
+  }
+
+  .cedar-checkbox-box[data-state="checked"],
+  .cedar-checkbox-box[data-state="indeterminate"] {
+    animation: none;
   }
 
   .cedar-checkbox:active:not([data-disabled="true"]) .cedar-checkbox-box {

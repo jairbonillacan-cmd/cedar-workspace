@@ -19,10 +19,15 @@ export { Checkbox } from './atoms/Checkbox';
 export type { CheckboxProps } from './atoms/Checkbox';
 
 export { IconButton } from './atoms/IconButton';
-export type { IconButtonProps, IconButtonSize, IconButtonVariant } from './atoms/IconButton';
+export type {
+  IconButtonProps,
+  IconButtonShape,
+  IconButtonSize,
+  IconButtonVariant,
+} from './atoms/IconButton';
 
 export { Input } from './atoms/Input';
-export type { InputProps, InputSize } from './atoms/Input';
+export type { InputProps, InputSize, InputVariant } from './atoms/Input';
 
 export { Kbd } from './atoms/Kbd';
 export type { KbdProps, KbdSize } from './atoms/Kbd';
@@ -95,6 +100,7 @@ export {
 export type {
   DropdownMenuCheckboxItemProps,
   DropdownMenuContentProps,
+  DropdownMenuContentVariant,
   DropdownMenuItemProps,
   DropdownMenuItemVariant,
   DropdownMenuLabelProps,
@@ -142,6 +148,7 @@ export {
 } from './molecules/Popover';
 export type {
   PopoverContentProps,
+  PopoverContentVariant,
   PopoverContentWidth,
   PopoverDescriptionProps,
   PopoverHeaderProps,
@@ -152,6 +159,7 @@ export type {
 export { SegmentedTabs } from './molecules/SegmentedTabs';
 export type {
   SegmentedTabOption,
+  SegmentedTabsOrientation,
   SegmentedTabsProps,
   SegmentedTabsSize,
 } from './molecules/SegmentedTabs';

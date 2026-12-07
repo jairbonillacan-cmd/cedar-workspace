@@ -10,19 +10,19 @@
   .cedar-credit-meter--compact {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-surface-subtle);
-    border: 1px solid var(--border-subtle);
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-radius: var(--radius-input, 1rem);
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
+    border: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
   }
 
   .cedar-credit-meter--compact[data-tone="low"] {
-    border-color: color-mix(in srgb, var(--status-warning) 35%, var(--border-subtle));
+    border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
   }
 
   .cedar-credit-meter--compact[data-tone="depleted"] {
-    border-color: color-mix(in srgb, var(--status-danger) 35%, var(--border-subtle));
+    border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
   }
 
   .cedar-credit-meter__compact-row {
@@ -58,7 +58,7 @@
   .cedar-credit-meter__dot {
     width: 0.375rem;
     height: 0.375rem;
-    border-radius: var(--radius-full);
+    border-radius: var(--radius-pill, 9999px);
     background-color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -76,10 +76,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-4);
-    border-radius: var(--radius-outer);
+    padding: var(--space-5);
+    border-radius: var(--radius-surface, 1.75rem);
     background-color: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
+    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
   }
 
   .cedar-credit-meter__header {
@@ -101,11 +102,11 @@
   .cedar-credit-meter__plan-badge {
     display: inline-flex;
     align-items: center;
-    padding: var(--space-0-5) var(--space-2);
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface-subtle);
-    color: var(--text-secondary);
+    padding: 0.1875rem 0.625rem;
+    border-radius: var(--radius-pill, 9999px);
+    border: 1px solid transparent;
+    background-color: var(--bg-surface-high, var(--bg-surface-hover));
+    color: var(--text-primary);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     font-weight: var(--font-weight-medium);
@@ -114,7 +115,7 @@
 
   .cedar-credit-meter__plan-badge[data-plan="pro"] {
     background-color: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    border-color: transparent;
     color: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
   }
 
@@ -162,9 +163,9 @@
     justify-content: space-between;
     gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-inner);
-    background-color: var(--bg-surface-subtle);
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-input, 1rem);
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
+    border: 1px solid transparent;
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
   }
@@ -185,8 +186,8 @@
     position: relative;
     width: 100%;
     height: 0.25rem;
-    border-radius: var(--radius-pill);
-    background-color: var(--bg-surface-hover);
+    border-radius: var(--radius-pill, 9999px);
+    background-color: var(--bg-surface-high, var(--bg-surface-hover));
     overflow: hidden;
   }
 
@@ -212,11 +213,11 @@
     display: block;
     width: 100%;
     height: 100%;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-pill, 9999px);
     background-color: var(--action-primary);
     transform-origin: left center;
-    transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-fast)
-      var(--ease-out);
+    transition: transform var(--dur-base) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
+      background-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
   }
 
   .cedar-credit-meter__fill:dir(rtl) {
@@ -249,9 +250,9 @@
     align-items: flex-start;
     gap: var(--space-2);
     padding: var(--space-3);
-    border-radius: var(--radius-inner);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface-subtle);
+    border-radius: var(--radius-input, 1rem);
+    border: 1px solid transparent;
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
     color: var(--text-secondary);
     font-size: var(--text-xs);
     line-height: var(--leading-sm);
@@ -259,13 +260,13 @@
 
   .cedar-credit-meter__notice[data-tone="low"] {
     background-color: var(--status-warning-soft);
-    border-color: color-mix(in srgb, var(--status-warning) 28%, transparent);
+    border-color: transparent;
     color: color-mix(in srgb, var(--status-warning) 82%, var(--text-primary));
   }
 
   .cedar-credit-meter__notice[data-tone="depleted"] {
-    background-color: var(--bg-surface-subtle);
-    border-color: var(--border-strong);
+    background-color: var(--bg-surface-low, var(--bg-surface-subtle));
+    border-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
     color: var(--text-primary);
   }
 
@@ -298,9 +299,9 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
-    padding: var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-3);
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-pill, 9999px);
     background-color: transparent;
     color: var(--text-secondary);
     font-family: var(--font-sans);
@@ -310,12 +311,13 @@
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
-      var(--ease-out), color var(--dur-micro) var(--ease-out);
+    transition: transform 240ms var(--ease-spring, cubic-bezier(0.38, 0.49, 0, 1.38)),
+      background-color var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)), color
+      var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
   }
 
   .cedar-credit-meter__action:active:not(:disabled) {
-    transform: scale(var(--scale-press));
+    transform: scale(0.95);
   }
 
   .cedar-credit-meter__action:focus-visible {
@@ -325,7 +327,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-credit-meter__action:hover:not(:disabled) {
-      background-color: var(--bg-surface-hover);
+      background-color: var(--bg-surface-low, var(--bg-surface-subtle));
       color: var(--text-primary);
     }
   }
@@ -338,18 +340,19 @@
     min-height: 1.5rem;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-pill, 9999px);
     background-color: transparent;
     color: var(--text-muted);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
-      var(--ease-out), color var(--dur-micro) var(--ease-out);
+    transition: transform 240ms var(--ease-spring, cubic-bezier(0.38, 0.49, 0, 1.38)),
+      background-color var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)), color
+      var(--dur-micro) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
   }
 
   .cedar-credit-meter__compact-action:active:not(:disabled) {
-    transform: scale(var(--scale-press));
+    transform: scale(0.94);
   }
 
   .cedar-credit-meter__compact-action:focus-visible {
@@ -359,7 +362,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-credit-meter__compact-action:hover:not(:disabled) {
-      background-color: var(--bg-surface-hover);
+      background-color: var(--bg-surface-high, var(--bg-surface-hover));
       color: var(--text-primary);
     }
   }
@@ -373,6 +376,12 @@
   }
 
   @media (forced-colors: active) {
+    .cedar-credit-meter--compact,
+    .cedar-credit-meter--detailed,
+    .cedar-credit-meter__plan-badge {
+      border-color: CanvasText;
+    }
+
     .cedar-credit-meter__track {
       border: 1px solid CanvasText;
     }
