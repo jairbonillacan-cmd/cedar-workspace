@@ -12,12 +12,12 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../src/components/AppShell';
 import { AuthScreen, CLOUDFLARE_TEST_SITE_KEY, TURNSTILE_TEST_TOKEN } from '../src/features/auth';
-import { SettingsView } from '../src/features/settings';
+import { DEFAULT_AI_STORAGE_KEY, SettingsView } from '../src/features/settings';
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
 import { RouterProvider, useRouter } from '../src/lib/router';
-import { ThemeProvider } from '../src/lib/theme';
+import { NAV_STYLE_STORAGE_KEY, PALETTE_STORAGE_KEY, ThemeProvider } from '../src/lib/theme';
 
 const SAMPLE_USER: AuthUser = {
   id: 'user-elena',
@@ -121,8 +121,13 @@ function setNavigatorOnline(online: boolean): void {
 }
 
 function RouteProbe(): ReactNode {
-  const { route } = useRouter();
-  return <span data-testid="current-route">{route}</span>;
+  const { route, search } = useRouter();
+  return (
+    <>
+      <span data-testid="current-route">{route}</span>
+      <span data-testid="current-search">{search}</span>
+    </>
+  );
 }
 
 interface TestProvidersProps {
@@ -170,6 +175,7 @@ describe('AuthScreen and TurnstileWidget', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-palette');
     installMatchMediaMock(false);
     setNavigatorOnline(true);
     resetWebClients();
@@ -181,7 +187,7 @@ describe('AuthScreen and TurnstileWidget', () => {
     vi.restoreAllMocks();
   });
 
-  it('submits email login with automatic local Turnstile test token fallback and navigates to /notes', async () => {
+  it('submits email login with floating inputs, close link, and automatic Turnstile fallback, then navigates to /notes', async () => {
     let signedIn = false;
     let receivedTurnstileHeader: string | null = null;
     let receivedEmail = '';
@@ -228,7 +234,7 @@ describe('AuthScreen and TurnstileWidget', () => {
       return jsonResponse({ ok: true });
     };
 
-    renderWithProviders({
+    const { container } = renderWithProviders({
       fetchImpl,
       initialUrl: '/login',
       children: (
@@ -242,6 +248,8 @@ describe('AuthScreen and TurnstileWidget', () => {
 
     expect(screen.getByText('Te damos la bienvenida a Cedar Studio')).toBeInTheDocument();
     expect(screen.getByTestId('turnstile-fallback')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Volver a notas' })).toHaveAttribute('href', '/notes');
+    expect(container.querySelectorAll('.cedar-input-control--floating')).toHaveLength(2);
 
     const emailInput = screen.getByLabelText(/Correo electrónico/);
     const passwordInput = screen.getByLabelText(/Contraseña/);
@@ -299,7 +307,7 @@ describe('AuthScreen and TurnstileWidget', () => {
     expect(signInSpy).not.toHaveBeenCalled();
   });
 
-  it('handles register mode with new-password autocomplete, password visibility toggle, and local verification notice', async () => {
+  it('handles register mode with floating name/email/password inputs, visibility toggle, and local verification notice', async () => {
     let signUpPayload: Record<string, unknown> | null = null;
     const fetchImpl: FetchLike = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -313,11 +321,13 @@ describe('AuthScreen and TurnstileWidget', () => {
       return jsonResponse({ ok: true });
     };
 
-    renderWithProviders({
+    const { container } = renderWithProviders({
       fetchImpl,
       initialUrl: '/register',
       children: <AuthScreen mode="register" turnstileSiteKey={CLOUDFLARE_TEST_SITE_KEY} />,
     });
+
+    expect(container.querySelectorAll('.cedar-input-control--floating')).toHaveLength(3);
 
     const nameInput = screen.getByLabelText(/Nombre/);
     const emailInput = screen.getByLabelText(/Correo electrónico/);
@@ -326,7 +336,6 @@ describe('AuthScreen and TurnstileWidget', () => {
     expect(passwordInput).toHaveAttribute('autocomplete', 'new-password');
     expect(passwordInput).toHaveAttribute('type', 'password');
 
-    // Toggle password visibility
     const toggleBtn = screen.getByRole('button', { name: 'Mostrar contraseña' });
     fireEvent.click(toggleBtn);
     expect(passwordInput).toHaveAttribute('type', 'text');
@@ -347,10 +356,8 @@ describe('AuthScreen and TurnstileWidget', () => {
       turnstileToken: TURNSTILE_TEST_TOKEN,
     });
 
-    // Calm local dev verification notice visible
     expect(screen.getByText(/Revisa tu correo para verificar tu cuenta/)).toBeInTheDocument();
 
-    // Switch link navigates cleanly to /login
     fireEvent.click(screen.getByRole('link', { name: /¿Ya tienes cuenta\? Iniciar sesión/ }));
     expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
   });
@@ -415,7 +422,6 @@ describe('AuthScreen and TurnstileWidget', () => {
       target: { value: 'wrong-pass-123' },
     });
 
-    // 1. UNAUTHORIZED
     fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
@@ -423,7 +429,6 @@ describe('AuthScreen and TurnstileWidget', () => {
       );
     });
 
-    // 2. RATE_LIMITED
     nextCode = 'RATE_LIMITED';
     nextStatus = 429;
     fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
@@ -433,7 +438,6 @@ describe('AuthScreen and TurnstileWidget', () => {
       );
     });
 
-    // 3. TURNSTILE_FAILED
     nextCode = 'TURNSTILE_FAILED';
     nextStatus = 403;
     fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
@@ -516,10 +520,12 @@ describe('AuthScreen and TurnstileWidget', () => {
   });
 });
 
-describe('AppShell navigation, theme switcher, compact CreditMeter, and sync status', () => {
+describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, and sync status', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-palette');
+    document.documentElement.removeAttribute('data-nav-style');
     installMatchMediaMock(false);
     setNavigatorOnline(true);
     resetWebClients();
@@ -532,7 +538,7 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
     vi.restoreAllMocks();
   });
 
-  it('renders desktop rail, mobile dock, skip link, theme toggle, compact CreditMeter, sync pill, and account menu', async () => {
+  it('renders floating rail, mobile dock, skip link, frosted OptionsMenu, AppearancePopover orbs/navStyle, and live sync pill', async () => {
     let syncPullCalls = 0;
     let signOutCalls = 0;
 
@@ -580,7 +586,7 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
       return jsonResponse({ ok: true });
     };
 
-    const { syncEngine } = renderWithProviders({
+    const { container, syncEngine } = renderWithProviders({
       fetchImpl,
       initialUrl: '/notes',
       initialTheme: 'light',
@@ -597,7 +603,11 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
     const mainLandmark = screen.getByRole('main');
     expect(mainLandmark).toHaveAttribute('id', 'main-content');
 
-    // Desktop rail navigation & active aria-current="page"
+    // Shell defaults to borderless floating rail style
+    const shellRoot = container.querySelector('.cedar-shell');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'rail');
+
+    // Desktop floating icon rail navigation & active aria-current="page"
     const primaryNav = screen.getByRole('navigation', { name: 'Navegación principal' });
     expect(within(primaryNav).getByRole('link', { name: 'Notas' })).toHaveAttribute(
       'aria-current',
@@ -615,28 +625,62 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
     );
     expect(within(mobileNav).getByRole('link', { name: 'Ajustes' })).toBeInTheDocument();
 
-    // Compact CreditMeter loads live credits and links cleanly to /settings
+    // Open translucent frosted dark OptionsMenu via 9-dot Opciones button
+    const optionsButtons = screen.getAllByRole('button', { name: 'Opciones' });
+    expect(optionsButtons).toHaveLength(2);
+    fireEvent.click(optionsButtons[0] as HTMLElement);
+
+    // Wait for authenticated user & inline credit badge inside glass-inverted OptionsMenu
     await waitFor(() => {
-      expect(screen.getByText('88 / 100 créditos')).toBeInTheDocument();
+      expect(screen.getByText('elena@example.com')).toBeInTheDocument();
+      expect(screen.getByText('88 / 100')).toBeInTheDocument();
     });
-    const creditsLink = screen.getByRole('link', { name: 'Ver uso y créditos en Ajustes' });
-    expect(creditsLink).toHaveAttribute('href', '/settings');
-    fireEvent.click(creditsLink);
-    expect(screen.getByTestId('current-route')).toHaveTextContent('/settings');
 
-    // Quick theme toggle switches light -> dark OLED -> light
-    const themeToggles = screen.getAllByRole('button', { name: 'Cambiar a tema oscuro OLED' });
+    const optionsPopover = document.querySelector('[data-variant="glass-inverted"]');
+    expect(optionsPopover).not.toBeNull();
+
+    // Quick theme switch inside OptionsMenu: light -> dark OLED -> light
     expect(document.documentElement.dataset.theme).toBe('light');
-    fireEvent.click(themeToggles[0] as HTMLElement);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Cambiar a tema oscuro OLED' }));
     expect(document.documentElement.dataset.theme).toBe('dark');
-
-    const backToLightToggles = screen.getAllByRole('button', { name: 'Cambiar a tema claro' });
-    fireEvent.click(backToLightToggles[0] as HTMLElement);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Cambiar a tema claro' }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    // Live sync indicator shows Guardado initially, reflects offline + pending count, and retries sync on click
-    const syncButtons = screen.getAllByRole('button', { name: /Guardado/ });
-    expect(syncButtons.length).toBeGreaterThanOrEqual(1);
+    // Open AppearancePopover from OptionsMenu -> Apariencia
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Apariencia' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Apariencia' })).toBeInTheDocument();
+    });
+
+    // Select Color Palette Orb ("Esmeralda") and verify morph state + dataset + localStorage
+    const emeraldOrb = screen.getByRole('button', { name: 'Esmeralda' });
+    fireEvent.click(emeraldOrb);
+    expect(emeraldOrb).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.palette).toBe('emerald');
+    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+
+    // Switch navigation style live: Flotante -> Clásica -> Compacta
+    const classicChoice = screen.getByRole('button', { name: 'Clásica' });
+    fireEvent.click(classicChoice);
+    expect(classicChoice).toHaveAttribute('aria-pressed', 'true');
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'classic');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('classic');
+
+    const pillChoice = screen.getByRole('button', { name: 'Compacta' });
+    fireEvent.click(pillChoice);
+    expect(shellRoot).toHaveAttribute('data-nav-style', 'pill');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('pill');
+
+    // Return to OptionsMenu and click Uso y Créditos -> /settings?tab=credits
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a opciones' }));
+    const creditsItem = await screen.findByRole('menuitem', { name: /Uso y Créditos/ });
+    fireEvent.click(creditsItem);
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/settings');
+    expect(screen.getByTestId('current-search')).toHaveTextContent('?tab=credits');
+
+    // Floating sync indicator shows Guardado initially, reflects offline + pending count, and retries sync on click
+    expect(screen.getByRole('button', { name: /Guardado/ })).toBeInTheDocument();
 
     act(() => {
       setNavigatorOnline(false);
@@ -649,8 +693,7 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
 
     await waitFor(() => {
       expect(screen.getByText('Sin conexión')).toBeInTheDocument();
-      const pendingCounters = screen.getAllByText('1');
-      expect(pendingCounters.length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('1')).toBeInTheDocument();
       const liveOutputs = document.querySelectorAll(
         '.cedar-shell > output.sr-only[aria-live="polite"]',
       );
@@ -660,19 +703,15 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
 
     // Reconnect and click sync pill to trigger syncNow()
     setNavigatorOnline(true);
-    const offlineSyncPills = screen.getAllByRole('button', { name: /Sin conexión \(1\)/ });
-    fireEvent.click(offlineSyncPills[0] as HTMLElement);
+    fireEvent.click(screen.getByRole('button', { name: /Sin conexión \(1\)/ }));
 
     await waitFor(() => {
       expect(syncPullCalls).toBeGreaterThanOrEqual(1);
     });
 
-    // Account menu opens, shows email, and signs out cleanly
-    const accountTrigger = screen.getByRole('button', { name: 'Menú de cuenta' });
-    fireEvent.keyDown(accountTrigger, { key: 'Enter' });
-
-    expect(screen.getByText('elena@example.com')).toBeInTheDocument();
-    const signOutItem = screen.getByRole('menuitem', { name: /Cerrar sesión/ });
+    // Re-open OptionsMenu and sign out cleanly
+    fireEvent.click(optionsButtons[0] as HTMLElement);
+    const signOutItem = await screen.findByRole('menuitem', { name: /Cerrar sesión/ });
     fireEvent.click(signOutItem);
 
     await waitFor(() => {
@@ -680,12 +719,37 @@ describe('AppShell navigation, theme switcher, compact CreditMeter, and sync sta
       expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
     });
   });
+
+  it('shows Iniciar sesión in OptionsMenu when unauthenticated', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      children: <AppShell />,
+    });
+
+    const optionsButtons = screen.getAllByRole('button', { name: 'Opciones' });
+    fireEvent.click(optionsButtons[0] as HTMLElement);
+
+    const signInItem = await screen.findByRole('menuitem', { name: 'Iniciar sesión' });
+    fireEvent.click(signInItem);
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
+  });
 });
 
-describe('SettingsView appearance, Usage & Credits, ledger, and account', () => {
+describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and Preferences & AI', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-palette');
+    document.documentElement.removeAttribute('data-nav-style');
     installMatchMediaMock(false);
     setNavigatorOnline(true);
     resetWebClients();
@@ -697,7 +761,7 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
     vi.restoreAllMocks();
   });
 
-  it('switches theme and language via SegmentedTabs, renders detailed CreditMeter, weights table, ledger, and triggers sign-out', async () => {
+  it('navigates vertical tabs across Account hero, detailed CreditMeter/weights/ledger, and Preferences & AI controls', async () => {
     let summaryCalls = 0;
     let ledgerCalls = 0;
     let signOutCalls = 0;
@@ -733,21 +797,35 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
       return jsonResponse({ ok: true });
     };
 
-    renderWithProviders({
+    const { container } = renderWithProviders({
       fetchImpl,
       initialUrl: '/settings',
       initialTheme: 'light',
       children: <SettingsView />,
     });
 
-    // Detailed CreditMeter renders 100 credits (beta_free) & 150 MB R2 storage
+    // Preserves <h1>Ajustes</h1> and vertical navigation SegmentedTabs
+    expect(screen.getByRole('heading', { level: 1, name: 'Ajustes' })).toBeInTheDocument();
+    const sectionNav = screen.getByRole('tablist', { name: 'Secciones de ajustes' });
+    expect(sectionNav).toHaveAttribute('aria-orientation', 'vertical');
+
+    // 1. Account tab (default) renders ambient hero with verified badge, name, and email
+    await waitFor(() => {
+      expect(screen.getByText('Elena Ríos')).toBeInTheDocument();
+      expect(screen.getByText('elena@example.com')).toBeInTheDocument();
+      expect(screen.getByText('Verificado')).toBeInTheDocument();
+    });
+    expect(container.querySelector('.cedar-ambient-card')).not.toBeNull();
+
+    // 2. Switch to Uso y créditos tab
+    fireEvent.click(within(sectionNav).getByRole('tab', { name: 'Uso y créditos' }));
+
     await waitFor(() => {
       expect(screen.getByText('100 / 100 créditos')).toBeInTheDocument();
       expect(screen.getByText('Beta gratuita')).toBeInTheDocument();
       expect(screen.getByText('12 MB / 150 MB')).toBeInTheDocument();
     });
 
-    // Credit Weights table displays all 5 localized rows
     const weightsTable = screen.getByRole('table', { name: 'Consumo por acción' });
     expect(within(weightsTable).getByText('Nota de texto o actualización')).toBeInTheDocument();
     expect(within(weightsTable).getByText('1 crédito por minuto')).toBeInTheDocument();
@@ -755,7 +833,6 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
     expect(within(weightsTable).getByText('PDF digital')).toBeInTheDocument();
     expect(within(weightsTable).getByText('2 créditos cada 5 páginas')).toBeInTheDocument();
 
-    // Ledger table displays entries, signed deltas, and status badges
     const ledgerTable = await screen.findByRole('table', { name: 'Historial de consumo' });
     expect(within(ledgerTable).getByText('Asignación mensual')).toBeInTheDocument();
     expect(within(ledgerTable).getByText('+100')).toBeInTheDocument();
@@ -763,6 +840,26 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
     expect(within(ledgerTable).getByText('-2')).toBeInTheDocument();
     expect(within(ledgerTable).getByText('Transcripción de voz')).toBeInTheDocument();
     expect(within(ledgerTable).getByText('Reservado')).toBeInTheDocument();
+
+    // Refresh button re-fetches summary and ledger
+    const beforeSummary = summaryCalls;
+    const beforeLedger = ledgerCalls;
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+
+    await waitFor(() => {
+      expect(summaryCalls).toBeGreaterThan(beforeSummary);
+      expect(ledgerCalls).toBeGreaterThan(beforeLedger);
+    });
+
+    // 3. Switch to Preferencias e IA tab
+    fireEvent.click(within(sectionNav).getByRole('tab', { name: 'Preferencias e IA' }));
+
+    // Toggle Planear con IA por defecto
+    const defaultAiToggle = screen.getByRole('switch', { name: 'Planear con IA por defecto' });
+    expect(defaultAiToggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(defaultAiToggle);
+    expect(defaultAiToggle).toHaveAttribute('aria-checked', 'true');
+    expect(window.localStorage.getItem(DEFAULT_AI_STORAGE_KEY)).toBe('true');
 
     // Theme SegmentedTabs switches Claro -> Oscuro OLED -> Sistema
     const themeTablist = screen.getByRole('tablist', { name: 'Apariencia' });
@@ -772,28 +869,19 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
     fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Sistema' }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    // Language SegmentedTabs switches Español -> English and updates page copy
+    // Direct shortcut opens AppearancePopover and updates palette
+    fireEvent.click(screen.getByRole('button', { name: 'Personalizar apariencia' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cobalto' }));
+    expect(document.documentElement.dataset.palette).toBe('cobalt');
+
+    // Language SegmentedTabs switches Español -> English and updates headings
     const langTablist = screen.getByRole('tablist', { name: 'Idioma' });
     fireEvent.click(within(langTablist).getByRole('tab', { name: 'English' }));
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 2, name: 'Usage and credits' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Preferences & AI' })).toBeInTheDocument();
 
-    // Refresh button re-fetches credit summary and ledger
-    const beforeSummary = summaryCalls;
-    const beforeLedger = ledgerCalls;
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    await waitFor(() => {
-      expect(summaryCalls).toBeGreaterThan(beforeSummary);
-      expect(ledgerCalls).toBeGreaterThan(beforeLedger);
-    });
-
-    // Account section displays user identity and signs out cleanly
-    expect(screen.getByText('Elena Ríos')).toBeInTheDocument();
-    expect(screen.getByText('elena@example.com')).toBeInTheDocument();
-
+    // Return to Account tab and sign out cleanly
+    fireEvent.click(within(sectionNav).getByRole('tab', { name: 'Account' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => {
       expect(signOutCalls).toBe(1);
@@ -801,7 +889,7 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
     });
   });
 
-  it('renders calm empty state when credit ledger has no entries', async () => {
+  it('deep-links directly to ?tab=credits and renders calm empty state when credit ledger has no entries', async () => {
     const fetchImpl: FetchLike = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/auth/get-session')) {
@@ -825,7 +913,7 @@ describe('SettingsView appearance, Usage & Credits, ledger, and account', () => 
 
     renderWithProviders({
       fetchImpl,
-      initialUrl: '/settings',
+      initialUrl: '/settings?tab=credits',
       children: <SettingsView />,
     });
 

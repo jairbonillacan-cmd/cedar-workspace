@@ -1,19 +1,41 @@
 @layer components {
   .cedar-settings {
     width: 100%;
-    max-width: 42rem;
+    max-width: 57.5rem;
     margin-inline: auto;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-8);
     color: var(--text-primary);
     font-family: var(--font-sans);
   }
 
-  .cedar-settings__header {
+  .cedar-settings__shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+    padding: var(--space-5);
+    border-radius: var(--radius-modal, 2rem);
+    background-color: var(--bg-surface);
+    box-shadow: var(--shadow-soft);
+  }
+
+  @media (min-width: 768px) {
+    .cedar-settings__shell {
+      grid-template-columns: 13.75rem minmax(0, 1fr);
+      gap: var(--space-8);
+      padding: var(--space-8);
+      align-items: start;
+    }
+  }
+
+  /* ── Sidebar column ───────────────────────────────────────────── */
+  .cedar-settings__sidebar {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .cedar-settings__header {
+    padding-inline: var(--space-2);
   }
 
   .cedar-settings__title {
@@ -21,25 +43,28 @@
     font-size: var(--text-xl);
     line-height: var(--leading-xl);
     font-weight: var(--font-weight-medium);
-    letter-spacing: var(--tracking-normal);
+    letter-spacing: var(--tracking-tight);
     color: var(--text-primary);
     text-wrap: balance;
   }
 
-  .cedar-settings__section {
+  .cedar-settings__tabs {
+    width: 100%;
+  }
+
+  /* ── Main panel column ────────────────────────────────────────── */
+  .cedar-settings__content {
+    min-width: 0;
+  }
+
+  .cedar-settings__panel {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
-    padding-top: var(--space-6);
-    border-top: 1px solid var(--border-subtle);
+    gap: var(--space-5);
+    min-width: 0;
   }
 
-  .cedar-settings__section:first-of-type {
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  .cedar-settings__section-header {
+  .cedar-settings__panel-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -47,31 +72,152 @@
     min-width: 0;
   }
 
-  .cedar-settings__section-title {
+  .cedar-settings__panel-title {
     margin: 0;
     font-size: var(--text-lg);
     line-height: var(--leading-lg);
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);
-    scroll-margin-top: var(--space-8);
   }
 
-  .cedar-settings__subheading {
+  /* ── Account ambient hero card (border-radius: 24px) ──────────── */
+  .cedar-settings__account-hero {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    padding: var(--space-6);
+    border-radius: 1.5rem;
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__account-hero {
+      padding: var(--space-8);
+    }
+  }
+
+  .cedar-settings__account-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .cedar-settings__account-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 3.25rem;
+    height: 3.25rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    box-shadow: var(--shadow-soft);
+    color: var(--text-primary);
+    font-size: var(--text-lg);
+    font-weight: var(--font-weight-medium);
+    flex-shrink: 0;
+  }
+
+  .cedar-settings__account-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .cedar-settings__account-eyebrow {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__account-email {
     margin: 0;
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--font-weight-medium);
-    color: var(--text-primary);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
   }
 
-  .cedar-settings__card {
+  .cedar-settings__account-name {
+    margin: var(--space-1) 0 0;
+    font-size: 1.75rem;
+    line-height: 2.125rem;
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-tight);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .cedar-settings__account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .cedar-settings__signin-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding-inline: var(--space-5);
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    text-decoration: none;
+    box-shadow: var(--shadow-soft);
+    transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-settings__signin-link:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  /* ── Surface-low editorial cards (border-radius: 24px) ────────── */
+  .cedar-settings__surface-card {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-4);
-    border-radius: var(--radius-outer);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface);
+    padding: var(--space-5);
+    border-radius: 1.5rem;
+    background-color: var(--bg-surface-low);
+    min-width: 0;
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__surface-card {
+      padding: var(--space-6);
+    }
+  }
+
+  .cedar-settings__card-title {
+    margin: 0;
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  /* ── Preferences & AI cards ───────────────────────────────────── */
+  .cedar-settings__pref-card {
+    gap: var(--space-4);
+  }
+
+  .cedar-settings__pref-toggle {
+    width: 100%;
+    align-items: center;
+  }
+
+  .cedar-settings__pref-toggle .cedar-toggle-label {
+    font-size: var(--text-base);
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-settings__control-row {
@@ -79,35 +225,8 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: space-between;
-    gap: var(--space-3);
+    gap: var(--space-4);
     min-width: 0;
-  }
-
-  .cedar-settings__control-row + .cedar-settings__control-row {
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .cedar-settings__control-copy {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-0-5);
-    min-width: 0;
-  }
-
-  .cedar-settings__control-label {
-    margin: 0;
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    font-weight: var(--font-weight-medium);
-    color: var(--text-primary);
-  }
-
-  .cedar-settings__control-desc {
-    margin: 0;
-    font-size: var(--text-xs);
-    line-height: var(--leading-xs);
-    color: var(--text-secondary);
   }
 
   @media (min-width: 640px) {
@@ -117,15 +236,42 @@
     }
   }
 
+  .cedar-settings__control-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .cedar-settings__control-desc {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__theme-bar {
+    padding-top: var(--space-2);
+  }
+
+  .cedar-settings__theme-bar .cedar-segmented-tabs {
+    background-color: var(--bg-surface);
+  }
+
+  .cedar-settings__palette-dot {
+    display: inline-block;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    background-color: var(--accent);
+    flex-shrink: 0;
+  }
+
   /* ── Usage & Credits sub-blocks ───────────────────────────────── */
   .cedar-settings__credits-skeleton {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-4);
-    border-radius: var(--radius-outer);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface);
   }
 
   .cedar-settings__skeleton-row {
@@ -135,7 +281,7 @@
     gap: var(--space-4);
   }
 
-  .cedar-settings__subsection {
+  .cedar-settings__ledger-skeleton {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -147,8 +293,7 @@
     container-type: inline-size;
     overflow-x: auto;
     max-inline-size: 100%;
-    border-radius: var(--radius-outer);
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-input, 1rem);
     background-color: var(--bg-surface);
   }
 
@@ -179,9 +324,8 @@
   }
 
   .cedar-settings__table thead th {
-    padding: var(--space-2) var(--space-4);
+    padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface-subtle);
     color: var(--text-secondary);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
@@ -246,12 +390,16 @@
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-settings__table tbody tr:hover {
-      background-color: var(--bg-surface-subtle);
+      background-color: var(--bg-surface-low);
+    }
+
+    .cedar-settings__signin-link:hover {
+      background-color: var(--action-primary-hover);
     }
   }
 
   /* Narrow container stacked ledger layout (zero horizontal overflow at 390px) */
-  @container (width < 460px) {
+  @container (width < 440px) {
     .cedar-settings__table--ledger,
     .cedar-settings__table--ledger tbody,
     .cedar-settings__table--ledger tr,
@@ -314,11 +462,10 @@
     }
   }
 
-  /* ── Inline states (empty / error / loading) ──────────────────── */
+  /* ── Inline states (empty / error) ────────────────────────────── */
   .cedar-settings__empty {
     padding: var(--space-5) var(--space-4);
-    border-radius: var(--radius-outer);
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-input, 1rem);
     background-color: var(--bg-surface);
     color: var(--text-secondary);
     font-size: var(--text-sm);
@@ -337,7 +484,7 @@
     justify-content: space-between;
     gap: var(--space-3);
     padding: var(--space-3) var(--space-4);
-    border-radius: var(--radius-outer);
+    border-radius: var(--radius-input, 1rem);
     border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
     background-color: var(--status-danger-soft);
     color: var(--status-danger);
@@ -352,126 +499,18 @@
     min-width: 0;
   }
 
-  .cedar-settings__ledger-skeleton {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
-    border-radius: var(--radius-outer);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface);
-  }
-
-  /* ── Account section ──────────────────────────────────────────── */
-  .cedar-settings__account-row {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-4);
-    min-width: 0;
-  }
-
-  @media (min-width: 640px) {
-    .cedar-settings__account-row {
-      flex-direction: row;
-      align-items: center;
-    }
-  }
-
-  .cedar-settings__account-identity {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    min-width: 0;
-  }
-
-  .cedar-settings__account-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2.5rem;
-    height: 2.5rem;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-surface-subtle);
-    color: var(--text-primary);
-    font-size: var(--text-sm);
-    font-weight: var(--font-weight-medium);
-    flex-shrink: 0;
-  }
-
-  .cedar-settings__account-details {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-0-5);
-    min-width: 0;
-  }
-
-  .cedar-settings__account-name {
-    margin: 0;
-    font-size: var(--text-base);
-    line-height: var(--leading-base);
-    font-weight: var(--font-weight-medium);
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
-  }
-
-  .cedar-settings__account-email {
-    margin: 0;
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    color: var(--text-secondary);
-    overflow-wrap: anywhere;
-  }
-
-  .cedar-settings__signin-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--control-height-md);
-    padding-inline: var(--space-4);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    font-weight: var(--font-weight-medium);
-    text-decoration: none;
-    transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro)
-      var(--ease-out);
-  }
-
-  .cedar-settings__signin-link:active {
-    transform: scale(var(--scale-press));
-  }
-
-  .cedar-settings__signin-link:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: var(--focus-ring-offset);
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .cedar-settings__signin-link:hover {
-      background-color: var(--bg-surface-hover);
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .cedar-settings__signin-link {
-      transition: none;
-    }
-
-    .cedar-settings__signin-link:active {
-      transform: none;
+      transition: background-color var(--dur-micro) ease;
     }
   }
 
   @media (forced-colors: active) {
-    .cedar-settings__card,
+    .cedar-settings__shell,
+    .cedar-settings__surface-card,
     .cedar-settings__table-region,
     .cedar-settings__empty {
-      border-color: CanvasText;
+      border: 1px solid CanvasText;
     }
   }
 }

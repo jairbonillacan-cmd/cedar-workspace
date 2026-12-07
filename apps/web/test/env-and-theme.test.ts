@@ -7,9 +7,16 @@ import { DEFAULT_API_URL, DEFAULT_APP_NAME, resolveAppEnv } from '../src/lib/env
 import { I18nProvider, LOCALE_STORAGE_KEY, useI18n } from '../src/lib/i18n';
 import { Link, RouterProvider, buildPath, matchAppRoute, useRouter } from '../src/lib/router';
 import {
+  CEDAR_PALETTES,
+  DEFAULT_NAV_STYLE,
+  DEFAULT_PALETTE,
+  NAV_STYLE_STORAGE_KEY,
+  PALETTE_STORAGE_KEY,
   THEME_COLORS,
   THEME_STORAGE_KEY,
   ThemeProvider,
+  readStoredNavStyle,
+  readStoredPalette,
   readStoredThemeMode,
   useTheme,
 } from '../src/lib/theme';
@@ -64,15 +71,33 @@ function installMatchMediaMock(initialMatches: boolean): MockMatchMediaControlle
 }
 
 function ThemeHarness() {
-  const { mode, resolvedTheme, setMode } = useTheme();
+  const { mode, resolvedTheme, setMode, palette, setPalette, navStyle, setNavStyle } = useTheme();
   return createElement(
     'div',
     null,
     createElement('span', { 'data-testid': 'theme-mode' }, mode),
     createElement('span', { 'data-testid': 'theme-resolved' }, resolvedTheme),
+    createElement('span', { 'data-testid': 'theme-palette' }, palette),
+    createElement('span', { 'data-testid': 'theme-nav-style' }, navStyle),
     createElement('button', { type: 'button', onClick: () => setMode('dark') }, 'set-dark'),
     createElement('button', { type: 'button', onClick: () => setMode('light') }, 'set-light'),
     createElement('button', { type: 'button', onClick: () => setMode('system') }, 'set-system'),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setPalette('emerald') },
+      'set-palette-emerald',
+    ),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setPalette('cobalt') },
+      'set-palette-cobalt',
+    ),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setNavStyle('classic') },
+      'set-nav-classic',
+    ),
+    createElement('button', { type: 'button', onClick: () => setNavStyle('pill') }, 'set-nav-pill'),
   );
 }
 
@@ -144,8 +169,10 @@ describe('ThemeProvider and useTheme', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-palette');
+    document.documentElement.removeAttribute('data-nav-style');
     document.head.innerHTML =
-      '<meta name="color-scheme" content="light dark" /><meta name="theme-color" content="#faf9f7" />';
+      '<meta name="color-scheme" content="light dark" /><meta name="theme-color" content="#fbf9fc" />';
   });
 
   afterEach(() => {
@@ -153,8 +180,11 @@ describe('ThemeProvider and useTheme', () => {
     vi.restoreAllMocks();
   });
 
-  it('syncs data-theme, theme-color, color-scheme, and localStorage across theme modes', () => {
+  it('syncs data-theme, theme-color (#fbf9fc light / #000000 dark), color-scheme, and localStorage across theme modes', () => {
     installMatchMediaMock(false);
+
+    expect(THEME_COLORS.light).toBe('#fbf9fc');
+    expect(THEME_COLORS.dark).toBe('#000000');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
@@ -189,6 +219,49 @@ describe('ThemeProvider and useTheme', () => {
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe(
       'light dark',
     );
+  });
+
+  it('persists palette and navStyle, updates document dataset, and syncs across browser tabs', () => {
+    installMatchMediaMock(false);
+
+    expect(CEDAR_PALETTES).toHaveLength(8);
+    expect(DEFAULT_PALETTE).toBe('oled');
+    expect(DEFAULT_NAV_STYLE).toBe('rail');
+
+    render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
+
+    expect(screen.getByTestId('theme-palette')).toHaveTextContent('oled');
+    expect(document.documentElement.dataset.palette).toBe('oled');
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('rail');
+    expect(document.documentElement.dataset.navStyle).toBe('rail');
+
+    fireEvent.click(screen.getByText('set-palette-emerald'));
+    expect(screen.getByTestId('theme-palette')).toHaveTextContent('emerald');
+    expect(document.documentElement.dataset.palette).toBe('emerald');
+    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+
+    fireEvent.click(screen.getByText('set-nav-classic'));
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('classic');
+    expect(document.documentElement.dataset.navStyle).toBe('classic');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('classic');
+
+    fireEvent.click(screen.getByText('set-nav-pill'));
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('pill');
+    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('pill');
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: PALETTE_STORAGE_KEY, newValue: 'rose' }),
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: NAV_STYLE_STORAGE_KEY, newValue: 'rail' }),
+      );
+    });
+
+    expect(screen.getByTestId('theme-palette')).toHaveTextContent('rose');
+    expect(document.documentElement.dataset.palette).toBe('rose');
+    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('rail');
+    expect(document.documentElement.dataset.navStyle).toBe('rail');
   });
 
   it('reacts to OS prefers-color-scheme changes in system mode while preserving explicit pins', () => {
@@ -240,6 +313,8 @@ describe('ThemeProvider and useTheme', () => {
       },
     };
     expect(readStoredThemeMode(brokenStorage)).toBe('system');
+    expect(readStoredPalette(brokenStorage)).toBe('oled');
+    expect(readStoredNavStyle(brokenStorage)).toBe('rail');
   });
 });
 

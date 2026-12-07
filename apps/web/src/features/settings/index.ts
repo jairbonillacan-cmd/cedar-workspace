@@ -1,2 +1,9 @@
-export { SettingsView, default } from './SettingsView';
-export type { SettingsViewProps } from './SettingsView';
+export {
+  DEFAULT_AI_STORAGE_KEY,
+  SettingsView,
+  default,
+  readStoredDefaultAi,
+  resolveSettingsTab,
+  writeStoredDefaultAi,
+} from './SettingsView';
+export type { SettingsTab, SettingsViewProps } from './SettingsView';

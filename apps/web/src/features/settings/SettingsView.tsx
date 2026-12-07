@@ -21,9 +21,23 @@ import {
   type SegmentedTabOption,
   SegmentedTabs,
   Skeleton,
+  Toggle,
 } from '@cedar/ui';
-import { AlertCircle, LogOut, Monitor, Moon, RefreshCw, Sun } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Gauge,
+  LogOut,
+  Monitor,
+  Moon,
+  Palette,
+  RefreshCw,
+  SlidersHorizontal,
+  Sun,
+  User,
+} from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AppearancePopover } from '../../components/AppearancePopover';
 import { useAuth } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
@@ -32,11 +46,95 @@ import { useTheme } from '../../lib/theme';
 import './SettingsView.css';
 
 const DEFAULT_LEDGER_LIMIT = 20;
+const COMPACT_VIEWPORT_QUERY = '(max-width: 767px)';
+
+export const DEFAULT_AI_STORAGE_KEY = 'cedar-default-ai';
+
+export type SettingsTab = 'account' | 'credits' | 'preferences';
+
+export function resolveSettingsTab(raw: string | null | undefined): SettingsTab {
+  switch (raw) {
+    case 'credits':
+    case 'usage':
+      return 'credits';
+    case 'preferences':
+    case 'appearance':
+    case 'theme':
+    case 'ai':
+      return 'preferences';
+    default:
+      return 'account';
+  }
+}
+
+export function readStoredDefaultAi(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    return target?.getItem(DEFAULT_AI_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeStoredDefaultAi(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    if (!target) {
+      return;
+    }
+    target.setItem(DEFAULT_AI_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function useIsCompactViewport(): boolean {
+  const [isCompact, setIsCompact] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(COMPACT_VIEWPORT_QUERY);
+    const update = (event?: MediaQueryListEvent) => {
+      setIsCompact(event ? event.matches : mql.matches);
+    };
+    update();
+
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', update);
+      return () => {
+        mql.removeEventListener('change', update);
+      };
+    }
+    return undefined;
+  }, []);
+
+  return isCompact;
+}
 
 interface SettingsLocalCopy {
-  readonly themeLabel: string;
-  readonly themeDescription: string;
+  readonly navLabel: string;
+  readonly preferencesTab: string;
+  readonly preferencesTitle: string;
+  readonly emailLabel: string;
+  readonly verifiedBadge: string;
+  readonly unverifiedBadge: string;
+  readonly notSignedInTitle: string;
+  readonly notSignedIn: string;
+  readonly defaultAiTitle: string;
+  readonly defaultAiDescription: string;
   readonly languageDescription: string;
+  readonly appearanceDescription: string;
+  readonly customizeAppearance: string;
   readonly refresh: string;
   readonly resetsOn: string;
   readonly monthlyCreditsLabel: string;
@@ -51,16 +149,26 @@ interface SettingsLocalCopy {
   readonly colDate: string;
   readonly colStatus: string;
   readonly colCredits: string;
-  readonly notSignedIn: string;
   readonly actionLabels: Readonly<Record<CreditActionType, string>>;
   readonly statusLabels: Readonly<Record<CreditLedgerStatus, string>>;
 }
 
 const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
   es: {
-    themeLabel: 'Tema',
-    themeDescription: 'Papel mate claro u oscuro OLED puro',
-    languageDescription: 'Idioma de la interfaz y fechas',
+    navLabel: 'Secciones de ajustes',
+    preferencesTab: 'Preferencias e IA',
+    preferencesTitle: 'Preferencias e IA',
+    emailLabel: 'Correo',
+    verifiedBadge: 'Verificado',
+    unverifiedBadge: 'Pendiente',
+    notSignedInTitle: 'Sesión local',
+    notSignedIn: 'Inicia sesión para ver los detalles de tu cuenta y sincronizar tus dispositivos',
+    defaultAiTitle: 'Planear con IA por defecto',
+    defaultAiDescription:
+      'Activa automáticamente la extracción de tareas y eventos al crear nuevas notas',
+    languageDescription: 'Idioma de la interfaz y formato de fechas',
+    appearanceDescription: 'Tema claro u oscuro OLED, paleta de color y estilo de navegación',
+    customizeAppearance: 'Personalizar apariencia',
     refresh: 'Actualizar',
     resetsOn: 'Renueva el',
     monthlyCreditsLabel: 'Créditos del mes',
@@ -76,7 +184,6 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     colDate: 'Fecha',
     colStatus: 'Estado',
     colCredits: 'Créditos',
-    notSignedIn: 'Inicia sesión para ver los detalles de tu cuenta',
     actionLabels: {
       text_extract: 'Extracción de texto',
       reconcile: 'Reconciliación de nota',
@@ -95,9 +202,19 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     },
   },
   en: {
-    themeLabel: 'Theme',
-    themeDescription: 'Warm matte paper or pure OLED dark',
+    navLabel: 'Settings sections',
+    preferencesTab: 'Preferences & AI',
+    preferencesTitle: 'Preferences & AI',
+    emailLabel: 'Email',
+    verifiedBadge: 'Verified',
+    unverifiedBadge: 'Pending',
+    notSignedInTitle: 'Local workspace',
+    notSignedIn: 'Sign in to manage your account and sync across devices',
+    defaultAiTitle: 'Plan with AI by default',
+    defaultAiDescription: 'Automatically enable task and event extraction when creating new notes',
     languageDescription: 'Interface and date formatting language',
+    appearanceDescription: 'Light or pure OLED dark mode, color palette, and navigation style',
+    customizeAppearance: 'Customize appearance',
     refresh: 'Refresh',
     resetsOn: 'Resets on',
     monthlyCreditsLabel: 'Monthly credits',
@@ -113,7 +230,6 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     colDate: 'Date',
     colStatus: 'Status',
     colCredits: 'Credits',
-    notSignedIn: 'Sign in to manage your account',
     actionLabels: {
       text_extract: 'Text extraction',
       reconcile: 'Note reconciliation',
@@ -235,17 +351,26 @@ function applyStackedTableAriaRoles(table: HTMLTableElement | null): void {
 }
 
 export interface SettingsViewProps {
+  readonly initialTab?: SettingsTab;
   readonly onSignOut?: () => void;
 }
 
-export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
-  const { mode, setMode } = useTheme();
+export function SettingsView({ initialTab, onSignOut }: SettingsViewProps): ReactNode {
+  const { mode, setMode, palette } = useTheme();
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { user, credits, status, isLoading: isAuthLoading, refreshCredits, signOut } = useAuth();
   const apiClient = useApiClient();
-  const { replace } = useRouter();
+  const { query, replace } = useRouter();
+  const isCompactViewport = useIsCompactViewport();
 
   const copy = SETTINGS_COPY[locale];
+  const queryTabParam = query.get('tab');
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    queryTabParam !== null ? resolveSettingsTab(queryTabParam) : (initialTab ?? 'account'),
+  );
+  const [defaultAiEnabled, setDefaultAiEnabled] = useState<boolean>(() => readStoredDefaultAi());
+  const [appearancePopoverOpen, setAppearancePopoverOpen] = useState(false);
 
   const [ledgerItems, setLedgerItems] = useState<readonly CreditLedgerEntry[]>([]);
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
@@ -259,20 +384,47 @@ export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
   const ledgerTableRef = useRef<HTMLTableElement | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
+  const tabIdPrefix = useId();
   const weightsHeadingId = useId();
   const ledgerHeadingId = useId();
 
   useEffect(() => {
-    if (ledgerItems.length > 0) {
+    if (queryTabParam !== null) {
+      setActiveTab(resolveSettingsTab(queryTabParam));
+    }
+  }, [queryTabParam]);
+
+  useEffect(() => {
+    if (activeTab === 'credits' && ledgerItems.length > 0) {
       applyStackedTableAriaRoles(ledgerTableRef.current);
     }
-  }, [ledgerItems]);
+  }, [activeTab, ledgerItems]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === DEFAULT_AI_STORAGE_KEY) {
+        setDefaultAiEnabled(event.newValue === 'true');
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  const handleDefaultAiChange = useCallback((checked: boolean) => {
+    setDefaultAiEnabled(checked);
+    writeStoredDefaultAi(checked);
   }, []);
 
   const fetchLedger = useCallback(async (): Promise<void> => {
@@ -368,6 +520,30 @@ export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
     }
   }, [isSigningOut, onSignOut, replace, signOut]);
 
+  const sectionTabs = useMemo<readonly SegmentedTabOption<SettingsTab>[]>(
+    () => [
+      {
+        value: 'account',
+        label: t('settings.account'),
+        icon: <User size={16} strokeWidth={1.5} />,
+        panelId: `${tabIdPrefix}-panel-account`,
+      },
+      {
+        value: 'credits',
+        label: t('settings.usageAndCredits'),
+        icon: <Gauge size={16} strokeWidth={1.5} />,
+        panelId: `${tabIdPrefix}-panel-credits`,
+      },
+      {
+        value: 'preferences',
+        label: copy.preferencesTab,
+        icon: <SlidersHorizontal size={16} strokeWidth={1.5} />,
+        panelId: `${tabIdPrefix}-panel-preferences`,
+      },
+    ],
+    [t, copy.preferencesTab, tabIdPrefix],
+  );
+
   const themeOptions = useMemo<readonly SegmentedTabOption<ThemeMode>[]>(
     () => [
       {
@@ -430,274 +606,391 @@ export function SettingsView({ onSignOut }: SettingsViewProps): ReactNode {
     : undefined;
 
   return (
-    <div className="cedar-settings">
-      <header className="cedar-settings__header">
-        <h1 className="cedar-settings__title">{t('settings.title')}</h1>
-      </header>
+    <div className="cedar-settings cedar-flow-in">
+      <div className="cedar-settings__shell">
+        {/* ── Left column: Heading + Vertical SegmentedTabs ─────── */}
+        <aside className="cedar-settings__sidebar">
+          <header className="cedar-settings__header">
+            <h1 className="cedar-settings__title">{t('settings.title')}</h1>
+          </header>
 
-      {/* ── 1. Appearance & Language ─────────────────────────── */}
-      <section className="cedar-settings__section" aria-labelledby="settings-appearance-heading">
-        <div className="cedar-settings__section-header">
-          <h2 id="settings-appearance-heading" className="cedar-settings__section-title">
-            {t('settings.appearance')}
-          </h2>
-        </div>
-
-        <div className="cedar-settings__card">
-          <div className="cedar-settings__control-row">
-            <div className="cedar-settings__control-copy">
-              <p className="cedar-settings__control-label">{copy.themeLabel}</p>
-              <p className="cedar-settings__control-desc">{copy.themeDescription}</p>
-            </div>
-            <SegmentedTabs
-              aria-label={t('settings.appearance')}
-              options={themeOptions}
-              value={mode}
-              onValueChange={setMode}
-              size="sm"
-            />
-          </div>
-
-          <div className="cedar-settings__control-row">
-            <div className="cedar-settings__control-copy">
-              <p className="cedar-settings__control-label">{t('settings.language')}</p>
-              <p className="cedar-settings__control-desc">{copy.languageDescription}</p>
-            </div>
-            <SegmentedTabs
-              aria-label={t('settings.language')}
-              options={localeOptions}
-              value={locale}
-              onValueChange={setLocale}
-              size="sm"
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* ── 2. Usage & Credits (Sprint 2 highlight) ──────────── */}
-      <section className="cedar-settings__section" aria-labelledby="settings-credits-heading">
-        <div className="cedar-settings__section-header">
-          <h2 id="settings-credits-heading" className="cedar-settings__section-title">
-            {t('settings.usageAndCredits')}
-          </h2>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            leftIcon={<RefreshCw size={14} strokeWidth={1.5} />}
-            loading={isRefreshing}
-            loadingLabel={t('common.loading')}
-            disabled={status === 'unauthenticated'}
-            onClick={handleRefreshUsage}
-          >
-            {copy.refresh}
-          </Button>
-        </div>
-
-        {showMeterSkeleton ? (
-          <div className="cedar-settings__credits-skeleton" aria-busy="true">
-            <div className="cedar-settings__skeleton-row">
-              <Skeleton variant="text" width="9rem" height="1rem" />
-              <Skeleton variant="rect" width="5rem" height="1.5rem" />
-            </div>
-            <Skeleton variant="rect" height="0.375rem" />
-            <div className="cedar-settings__skeleton-row">
-              <Skeleton variant="text" width="7rem" height="0.875rem" />
-              <Skeleton variant="text" width="6rem" height="0.875rem" />
-            </div>
-            <Skeleton variant="rect" height="0.375rem" />
-          </div>
-        ) : summaryError !== null && credits === null ? (
-          <div role="alert" className="cedar-settings__error-box">
-            <span className="cedar-settings__error-copy">
-              <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span>{summaryError}</span>
-            </span>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void fetchSummary()}>
-              {t('common.retry')}
-            </Button>
-          </div>
-        ) : credits !== null ? (
-          <CreditMeter
-            variant="detailed"
-            remaining={credits.totalRemaining}
-            monthlyAllowance={credits.monthlyAllowance}
-            topupBalance={credits.topupBalance}
-            planCode={credits.planCode}
-            storageBytesUsed={credits.storageBytesUsed}
-            maxStorageBytes={credits.storageLimitBytes}
-            showStorage
-            resetDateLabel={resetDateLabel}
-            locale={locale}
-            labels={creditMeterLabels}
+          <SegmentedTabs
+            aria-label={copy.navLabel}
+            orientation={isCompactViewport ? 'horizontal' : 'vertical'}
+            options={sectionTabs}
+            value={activeTab}
+            onValueChange={setActiveTab}
+            idPrefix={tabIdPrefix}
+            layoutId="cedar-settings-nav-pill"
+            className="cedar-settings__tabs"
           />
-        ) : null}
+        </aside>
 
-        {/* Credit weights table */}
-        <div className="cedar-settings__subsection">
-          <h3 id={weightsHeadingId} className="cedar-settings__subheading">
-            {t('credits.weightsTitle')}
-          </h3>
+        {/* ── Right column: Active settings panel ──────────────── */}
+        <div className="cedar-settings__content">
+          {activeTab === 'account' ? (
+            <section
+              role="tabpanel"
+              id={`${tabIdPrefix}-panel-account`}
+              aria-labelledby={`${tabIdPrefix}-tab-account`}
+              className="cedar-settings__panel cedar-flow-in"
+            >
+              <div className="cedar-settings__panel-header">
+                <h2 className="cedar-settings__panel-title">{t('settings.account')}</h2>
+              </div>
 
-          <section aria-labelledby={weightsHeadingId} className="cedar-settings__table-region">
-            <table className="cedar-settings__table">
-              <caption>{t('credits.weightsTitle')}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">{copy.colAction}</th>
-                  <th scope="col" className="cedar-settings__cell-end">
-                    {copy.colCost}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {weightRows.map((row) => (
-                  <tr key={row.key}>
-                    <th scope="row">{row.action}</th>
-                    <td className="cedar-settings__cell-end">
-                      <span className="cedar-settings__mono-value cedar-tabular">{row.cost}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        </div>
+              {user !== null ? (
+                <div className="cedar-settings__account-hero cedar-ambient-card">
+                  <div className="cedar-settings__account-top">
+                    <span className="cedar-settings__account-avatar" aria-hidden="true">
+                      {getAccountInitial(user.name, user.email)}
+                    </span>
 
-        {/* Credit ledger history */}
-        <div className="cedar-settings__subsection">
-          <h3 id={ledgerHeadingId} className="cedar-settings__subheading">
-            {t('credits.ledgerTitle')}
-          </h3>
+                    <Badge
+                      size="sm"
+                      tone={user.emailVerified ? 'success' : 'neutral'}
+                      icon={
+                        user.emailVerified ? (
+                          <CheckCircle2 size={14} strokeWidth={1.5} />
+                        ) : undefined
+                      }
+                    >
+                      {user.emailVerified ? copy.verifiedBadge : copy.unverifiedBadge}
+                    </Badge>
+                  </div>
 
-          {isLoadingLedger && ledgerItems.length === 0 ? (
-            <div className="cedar-settings__ledger-skeleton" aria-busy="true">
-              <Skeleton variant="text" lines={3} />
-            </div>
-          ) : ledgerError !== null ? (
-            <div role="alert" className="cedar-settings__error-box">
-              <span className="cedar-settings__error-copy">
-                <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{ledgerError}</span>
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => void fetchLedger()}
-              >
-                {t('common.retry')}
-              </Button>
-            </div>
-          ) : ledgerItems.length === 0 ? (
-            <div className="cedar-settings__empty">
-              <p>{t('credits.ledgerEmpty')}</p>
-            </div>
-          ) : (
-            <section aria-labelledby={ledgerHeadingId} className="cedar-settings__table-region">
-              <table
-                ref={ledgerTableRef}
-                className="cedar-settings__table cedar-settings__table--ledger"
-              >
-                <caption>{t('credits.ledgerTitle')}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{copy.colAction}</th>
-                    <th scope="col">{copy.colDate}</th>
-                    <th scope="col">{copy.colStatus}</th>
-                    <th scope="col" className="cedar-settings__cell-end">
-                      {copy.colCredits}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ledgerItems.map((entry) => {
-                    const sign =
-                      entry.creditsDelta > 0
-                        ? 'positive'
-                        : entry.creditsDelta < 0
-                          ? 'negative'
-                          : 'zero';
-                    const actionLabel = copy.actionLabels[entry.actionType];
-                    const statusLabel = copy.statusLabels[entry.status];
-                    const relativeDate = formatRelativeDate(entry.createdAt, locale);
-                    const fullDate = formatShortDateTime(entry.createdAt, locale);
+                  <div className="cedar-settings__account-body">
+                    <p className="cedar-settings__account-eyebrow">{copy.emailLabel}</p>
+                    <p className="cedar-settings__account-email">{user.email}</p>
+                    <p className="cedar-settings__account-name">{user.name || user.email}</p>
+                  </div>
 
-                    return (
-                      <tr key={entry.id}>
-                        <th scope="row">{actionLabel}</th>
-                        <td className="cedar-settings__ledger-date-cell">
-                          <time
-                            dateTime={entry.createdAt}
-                            title={fullDate}
-                            className="cedar-settings__date"
-                          >
-                            {relativeDate || fullDate}
-                          </time>
-                        </td>
-                        <td className="cedar-settings__ledger-status-cell">
-                          <Badge size="sm" tone={getLedgerStatusTone(entry.status)}>
-                            {statusLabel}
-                          </Badge>
-                        </td>
-                        <td className="cedar-settings__cell-end cedar-settings__ledger-delta-cell">
-                          <span className="cedar-settings__delta cedar-tabular" data-sign={sign}>
-                            {formatSignedDelta(entry.creditsDelta, locale)}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                  <div className="cedar-settings__account-actions">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      pill
+                      leftIcon={<LogOut size={16} strokeWidth={1.5} />}
+                      loading={isSigningOut}
+                      loadingLabel={t('common.loading')}
+                      onClick={() => void handleSignOut()}
+                    >
+                      {t('auth.signOut')}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="cedar-settings__account-hero cedar-ambient-card">
+                  <div className="cedar-settings__account-body">
+                    <p className="cedar-settings__account-name">{copy.notSignedInTitle}</p>
+                    <p className="cedar-settings__control-desc">{copy.notSignedIn}</p>
+                  </div>
+
+                  <div className="cedar-settings__account-actions">
+                    <Link to="/login" className="cedar-settings__signin-link cedar-pressable">
+                      {t('auth.signIn')}
+                    </Link>
+                  </div>
+                </div>
+              )}
             </section>
-          )}
-        </div>
-      </section>
+          ) : null}
 
-      {/* ── 3. Account ───────────────────────────────────────── */}
-      <section className="cedar-settings__section" aria-labelledby="settings-account-heading">
-        <div className="cedar-settings__section-header">
-          <h2 id="settings-account-heading" className="cedar-settings__section-title">
-            {t('settings.account')}
-          </h2>
-        </div>
+          {activeTab === 'credits' ? (
+            <section
+              role="tabpanel"
+              id={`${tabIdPrefix}-panel-credits`}
+              aria-labelledby={`${tabIdPrefix}-tab-credits`}
+              className="cedar-settings__panel cedar-flow-in"
+            >
+              <div className="cedar-settings__panel-header">
+                <h2 className="cedar-settings__panel-title">{t('settings.usageAndCredits')}</h2>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  pill
+                  leftIcon={<RefreshCw size={14} strokeWidth={1.5} />}
+                  loading={isRefreshing}
+                  loadingLabel={t('common.loading')}
+                  disabled={status === 'unauthenticated'}
+                  onClick={handleRefreshUsage}
+                >
+                  {copy.refresh}
+                </Button>
+              </div>
 
-        <div className="cedar-settings__card">
-          {user !== null ? (
-            <div className="cedar-settings__account-row">
-              <div className="cedar-settings__account-identity">
-                <span className="cedar-settings__account-avatar" aria-hidden="true">
-                  {getAccountInitial(user.name, user.email)}
-                </span>
-                <div className="cedar-settings__account-details">
-                  <p className="cedar-settings__account-name">{user.name || user.email}</p>
-                  <p className="cedar-settings__account-email">{user.email}</p>
+              <div className="cedar-settings__surface-card">
+                {showMeterSkeleton ? (
+                  <div className="cedar-settings__credits-skeleton" aria-busy="true">
+                    <div className="cedar-settings__skeleton-row">
+                      <Skeleton variant="text" width="9rem" height="1rem" />
+                      <Skeleton variant="rect" width="5rem" height="1.5rem" />
+                    </div>
+                    <Skeleton variant="rect" height="0.375rem" />
+                    <div className="cedar-settings__skeleton-row">
+                      <Skeleton variant="text" width="7rem" height="0.875rem" />
+                      <Skeleton variant="text" width="6rem" height="0.875rem" />
+                    </div>
+                    <Skeleton variant="rect" height="0.375rem" />
+                  </div>
+                ) : summaryError !== null && credits === null ? (
+                  <div role="alert" className="cedar-settings__error-box">
+                    <span className="cedar-settings__error-copy">
+                      <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{summaryError}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      pill
+                      onClick={() => void fetchSummary()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                ) : credits !== null ? (
+                  <CreditMeter
+                    variant="detailed"
+                    remaining={credits.totalRemaining}
+                    monthlyAllowance={credits.monthlyAllowance}
+                    topupBalance={credits.topupBalance}
+                    planCode={credits.planCode}
+                    storageBytesUsed={credits.storageBytesUsed}
+                    maxStorageBytes={credits.storageLimitBytes}
+                    showStorage
+                    resetDateLabel={resetDateLabel}
+                    locale={locale}
+                    labels={creditMeterLabels}
+                  />
+                ) : (
+                  <div className="cedar-settings__empty">
+                    <p>{copy.notSignedIn}</p>
+                  </div>
+                )}
+              </div>
+
+              {/* Credit weights card */}
+              <div className="cedar-settings__surface-card">
+                <h3 id={weightsHeadingId} className="cedar-settings__card-title">
+                  {t('credits.weightsTitle')}
+                </h3>
+
+                <section
+                  aria-labelledby={weightsHeadingId}
+                  className="cedar-settings__table-region"
+                >
+                  <table className="cedar-settings__table">
+                    <caption>{t('credits.weightsTitle')}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{copy.colAction}</th>
+                        <th scope="col" className="cedar-settings__cell-end">
+                          {copy.colCost}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weightRows.map((row) => (
+                        <tr key={row.key}>
+                          <th scope="row">{row.action}</th>
+                          <td className="cedar-settings__cell-end">
+                            <span className="cedar-settings__mono-value cedar-tabular">
+                              {row.cost}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </section>
+              </div>
+
+              {/* Credit ledger card */}
+              <div className="cedar-settings__surface-card">
+                <h3 id={ledgerHeadingId} className="cedar-settings__card-title">
+                  {t('credits.ledgerTitle')}
+                </h3>
+
+                {isLoadingLedger && ledgerItems.length === 0 ? (
+                  <div className="cedar-settings__ledger-skeleton" aria-busy="true">
+                    <Skeleton variant="text" lines={3} />
+                  </div>
+                ) : ledgerError !== null ? (
+                  <div role="alert" className="cedar-settings__error-box">
+                    <span className="cedar-settings__error-copy">
+                      <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{ledgerError}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      pill
+                      onClick={() => void fetchLedger()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                ) : ledgerItems.length === 0 ? (
+                  <div className="cedar-settings__empty">
+                    <p>{t('credits.ledgerEmpty')}</p>
+                  </div>
+                ) : (
+                  <section
+                    aria-labelledby={ledgerHeadingId}
+                    className="cedar-settings__table-region"
+                  >
+                    <table
+                      ref={ledgerTableRef}
+                      className="cedar-settings__table cedar-settings__table--ledger"
+                    >
+                      <caption>{t('credits.ledgerTitle')}</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">{copy.colAction}</th>
+                          <th scope="col">{copy.colDate}</th>
+                          <th scope="col">{copy.colStatus}</th>
+                          <th scope="col" className="cedar-settings__cell-end">
+                            {copy.colCredits}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ledgerItems.map((entry) => {
+                          const sign =
+                            entry.creditsDelta > 0
+                              ? 'positive'
+                              : entry.creditsDelta < 0
+                                ? 'negative'
+                                : 'zero';
+                          const actionLabel = copy.actionLabels[entry.actionType];
+                          const statusLabel = copy.statusLabels[entry.status];
+                          const relativeDate = formatRelativeDate(entry.createdAt, locale);
+                          const fullDate = formatShortDateTime(entry.createdAt, locale);
+
+                          return (
+                            <tr key={entry.id}>
+                              <th scope="row">{actionLabel}</th>
+                              <td className="cedar-settings__ledger-date-cell">
+                                <time
+                                  dateTime={entry.createdAt}
+                                  title={fullDate}
+                                  className="cedar-settings__date"
+                                >
+                                  {relativeDate || fullDate}
+                                </time>
+                              </td>
+                              <td className="cedar-settings__ledger-status-cell">
+                                <Badge size="sm" tone={getLedgerStatusTone(entry.status)}>
+                                  {statusLabel}
+                                </Badge>
+                              </td>
+                              <td className="cedar-settings__cell-end cedar-settings__ledger-delta-cell">
+                                <span
+                                  className="cedar-settings__delta cedar-tabular"
+                                  data-sign={sign}
+                                >
+                                  {formatSignedDelta(entry.creditsDelta, locale)}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+              </div>
+            </section>
+          ) : null}
+
+          {activeTab === 'preferences' ? (
+            <section
+              role="tabpanel"
+              id={`${tabIdPrefix}-panel-preferences`}
+              aria-labelledby={`${tabIdPrefix}-tab-preferences`}
+              className="cedar-settings__panel cedar-flow-in"
+            >
+              <div className="cedar-settings__panel-header">
+                <h2 className="cedar-settings__panel-title">{copy.preferencesTitle}</h2>
+              </div>
+
+              {/* Card 1: Plan with AI by default */}
+              <div className="cedar-settings__surface-card cedar-settings__pref-card">
+                <Toggle
+                  accent="cedar"
+                  labelPosition="start"
+                  className="cedar-settings__pref-toggle"
+                  label={copy.defaultAiTitle}
+                  description={copy.defaultAiDescription}
+                  checked={defaultAiEnabled}
+                  onCheckedChange={handleDefaultAiChange}
+                />
+              </div>
+
+              {/* Card 2: Language */}
+              <div className="cedar-settings__surface-card cedar-settings__pref-card">
+                <div className="cedar-settings__control-row">
+                  <div className="cedar-settings__control-copy">
+                    <h3 className="cedar-settings__card-title">{t('settings.language')}</h3>
+                    <p className="cedar-settings__control-desc">{copy.languageDescription}</p>
+                  </div>
+                  <SegmentedTabs
+                    aria-label={t('settings.language')}
+                    options={localeOptions}
+                    value={locale}
+                    onValueChange={setLocale}
+                    size="sm"
+                  />
                 </div>
               </div>
 
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                leftIcon={<LogOut size={16} strokeWidth={1.5} />}
-                loading={isSigningOut}
-                loadingLabel={t('common.loading')}
-                onClick={() => void handleSignOut()}
-              >
-                {t('auth.signOut')}
-              </Button>
-            </div>
-          ) : (
-            <div className="cedar-settings__account-row">
-              <p className="cedar-settings__control-desc">{copy.notSignedIn}</p>
-              <Link to="/login" className="cedar-settings__signin-link">
-                {t('auth.signIn')}
-              </Link>
-            </div>
-          )}
+              {/* Card 3: Appearance & quick popover shortcut */}
+              <div className="cedar-settings__surface-card cedar-settings__pref-card">
+                <div className="cedar-settings__control-row">
+                  <div className="cedar-settings__control-copy">
+                    <h3 className="cedar-settings__card-title">{t('settings.appearance')}</h3>
+                    <p className="cedar-settings__control-desc">{copy.appearanceDescription}</p>
+                  </div>
+
+                  <AppearancePopover
+                    open={appearancePopoverOpen}
+                    onOpenChange={setAppearancePopoverOpen}
+                    side="bottom"
+                    align="end"
+                    trigger={
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        pill
+                        leftIcon={<Palette size={15} strokeWidth={1.5} />}
+                      >
+                        <span className="cedar-settings__palette-dot" data-palette={palette} />
+                        <span>{copy.customizeAppearance}</span>
+                      </Button>
+                    }
+                  />
+                </div>
+
+                <div className="cedar-settings__theme-bar">
+                  <SegmentedTabs
+                    aria-label={t('settings.appearance')}
+                    options={themeOptions}
+                    value={mode}
+                    onValueChange={setMode}
+                    size="sm"
+                    fullWidth
+                  />
+                </div>
+              </div>
+            </section>
+          ) : null}
         </div>
-      </section>
+      </div>
     </div>
   );
 }

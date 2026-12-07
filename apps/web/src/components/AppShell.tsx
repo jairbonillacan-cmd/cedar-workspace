@@ -1,52 +1,37 @@
 import type { SupportedLocale } from '@cedar/i18n';
-import {
-  CreditMeter,
-  type CreditMeterLabels,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  IconButton,
-  Skeleton,
-  cn,
-} from '@cedar/ui';
-import {
-  Calendar,
-  CheckSquare,
-  ChevronsUpDown,
-  FileText,
-  LogOut,
-  Moon,
-  RefreshCw,
-  Settings,
-  Sun,
-  User,
-} from 'lucide-react';
+import { cn } from '@cedar/ui';
+import { Calendar, Grip, Home, ListChecks, RefreshCw, Settings } from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
-import { useAuth } from '../lib/auth-context';
 import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
 import { appEnv } from '../lib/env';
 import { useI18n } from '../lib/i18n';
-import { type AppRoute, Link, useRouter } from '../lib/router';
+import { type AppRoute, Link } from '../lib/router';
 import { useTheme } from '../lib/theme';
+import { AppearancePopover } from './AppearancePopover';
+import { CedarMark } from './CedarMark';
+import { OptionsMenu } from './OptionsMenu';
 import './AppShell.css';
 
 interface PrimaryNavItem {
   readonly to: AppRoute;
   readonly labelKey: 'nav.notes' | 'nav.tasks' | 'nav.calendar' | 'nav.settings';
-  readonly icon: typeof FileText;
+  readonly icon: typeof Home;
 }
 
 const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
-  { to: '/notes', labelKey: 'nav.notes', icon: FileText },
-  { to: '/tasks', labelKey: 'nav.tasks', icon: CheckSquare },
+  { to: '/notes', labelKey: 'nav.notes', icon: Home },
+  { to: '/tasks', labelKey: 'nav.tasks', icon: ListChecks },
   { to: '/calendar', labelKey: 'nav.calendar', icon: Calendar },
   { to: '/settings', labelKey: 'nav.settings', icon: Settings },
 ] as const;
 
 type SyncTone = 'saved' | 'syncing' | 'offline' | 'warning' | 'danger';
+type ActiveOverlay =
+  | null
+  | 'desktop-options'
+  | 'desktop-appearance'
+  | 'mobile-options'
+  | 'mobile-appearance';
 
 interface SyncPresentation {
   readonly label: string;
@@ -58,15 +43,11 @@ interface ShellCopy {
   readonly skipToContent: string;
   readonly primaryNavLabel: string;
   readonly bottomNavLabel: string;
+  readonly optionsLabel: string;
   readonly syncing: string;
   readonly pending: string;
   readonly syncError: string;
   readonly retrySyncAction: string;
-  readonly switchToLightTheme: string;
-  readonly switchToDarkTheme: string;
-  readonly accountMenuLabel: string;
-  readonly creditsLinkLabel: string;
-  readonly creditsProgressLabel: string;
 }
 
 const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
@@ -74,29 +55,21 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     skipToContent: 'Saltar al contenido',
     primaryNavLabel: 'Navegación principal',
     bottomNavLabel: 'Navegación inferior',
+    optionsLabel: 'Opciones',
     syncing: 'Sincronizando',
     pending: 'Pendiente',
     syncError: 'Error al sincronizar',
     retrySyncAction: 'Reintentar sincronización',
-    switchToLightTheme: 'Cambiar a tema claro',
-    switchToDarkTheme: 'Cambiar a tema oscuro OLED',
-    accountMenuLabel: 'Menú de cuenta',
-    creditsLinkLabel: 'Ver uso y créditos en Ajustes',
-    creditsProgressLabel: 'Créditos mensuales disponibles',
   },
   en: {
     skipToContent: 'Skip to content',
     primaryNavLabel: 'Primary navigation',
     bottomNavLabel: 'Bottom navigation',
+    optionsLabel: 'Options',
     syncing: 'Syncing',
     pending: 'Pending',
     syncError: 'Sync error',
     retrySyncAction: 'Retry sync',
-    switchToLightTheme: 'Switch to light theme',
-    switchToDarkTheme: 'Switch to OLED dark theme',
-    accountMenuLabel: 'Account menu',
-    creditsLinkLabel: 'View usage and credits in Settings',
-    creditsProgressLabel: 'Monthly credits remaining',
   },
 };
 
@@ -123,11 +96,6 @@ function resolveSyncPresentation(
   return { label: savedLabel, tone: 'saved', pendingCount: 0 };
 }
 
-function getUserInitial(name: string | undefined, email: string | undefined): string {
-  const candidate = (name?.trim() || email?.trim() || '').charAt(0);
-  return candidate ? candidate.toUpperCase() : '?';
-}
-
 export interface AppShellProps {
   readonly children?: ReactNode;
   readonly appName?: string;
@@ -137,13 +105,12 @@ export interface AppShellProps {
 export function AppShell({ children, appName, className }: AppShellProps): ReactNode {
   const resolvedAppName = appName?.trim() || appEnv.appName;
   const { locale, t } = useI18n();
-  const { resolvedTheme, setMode } = useTheme();
-  const { push, replace } = useRouter();
-  const { user, credits, isAuthenticated, isLoading, signOut } = useAuth();
+  const { navStyle } = useTheme();
   const syncEngine = useSyncEngine();
   const syncSnapshot = useSyncSnapshot();
 
   const [isRetryingSync, setIsRetryingSync] = useState(false);
+  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
 
   const copy = SHELL_COPY[locale];
 
@@ -151,21 +118,6 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     () => resolveSyncPresentation(syncSnapshot, copy, t('notes.syncSaved'), t('notes.syncOffline')),
     [syncSnapshot, copy, t],
   );
-
-  const compactCreditLabels = useMemo<Partial<CreditMeterLabels>>(
-    () => ({
-      title: t('credits.sectionTitle'),
-      creditsProgressLabel: copy.creditsProgressLabel,
-      planBetaFree: t('credits.planBetaFree'),
-      planPro: t('credits.planPro'),
-      actionLabel: t('settings.usageAndCredits'),
-    }),
-    [t, copy.creditsProgressLabel],
-  );
-
-  const handleToggleTheme = useCallback(() => {
-    setMode(resolvedTheme === 'dark' ? 'light' : 'dark');
-  }, [resolvedTheme, setMode]);
 
   const handleSyncRetry = useCallback(() => {
     if (isRetryingSync) {
@@ -183,30 +135,54 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       });
   }, [isRetryingSync, syncEngine, syncSnapshot.state]);
 
-  const handleSignOut = useCallback(() => {
-    void signOut().finally(() => {
-      replace('/login');
+  const handleDesktopOptionsChange = useCallback((nextOpen: boolean) => {
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'desktop-options';
+      }
+      return current === 'desktop-options' ? null : current;
     });
-  }, [replace, signOut]);
+  }, []);
 
-  const themeToggleLabel =
-    resolvedTheme === 'dark' ? copy.switchToLightTheme : copy.switchToDarkTheme;
-  const themeIcon =
-    resolvedTheme === 'dark' ? (
-      <Sun size={16} strokeWidth={1.5} aria-hidden="true" />
-    ) : (
-      <Moon size={16} strokeWidth={1.5} aria-hidden="true" />
-    );
+  const handleDesktopAppearanceChange = useCallback((nextOpen: boolean) => {
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'desktop-appearance';
+      }
+      return current === 'desktop-appearance' ? null : current;
+    });
+  }, []);
+
+  const handleMobileOptionsChange = useCallback((nextOpen: boolean) => {
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'mobile-options';
+      }
+      return current === 'mobile-options' ? null : current;
+    });
+  }, []);
+
+  const handleMobileAppearanceChange = useCallback((nextOpen: boolean) => {
+    setActiveOverlay((current) => {
+      if (nextOpen) {
+        return 'mobile-appearance';
+      }
+      return current === 'mobile-appearance' ? null : current;
+    });
+  }, []);
 
   const syncAriaLabel =
     syncPresentation.pendingCount > 0
       ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${copy.retrySyncAction}`
       : `${syncPresentation.label} · ${copy.retrySyncAction}`;
 
-  const displayAccountName = user?.name?.trim() || user?.email || '';
+  const isDesktopOptionsActive =
+    activeOverlay === 'desktop-options' || activeOverlay === 'desktop-appearance';
+  const isMobileOptionsActive =
+    activeOverlay === 'mobile-options' || activeOverlay === 'mobile-appearance';
 
   return (
-    <div className={cn('cedar-shell', className)}>
+    <div className={cn('cedar-shell', className)} data-nav-style={navStyle}>
       <a href="#main-content" className="cedar-shell__skip-link">
         {copy.skipToContent}
       </a>
@@ -217,49 +193,18 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           : syncPresentation.label}
       </output>
 
-      {/* ── Mobile top slim header (< 768px) ─────────────────── */}
-      <header className="cedar-shell__mobile-header">
-        <Link to="/notes" className="cedar-shell__brand">
-          <span className="cedar-shell__brand-mark" aria-hidden="true" />
-          <span className="cedar-shell__brand-name" translate="no">
-            {resolvedAppName}
-          </span>
-        </Link>
-
-        <div className="cedar-shell__mobile-actions">
-          <button
-            type="button"
-            className="cedar-shell__mobile-sync"
-            aria-label={syncAriaLabel}
-            title={syncAriaLabel}
-            onClick={handleSyncRetry}
-          >
-            <span
-              className="cedar-shell__sync-dot"
-              data-sync-tone={syncPresentation.tone}
-              aria-hidden="true"
-            />
-            {syncPresentation.pendingCount > 0 ? (
-              <span className="cedar-tabular">{syncPresentation.pendingCount}</span>
-            ) : null}
-          </button>
-
-          <IconButton
-            variant="ghost"
-            size="md"
-            aria-label={themeToggleLabel}
-            title={themeToggleLabel}
-            icon={themeIcon}
-            onClick={handleToggleTheme}
-          />
-        </div>
-      </header>
-
-      {/* ── Desktop slender left navigation rail (>= 768px) ─── */}
-      <aside className="cedar-shell__rail">
+      {/* ── Desktop floating icon rail / classic / pill (>= 768px) ── */}
+      <aside className="cedar-shell__rail" data-nav-style={navStyle}>
         <div className="cedar-shell__rail-top">
-          <Link to="/notes" className="cedar-shell__brand">
-            <span className="cedar-shell__brand-mark" aria-hidden="true" />
+          <Link
+            to="/notes"
+            className="cedar-shell__brand cedar-pressable"
+            aria-label={resolvedAppName}
+            title={resolvedAppName}
+          >
+            <span className="cedar-shell__brand-circle" aria-hidden="true">
+              <CedarMark size={22} />
+            </span>
             <span className="cedar-shell__brand-name" translate="no">
               {resolvedAppName}
             </span>
@@ -268,12 +213,19 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
             {PRIMARY_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
+              const label = t(item.labelKey);
               return (
-                <Link key={item.to} to={item.to} className="cedar-shell__nav-link">
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-label={label}
+                  title={label}
+                  className="cedar-shell__nav-link cedar-morph-pill cedar-pressable"
+                >
                   <span className="cedar-shell__nav-icon" aria-hidden="true">
-                    <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                    <Icon size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
-                  <span className="cedar-shell__nav-label">{t(item.labelKey)}</span>
+                  <span className="cedar-shell__nav-label">{label}</span>
                 </Link>
               );
             })}
@@ -281,148 +233,124 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         </div>
 
         <div className="cedar-shell__rail-footer">
-          <button
-            type="button"
-            className="cedar-shell__sync-pill"
-            aria-label={syncAriaLabel}
-            title={copy.retrySyncAction}
-            onClick={handleSyncRetry}
-            data-sync-state={syncSnapshot.state}
-          >
-            <span className="cedar-shell__sync-main">
-              <span
-                className="cedar-shell__sync-dot"
-                data-sync-tone={syncPresentation.tone}
-                aria-hidden="true"
-              />
-              <span className="cedar-shell__sync-text">{syncPresentation.label}</span>
-            </span>
-
-            <span className="cedar-shell__sync-meta">
-              {syncPresentation.pendingCount > 0 ? (
-                <span className="cedar-shell__sync-count cedar-tabular">
-                  {syncPresentation.pendingCount}
-                </span>
-              ) : null}
-              {syncPresentation.tone === 'danger' || syncPresentation.tone === 'offline' ? (
-                <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
-              ) : null}
-            </span>
-          </button>
-
-          {credits !== null ? (
-            <Link
-              to="/settings"
-              className="cedar-shell__credits-link"
-              aria-label={copy.creditsLinkLabel}
-            >
-              <CreditMeter
-                variant="compact"
-                remaining={credits.totalRemaining}
-                monthlyAllowance={credits.monthlyAllowance}
-                topupBalance={credits.topupBalance}
-                planCode={credits.planCode}
-                locale={locale}
-                labels={compactCreditLabels}
-              />
-            </Link>
-          ) : isLoading || isAuthenticated ? (
-            <Link
-              to="/settings"
-              className="cedar-shell__credits-link"
-              aria-label={copy.creditsLinkLabel}
-            >
-              <Skeleton variant="rect" height="3.25rem" />
-            </Link>
-          ) : null}
-
-          <div className="cedar-shell__controls-row">
-            {user !== null ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="cedar-shell__account-trigger"
-                    aria-label={copy.accountMenuLabel}
-                  >
-                    <span className="cedar-shell__avatar" aria-hidden="true">
-                      {getUserInitial(user.name, user.email)}
-                    </span>
-                    <span className="cedar-shell__account-label">{displayAccountName}</span>
-                    <ChevronsUpDown
-                      size={14}
-                      strokeWidth={1.5}
-                      className="cedar-shell__account-chevron"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </DropdownMenuTrigger>
-
-                <DropdownMenuContent side="top" align="start">
-                  <DropdownMenuLabel>
-                    <div className="cedar-shell__account-meta">
-                      {user.name ? (
-                        <span className="cedar-shell__account-name">{user.name}</span>
-                      ) : null}
-                      <span className="cedar-shell__account-email">{user.email}</span>
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    icon={<Settings size={16} strokeWidth={1.5} />}
-                    onSelect={() => push('/settings')}
-                  >
-                    {t('nav.settings')}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    icon={<LogOut size={16} strokeWidth={1.5} />}
-                    onSelect={handleSignOut}
-                  >
-                    {t('auth.signOut')}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <Link to="/login" className="cedar-shell__signin-link">
-                <User size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t('auth.signIn')}</span>
-              </Link>
-            )}
-
-            <IconButton
-              variant="ghost"
-              size="sm"
-              aria-label={themeToggleLabel}
-              title={themeToggleLabel}
-              icon={themeIcon}
-              onClick={handleToggleTheme}
-            />
-          </div>
+          <AppearancePopover
+            open={activeOverlay === 'desktop-appearance'}
+            onOpenChange={handleDesktopAppearanceChange}
+            side="right"
+            align="end"
+            onBack={() => setActiveOverlay('desktop-options')}
+            anchor={
+              <div className="cedar-shell__options-anchor">
+                <OptionsMenu
+                  open={activeOverlay === 'desktop-options'}
+                  onOpenChange={handleDesktopOptionsChange}
+                  side="right"
+                  align="end"
+                  onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
+                  trigger={
+                    <button
+                      type="button"
+                      className="cedar-shell__options-btn cedar-morph-pill cedar-pressable"
+                      aria-label={copy.optionsLabel}
+                      title={copy.optionsLabel}
+                      data-active={isDesktopOptionsActive ? 'true' : undefined}
+                    >
+                      <span className="cedar-shell__options-icon" aria-hidden="true">
+                        <Grip size={20} strokeWidth={1.5} />
+                      </span>
+                      <span className="cedar-shell__options-label">{copy.optionsLabel}</span>
+                    </button>
+                  }
+                />
+              </div>
+            }
+          />
         </div>
       </aside>
 
-      {/* ── Main content landmark ────────────────────────────── */}
+      {/* ── Main content landmark ───────────────────────────────── */}
       <main id="main-content" tabIndex={-1} className="cedar-shell__main">
         {children}
       </main>
 
-      {/* ── Mobile floating minimalist bottom dock (< 768px) ── */}
+      {/* ── Discrete floating sync pill (bottom-right desktop) ─── */}
+      <button
+        type="button"
+        className="cedar-shell__sync-pill cedar-pressable"
+        aria-label={syncAriaLabel}
+        title={copy.retrySyncAction}
+        onClick={handleSyncRetry}
+        data-sync-state={syncSnapshot.state}
+        data-sync-tone={syncPresentation.tone}
+      >
+        <span
+          className="cedar-shell__sync-dot"
+          data-sync-tone={syncPresentation.tone}
+          aria-hidden="true"
+        />
+        <span className="cedar-shell__sync-text">{syncPresentation.label}</span>
+        {syncPresentation.pendingCount > 0 ? (
+          <span className="cedar-shell__sync-count cedar-tabular">
+            {syncPresentation.pendingCount}
+          </span>
+        ) : null}
+        {syncPresentation.tone === 'danger' || syncPresentation.tone === 'offline' ? (
+          <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+        ) : null}
+      </button>
+
+      {/* ── Mobile floating bottom pill dock + 9-dot button (< 768px) ── */}
       <div className="cedar-shell__mobile-dock-wrap">
         <nav aria-label={copy.bottomNavLabel} className="cedar-shell__mobile-dock">
           {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const label = t(item.labelKey);
             return (
-              <Link key={item.to} to={item.to} className="cedar-shell__dock-link">
+              <Link
+                key={item.to}
+                to={item.to}
+                aria-label={label}
+                title={label}
+                className="cedar-shell__dock-link cedar-morph-pill cedar-pressable"
+              >
                 <span className="cedar-shell__dock-icon" aria-hidden="true">
-                  <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                  <Icon size={20} strokeWidth={1.5} aria-hidden="true" />
                 </span>
-                <span className="cedar-shell__dock-label">{t(item.labelKey)}</span>
+                <span className="sr-only">{label}</span>
               </Link>
             );
           })}
         </nav>
+
+        <AppearancePopover
+          open={activeOverlay === 'mobile-appearance'}
+          onOpenChange={handleMobileAppearanceChange}
+          side="top"
+          align="end"
+          onBack={() => setActiveOverlay('mobile-options')}
+          anchor={
+            <div className="cedar-shell__mobile-options-anchor">
+              <OptionsMenu
+                open={activeOverlay === 'mobile-options'}
+                onOpenChange={handleMobileOptionsChange}
+                side="top"
+                align="end"
+                onOpenAppearance={() => setActiveOverlay('mobile-appearance')}
+                trigger={
+                  <button
+                    type="button"
+                    className="cedar-shell__mobile-options-btn cedar-morph-pill cedar-pressable"
+                    aria-label={copy.optionsLabel}
+                    title={copy.optionsLabel}
+                    data-active={isMobileOptionsActive ? 'true' : undefined}
+                  >
+                    <Grip size={20} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                }
+              />
+            </div>
+          }
+        />
       </div>
     </div>
   );

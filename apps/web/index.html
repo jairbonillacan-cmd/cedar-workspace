@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#faf9f7" />
+    <meta name="theme-color" content="#fbf9fc" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -16,26 +16,55 @@
     <title>%VITE_APP_NAME%</title>
     <script>
       (() => {
-        const STORAGE_KEY = 'cedar-theme';
+        const THEME_KEY = 'cedar-theme';
+        const PALETTE_KEY = 'cedar-palette';
+        const NAV_STYLE_KEY = 'cedar-nav-style';
+        const PALETTES = {
+          oled: 1,
+          cedar: 1,
+          graphite: 1,
+          crimson: 1,
+          emerald: 1,
+          cobalt: 1,
+          violet: 1,
+          rose: 1,
+        };
+        const NAV_STYLES = { rail: 1, classic: 1, pill: 1 };
+
         let mode = 'system';
+        let palette = 'oled';
+        let navStyle = 'rail';
         try {
-          const stored = localStorage.getItem(STORAGE_KEY);
-          if (stored === 'light' || stored === 'dark' || stored === 'system') {
-            mode = stored;
+          const storedTheme = localStorage.getItem(THEME_KEY);
+          if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system') {
+            mode = storedTheme;
+          }
+          const storedPalette = localStorage.getItem(PALETTE_KEY);
+          if (storedPalette && Object.prototype.hasOwnProperty.call(PALETTES, storedPalette)) {
+            palette = storedPalette;
+          }
+          const storedNav = localStorage.getItem(NAV_STYLE_KEY);
+          if (storedNav && Object.prototype.hasOwnProperty.call(NAV_STYLES, storedNav)) {
+            navStyle = storedNav;
           }
         } catch {}
+
         const prefersDark =
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-color-scheme: dark)').matches;
         const resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
-        document.documentElement.dataset.theme = resolved;
+        const root = document.documentElement;
+        root.dataset.theme = resolved;
+        root.dataset.palette = palette;
+        root.dataset.navStyle = navStyle;
+
         const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
         if (colorSchemeMeta) {
           colorSchemeMeta.setAttribute('content', mode === 'system' ? 'light dark' : resolved);
         }
         const themeColorMeta = document.querySelector('meta[name="theme-color"]');
         if (themeColorMeta) {
-          themeColorMeta.setAttribute('content', resolved === 'dark' ? '#000000' : '#faf9f7');
+          themeColorMeta.setAttribute('content', resolved === 'dark' ? '#000000' : '#fbf9fc');
         }
       })();
     </script>

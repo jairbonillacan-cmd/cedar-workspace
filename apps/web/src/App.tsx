@@ -17,6 +17,16 @@ const SettingsView = lazy(() =>
 );
 const WorkspacePlaceholderRoute = lazy(() => import('./routes/WorkspacePlaceholderRoute'));
 
+function readDefaultAiPreference(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' && window.localStorage?.getItem('cedar-default-ai') === 'true'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function RouteFallback(): ReactNode {
   const { t } = useI18n();
   return (
@@ -72,7 +82,7 @@ function ActiveRouteView(): ReactNode {
       content = <SettingsView />;
       break;
     default:
-      content = <NotesWorkspace />;
+      content = <NotesWorkspace defaultAiEnabled={readDefaultAiPreference()} />;
       break;
   }
 

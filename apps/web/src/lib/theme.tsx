@@ -11,16 +11,47 @@ import {
 
 export type ResolvedTheme = 'light' | 'dark';
 
+export const CEDAR_PALETTES = [
+  'oled',
+  'cedar',
+  'graphite',
+  'crimson',
+  'emerald',
+  'cobalt',
+  'violet',
+  'rose',
+] as const;
+
+export type CedarPalette = (typeof CEDAR_PALETTES)[number];
+export const DEFAULT_PALETTE: CedarPalette = 'oled';
+
+export const NAV_STYLES = ['rail', 'classic', 'pill'] as const;
+export type NavStyle = (typeof NAV_STYLES)[number];
+export const DEFAULT_NAV_STYLE: NavStyle = 'rail';
+
 export const THEME_STORAGE_KEY = 'cedar-theme';
+export const PALETTE_STORAGE_KEY = 'cedar-palette';
+export const NAV_STYLE_STORAGE_KEY = 'cedar-nav-style';
+
 export const THEME_COLORS: Readonly<Record<ResolvedTheme, string>> = Object.freeze({
-  light: '#faf9f7',
+  light: '#fbf9fc',
   dark: '#000000',
 });
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
+const PALETTE_SET: ReadonlySet<string> = new Set(CEDAR_PALETTES);
+const NAV_STYLE_SET: ReadonlySet<string> = new Set(NAV_STYLES);
 
 export function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'light' || value === 'dark' || value === 'system';
+}
+
+export function isCedarPalette(value: unknown): value is CedarPalette {
+  return typeof value === 'string' && PALETTE_SET.has(value);
+}
+
+export function isNavStyle(value: unknown): value is NavStyle {
+  return typeof value === 'string' && NAV_STYLE_SET.has(value);
 }
 
 export function readStoredThemeMode(storage?: Pick<Storage, 'getItem'> | null): ThemeMode {
@@ -47,6 +78,56 @@ export function writeStoredThemeMode(
     } else {
       target.setItem(THEME_STORAGE_KEY, mode);
     }
+  } catch {
+    // Ignore storage access errors (e.g. privacy mode / blocked storage).
+  }
+}
+
+export function readStoredPalette(storage?: Pick<Storage, 'getItem'> | null): CedarPalette {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(PALETTE_STORAGE_KEY);
+    return isCedarPalette(raw) ? raw : DEFAULT_PALETTE;
+  } catch {
+    return DEFAULT_PALETTE;
+  }
+}
+
+export function writeStoredPalette(
+  palette: CedarPalette,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    if (!target) {
+      return;
+    }
+    target.setItem(PALETTE_STORAGE_KEY, palette);
+  } catch {
+    // Ignore storage access errors (e.g. privacy mode / blocked storage).
+  }
+}
+
+export function readStoredNavStyle(storage?: Pick<Storage, 'getItem'> | null): NavStyle {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(NAV_STYLE_STORAGE_KEY);
+    return isNavStyle(raw) ? raw : DEFAULT_NAV_STYLE;
+  } catch {
+    return DEFAULT_NAV_STYLE;
+  }
+}
+
+export function writeStoredNavStyle(
+  navStyle: NavStyle,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    if (!target) {
+      return;
+    }
+    target.setItem(NAV_STYLE_STORAGE_KEY, navStyle);
   } catch {
     // Ignore storage access errors (e.g. privacy mode / blocked storage).
   }
@@ -86,22 +167,59 @@ export function applyThemeToDocument(
   upsertMetaTag(doc, 'color-scheme', mode === 'system' ? 'light dark' : resolvedTheme);
 }
 
+export function applyPaletteToDocument(
+  palette: CedarPalette,
+  doc: Document | undefined = typeof document !== 'undefined' ? document : undefined,
+): void {
+  if (!doc) {
+    return;
+  }
+  doc.documentElement.dataset.palette = palette;
+}
+
+export function applyNavStyleToDocument(
+  navStyle: NavStyle,
+  doc: Document | undefined = typeof document !== 'undefined' ? document : undefined,
+): void {
+  if (!doc) {
+    return;
+  }
+  doc.documentElement.dataset.navStyle = navStyle;
+}
+
 export interface ThemeContextValue {
   readonly mode: ThemeMode;
   readonly resolvedTheme: ResolvedTheme;
   readonly setMode: (nextMode: ThemeMode) => void;
+  readonly palette: CedarPalette;
+  readonly setPalette: (nextPalette: CedarPalette) => void;
+  readonly navStyle: NavStyle;
+  readonly setNavStyle: (nextNavStyle: NavStyle) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export interface ThemeProviderProps {
   readonly initialMode?: ThemeMode;
+  readonly initialPalette?: CedarPalette;
+  readonly initialNavStyle?: NavStyle;
   readonly children?: ReactNode;
 }
 
-export function ThemeProvider({ initialMode, children }: ThemeProviderProps): ReactNode {
+export function ThemeProvider({
+  initialMode,
+  initialPalette,
+  initialNavStyle,
+  children,
+}: ThemeProviderProps): ReactNode {
   const [mode, setModeState] = useState<ThemeMode>(() => initialMode ?? readStoredThemeMode());
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => getSystemTheme());
+  const [palette, setPaletteState] = useState<CedarPalette>(
+    () => initialPalette ?? readStoredPalette(),
+  );
+  const [navStyle, setNavStyleState] = useState<NavStyle>(
+    () => initialNavStyle ?? readStoredNavStyle(),
+  );
 
   const resolvedTheme = resolveTheme(mode, systemTheme);
 
@@ -110,9 +228,27 @@ export function ThemeProvider({ initialMode, children }: ThemeProviderProps): Re
     writeStoredThemeMode(nextMode);
   }, []);
 
+  const setPalette = useCallback((nextPalette: CedarPalette) => {
+    setPaletteState(nextPalette);
+    writeStoredPalette(nextPalette);
+  }, []);
+
+  const setNavStyle = useCallback((nextNavStyle: NavStyle) => {
+    setNavStyleState(nextNavStyle);
+    writeStoredNavStyle(nextNavStyle);
+  }, []);
+
   useEffect(() => {
     applyThemeToDocument(mode, resolvedTheme);
   }, [mode, resolvedTheme]);
+
+  useEffect(() => {
+    applyPaletteToDocument(palette);
+  }, [palette]);
+
+  useEffect(() => {
+    applyNavStyleToDocument(navStyle);
+  }, [navStyle]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -143,10 +279,13 @@ export function ThemeProvider({ initialMode, children }: ThemeProviderProps): Re
     }
 
     const handleStorage = (event: StorageEvent): void => {
-      if (event.key !== THEME_STORAGE_KEY) {
-        return;
+      if (event.key === THEME_STORAGE_KEY) {
+        setModeState(isThemeMode(event.newValue) ? event.newValue : 'system');
+      } else if (event.key === PALETTE_STORAGE_KEY) {
+        setPaletteState(isCedarPalette(event.newValue) ? event.newValue : DEFAULT_PALETTE);
+      } else if (event.key === NAV_STYLE_STORAGE_KEY) {
+        setNavStyleState(isNavStyle(event.newValue) ? event.newValue : DEFAULT_NAV_STYLE);
       }
-      setModeState(isThemeMode(event.newValue) ? event.newValue : 'system');
     };
 
     window.addEventListener('storage', handleStorage);
@@ -160,8 +299,12 @@ export function ThemeProvider({ initialMode, children }: ThemeProviderProps): Re
       mode,
       resolvedTheme,
       setMode,
+      palette,
+      setPalette,
+      navStyle,
+      setNavStyle,
     }),
-    [mode, resolvedTheme, setMode],
+    [mode, resolvedTheme, setMode, palette, setPalette, navStyle, setNavStyle],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

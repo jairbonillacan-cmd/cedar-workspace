@@ -1,8 +1,9 @@
 import { isCedarApiError } from '@cedar/api-client';
 import type { SupportedLocale, TranslateFn, TranslationKey } from '@cedar/i18n';
 import { Button, Input } from '@cedar/ui';
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Info } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Info, X } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { CedarMark } from '../../components/CedarMark';
 import { useAuth } from '../../lib/auth-context';
 import { appEnv } from '../../lib/env';
 import { useI18n } from '../../lib/i18n';
@@ -25,6 +26,7 @@ interface AuthLocalCopy {
   readonly emailInvalid: string;
   readonly passwordRequired: string;
   readonly passwordMinLength: string;
+  readonly backToNotes: string;
 }
 
 const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
@@ -40,6 +42,7 @@ const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
     emailInvalid: 'Ingresa un correo electrónico válido con formato nombre@example.com',
     passwordRequired: 'Ingresa tu contraseña para continuar',
     passwordMinLength: 'La contraseña debe tener al menos 8 caracteres',
+    backToNotes: 'Volver a notas',
   },
   en: {
     dividerLabel: 'or',
@@ -53,6 +56,7 @@ const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
     emailInvalid: 'Enter a valid email address in the format name@example.com',
     passwordRequired: 'Enter your password to continue',
     passwordMinLength: 'Password must be at least 8 characters',
+    backToNotes: 'Back to notes',
   },
 };
 
@@ -60,30 +64,27 @@ function GoogleMark(): ReactNode {
   return (
     <svg
       viewBox="0 0 18 18"
-      width="16"
-      height="16"
+      width="18"
+      height="18"
       fill="none"
       aria-hidden="true"
       focusable="false"
     >
       <path
-        d="M16.92 9.2c0-.61-.05-1.2-.16-1.76H9v3.33h4.44a3.8 3.8 0 0 1-1.65 2.49v2.07h2.67c1.56-1.44 2.46-3.56 2.46-6.13Z"
-        fill="currentColor"
+        d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615Z"
+        fill="#4285F4"
       />
       <path
-        d="M9 17.25c2.23 0 4.1-.74 5.46-2l-2.67-2.07c-.74.5-1.68.79-2.79.79-2.14 0-3.96-1.45-4.61-3.39H1.63v2.14A8.25 8.25 0 0 0 9 17.25Z"
-        fill="currentColor"
-        opacity="0.82"
+        d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18Z"
+        fill="#34A853"
       />
       <path
-        d="M4.39 10.58a4.96 4.96 0 0 1 0-3.16V5.28H1.63a8.26 8.26 0 0 0 0 7.44l2.76-2.14Z"
-        fill="currentColor"
-        opacity="0.68"
+        d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332Z"
+        fill="#FBBC05"
       />
       <path
-        d="M9 4.03c1.21 0 2.3.42 3.16 1.23l2.37-2.37C13.09 1.54 11.23.75 9 .75A8.25 8.25 0 0 0 1.63 5.28l2.76 2.14C5.04 5.48 6.86 4.03 9 4.03Z"
-        fill="currentColor"
-        opacity="0.9"
+        d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58Z"
+        fill="#EA4335"
       />
     </svg>
   );
@@ -345,11 +346,19 @@ export function AuthScreen({
 
   return (
     <main id="main-content" className="cedar-auth">
-      <section className="cedar-auth__card" aria-labelledby="cedar-auth-heading">
+      <section className="cedar-auth__card cedar-spring-pop" aria-labelledby="cedar-auth-heading">
+        <Link
+          to="/notes"
+          className="cedar-auth__close cedar-pressable"
+          aria-label={copy.backToNotes}
+          title={copy.backToNotes}
+        >
+          <X size={18} strokeWidth={1.5} aria-hidden="true" />
+        </Link>
+
         <header className="cedar-auth__header">
-          <div className="cedar-auth__brand">
-            <span className="cedar-auth__brand-mark" aria-hidden="true" />
-            <span translate="no">{resolvedAppName}</span>
+          <div className="cedar-auth__logo" aria-hidden="true">
+            <CedarMark size={26} />
           </div>
           <h1 id="cedar-auth-heading" className="cedar-auth__title">
             {isLogin ? t('auth.signIn') : t('auth.signUp')}
@@ -387,6 +396,7 @@ export function AuthScreen({
           {!isLogin ? (
             <Input
               ref={nameInputRef}
+              variant="floating"
               id="auth-name"
               name="name"
               type="text"
@@ -416,6 +426,7 @@ export function AuthScreen({
 
           <Input
             ref={emailInputRef}
+            variant="floating"
             id="auth-email"
             name="email"
             type="email"
@@ -448,6 +459,7 @@ export function AuthScreen({
 
           <Input
             ref={passwordInputRef}
+            variant="floating"
             id="auth-password"
             name="password"
             type={showPassword ? 'text' : 'password'}
@@ -487,7 +499,7 @@ export function AuthScreen({
           <Button
             type="submit"
             variant="primary"
-            size="md"
+            size="lg"
             fullWidth
             loading={isSubmitting}
             loadingLabel={t('common.loading')}
@@ -504,8 +516,9 @@ export function AuthScreen({
         <Button
           type="button"
           variant="secondary"
-          size="md"
+          size="lg"
           fullWidth
+          className="cedar-auth__google-btn"
           leftIcon={<GoogleMark />}
           loading={isGoogleSubmitting}
           loadingLabel={t('common.loading')}
