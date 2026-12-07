@@ -1,7 +1,7 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
 import { Gauge, LogIn, LogOut, Moon, Palette, Settings, Sun } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useCallback, useRef } from 'react';
+import { type ReactNode, useCallback, useRef } from 'react';
 import { useAuth } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
@@ -44,10 +44,6 @@ const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
     switchToDarkAria: 'Switch to OLED dark theme',
   },
 };
-
-function staggerStyle(index: number): CSSProperties {
-  return { '--stagger-index': index } as CSSProperties;
-}
 
 export interface OptionsMenuProps {
   readonly open: boolean;
@@ -150,12 +146,11 @@ export function OptionsMenu({
           <button
             type="button"
             role="menuitem"
-            className="cedar-options-menu__item cedar-flow-in cedar-pressable"
-            style={staggerStyle(0)}
+            className="cedar-options-menu__item cedar-pressable"
             onClick={handleOpenSettings}
           >
             <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Settings size={16} strokeWidth={1.5} />
+              <Settings size={15} strokeWidth={1.5} />
             </span>
             <span className="cedar-options-menu__label">{copy.settings}</span>
           </button>
@@ -163,12 +158,11 @@ export function OptionsMenu({
           <button
             type="button"
             role="menuitem"
-            className="cedar-options-menu__item cedar-flow-in cedar-pressable"
-            style={staggerStyle(1)}
+            className="cedar-options-menu__item cedar-pressable"
             onClick={handleOpenAppearance}
           >
             <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Palette size={16} strokeWidth={1.5} />
+              <Palette size={15} strokeWidth={1.5} />
             </span>
             <span className="cedar-options-menu__label">{copy.appearance}</span>
           </button>
@@ -176,12 +170,11 @@ export function OptionsMenu({
           <button
             type="button"
             role="menuitem"
-            className="cedar-options-menu__item cedar-flow-in cedar-pressable"
-            style={staggerStyle(2)}
+            className="cedar-options-menu__item cedar-pressable"
             onClick={handleOpenCredits}
           >
             <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Gauge size={16} strokeWidth={1.5} />
+              <Gauge size={15} strokeWidth={1.5} />
             </span>
             <span className="cedar-options-menu__label">{copy.usageAndCredits}</span>
             {formattedCreditBadge !== null ? (
@@ -195,15 +188,14 @@ export function OptionsMenu({
             type="button"
             role="menuitem"
             aria-label={themeAriaLabel}
-            className="cedar-options-menu__item cedar-flow-in cedar-pressable"
-            style={staggerStyle(3)}
+            className="cedar-options-menu__item cedar-pressable"
             onClick={handleToggleTheme}
           >
             <span className="cedar-options-menu__icon" aria-hidden="true">
               {resolvedTheme === 'dark' ? (
-                <Sun size={16} strokeWidth={1.5} />
+                <Sun size={15} strokeWidth={1.5} />
               ) : (
-                <Moon size={16} strokeWidth={1.5} />
+                <Moon size={15} strokeWidth={1.5} />
               )}
             </span>
             <span className="cedar-options-menu__label">{copy.toggleTheme}</span>
@@ -216,12 +208,11 @@ export function OptionsMenu({
             <button
               type="button"
               role="menuitem"
-              className="cedar-options-menu__item cedar-options-menu__item--danger cedar-flow-in cedar-pressable"
-              style={staggerStyle(4)}
+              className="cedar-options-menu__item cedar-options-menu__item--danger cedar-pressable"
               onClick={handleSignOut}
             >
               <span className="cedar-options-menu__icon" aria-hidden="true">
-                <LogOut size={16} strokeWidth={1.5} />
+                <LogOut size={15} strokeWidth={1.5} />
               </span>
               <span className="cedar-options-menu__label">{t('auth.signOut')}</span>
             </button>
@@ -229,12 +220,11 @@ export function OptionsMenu({
             <button
               type="button"
               role="menuitem"
-              className="cedar-options-menu__item cedar-flow-in cedar-pressable"
-              style={staggerStyle(4)}
+              className="cedar-options-menu__item cedar-pressable"
               onClick={handleSignIn}
             >
               <span className="cedar-options-menu__icon" aria-hidden="true">
-                <LogIn size={16} strokeWidth={1.5} />
+                <LogIn size={15} strokeWidth={1.5} />
               </span>
               <span className="cedar-options-menu__label">{t('auth.signIn')}</span>
             </button>

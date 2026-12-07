@@ -7,16 +7,22 @@ import { DEFAULT_API_URL, DEFAULT_APP_NAME, resolveAppEnv } from '../src/lib/env
 import { I18nProvider, LOCALE_STORAGE_KEY, useI18n } from '../src/lib/i18n';
 import { Link, RouterProvider, buildPath, matchAppRoute, useRouter } from '../src/lib/router';
 import {
-  CEDAR_PALETTES,
+  DEFAULT_EDITOR_WIDTH,
   DEFAULT_NAV_STYLE,
-  DEFAULT_PALETTE,
-  NAV_STYLE_STORAGE_KEY,
-  PALETTE_STORAGE_KEY,
+  DEFAULT_TASK_DENSITY,
+  DEFAULT_TEXT_SCALE,
+  EDITOR_WIDTH_STORAGE_KEY,
+  REDUCE_MOTION_STORAGE_KEY,
+  TASK_DENSITY_STORAGE_KEY,
+  TEXT_SCALE_STORAGE_KEY,
   THEME_COLORS,
   THEME_STORAGE_KEY,
   ThemeProvider,
+  readStoredEditorWidth,
   readStoredNavStyle,
-  readStoredPalette,
+  readStoredReduceMotion,
+  readStoredTaskDensity,
+  readStoredTextScale,
   readStoredThemeMode,
   useTheme,
 } from '../src/lib/theme';
@@ -71,33 +77,53 @@ function installMatchMediaMock(initialMatches: boolean): MockMatchMediaControlle
 }
 
 function ThemeHarness() {
-  const { mode, resolvedTheme, setMode, palette, setPalette, navStyle, setNavStyle } = useTheme();
+  const {
+    mode,
+    resolvedTheme,
+    setMode,
+    navStyle,
+    textScale,
+    setTextScale,
+    editorWidth,
+    setEditorWidth,
+    taskDensity,
+    setTaskDensity,
+    reduceMotion,
+    setReduceMotion,
+  } = useTheme();
   return createElement(
     'div',
     null,
     createElement('span', { 'data-testid': 'theme-mode' }, mode),
     createElement('span', { 'data-testid': 'theme-resolved' }, resolvedTheme),
-    createElement('span', { 'data-testid': 'theme-palette' }, palette),
     createElement('span', { 'data-testid': 'theme-nav-style' }, navStyle),
+    createElement('span', { 'data-testid': 'theme-text-scale' }, textScale),
+    createElement('span', { 'data-testid': 'theme-editor-width' }, editorWidth),
+    createElement('span', { 'data-testid': 'theme-task-density' }, taskDensity),
+    createElement('span', { 'data-testid': 'theme-reduce-motion' }, String(reduceMotion)),
     createElement('button', { type: 'button', onClick: () => setMode('dark') }, 'set-dark'),
     createElement('button', { type: 'button', onClick: () => setMode('light') }, 'set-light'),
     createElement('button', { type: 'button', onClick: () => setMode('system') }, 'set-system'),
     createElement(
       'button',
-      { type: 'button', onClick: () => setPalette('emerald') },
-      'set-palette-emerald',
+      { type: 'button', onClick: () => setTextScale('large') },
+      'set-text-large',
     ),
     createElement(
       'button',
-      { type: 'button', onClick: () => setPalette('cobalt') },
-      'set-palette-cobalt',
+      { type: 'button', onClick: () => setEditorWidth('reading') },
+      'set-width-reading',
     ),
     createElement(
       'button',
-      { type: 'button', onClick: () => setNavStyle('classic') },
-      'set-nav-classic',
+      { type: 'button', onClick: () => setTaskDensity('compact') },
+      'set-density-compact',
     ),
-    createElement('button', { type: 'button', onClick: () => setNavStyle('pill') }, 'set-nav-pill'),
+    createElement(
+      'button',
+      { type: 'button', onClick: () => setReduceMotion(true) },
+      'set-reduce-motion',
+    ),
   );
 }
 
@@ -171,8 +197,12 @@ describe('ThemeProvider and useTheme', () => {
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-palette');
     document.documentElement.removeAttribute('data-nav-style');
+    document.documentElement.removeAttribute('data-text-scale');
+    document.documentElement.removeAttribute('data-editor-width');
+    document.documentElement.removeAttribute('data-task-density');
+    document.documentElement.removeAttribute('data-reduce-motion');
     document.head.innerHTML =
-      '<meta name="color-scheme" content="light dark" /><meta name="theme-color" content="#fbf9fc" />';
+      '<meta name="color-scheme" content="light dark" /><meta name="theme-color" content="#faf9f7" />';
   });
 
   afterEach(() => {
@@ -180,11 +210,11 @@ describe('ThemeProvider and useTheme', () => {
     vi.restoreAllMocks();
   });
 
-  it('syncs data-theme, theme-color (#fbf9fc light / #000000 dark), color-scheme, and localStorage across theme modes', () => {
+  it('syncs data-theme, theme-color (#faf9f7 light / #111112 dark), color-scheme, and localStorage across theme modes', () => {
     installMatchMediaMock(false);
 
-    expect(THEME_COLORS.light).toBe('#fbf9fc');
-    expect(THEME_COLORS.dark).toBe('#000000');
+    expect(THEME_COLORS.light).toBe('#faf9f7');
+    expect(THEME_COLORS.dark).toBe('#111112');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
@@ -222,47 +252,55 @@ describe('ThemeProvider and useTheme', () => {
     );
   });
 
-  it('persists palette and navStyle, updates document dataset, and syncs across browser tabs', () => {
+  it('persists functional workspace preferences (textScale, editorWidth, taskDensity, reduceMotion) and locks editorial navStyle', () => {
     installMatchMediaMock(false);
 
-    expect(CEDAR_PALETTES).toHaveLength(8);
-    expect(DEFAULT_PALETTE).toBe('oled');
     expect(DEFAULT_NAV_STYLE).toBe('editorial');
+    expect(DEFAULT_TEXT_SCALE).toBe('normal');
+    expect(DEFAULT_EDITOR_WIDTH).toBe('full');
+    expect(DEFAULT_TASK_DENSITY).toBe('comfortable');
 
     render(createElement(ThemeProvider, null, createElement(ThemeHarness)));
 
-    expect(screen.getByTestId('theme-palette')).toHaveTextContent('oled');
-    expect(document.documentElement.dataset.palette).toBe('oled');
     expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('editorial');
     expect(document.documentElement.dataset.navStyle).toBe('editorial');
+    expect(document.documentElement.dataset.textScale).toBe('normal');
+    expect(document.documentElement.dataset.editorWidth).toBe('full');
+    expect(document.documentElement.dataset.taskDensity).toBe('comfortable');
 
-    fireEvent.click(screen.getByText('set-palette-emerald'));
-    expect(screen.getByTestId('theme-palette')).toHaveTextContent('emerald');
-    expect(document.documentElement.dataset.palette).toBe('emerald');
-    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+    fireEvent.click(screen.getByText('set-text-large'));
+    expect(screen.getByTestId('theme-text-scale')).toHaveTextContent('large');
+    expect(document.documentElement.dataset.textScale).toBe('large');
+    expect(window.localStorage.getItem(TEXT_SCALE_STORAGE_KEY)).toBe('large');
 
-    fireEvent.click(screen.getByText('set-nav-classic'));
-    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('classic');
-    expect(document.documentElement.dataset.navStyle).toBe('classic');
-    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('classic');
+    fireEvent.click(screen.getByText('set-width-reading'));
+    expect(screen.getByTestId('theme-editor-width')).toHaveTextContent('reading');
+    expect(document.documentElement.dataset.editorWidth).toBe('reading');
+    expect(window.localStorage.getItem(EDITOR_WIDTH_STORAGE_KEY)).toBe('reading');
 
-    fireEvent.click(screen.getByText('set-nav-pill'));
-    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('pill');
-    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('pill');
+    fireEvent.click(screen.getByText('set-density-compact'));
+    expect(screen.getByTestId('theme-task-density')).toHaveTextContent('compact');
+    expect(document.documentElement.dataset.taskDensity).toBe('compact');
+    expect(window.localStorage.getItem(TASK_DENSITY_STORAGE_KEY)).toBe('compact');
+
+    fireEvent.click(screen.getByText('set-reduce-motion'));
+    expect(screen.getByTestId('theme-reduce-motion')).toHaveTextContent('true');
+    expect(document.documentElement.dataset.reduceMotion).toBe('true');
+    expect(window.localStorage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe('true');
 
     act(() => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key: PALETTE_STORAGE_KEY, newValue: 'rose' }),
+        new StorageEvent('storage', { key: TEXT_SCALE_STORAGE_KEY, newValue: 'compact' }),
       );
       window.dispatchEvent(
-        new StorageEvent('storage', { key: NAV_STYLE_STORAGE_KEY, newValue: 'rail' }),
+        new StorageEvent('storage', { key: EDITOR_WIDTH_STORAGE_KEY, newValue: 'full' }),
       );
     });
 
-    expect(screen.getByTestId('theme-palette')).toHaveTextContent('rose');
-    expect(document.documentElement.dataset.palette).toBe('rose');
-    expect(screen.getByTestId('theme-nav-style')).toHaveTextContent('rail');
-    expect(document.documentElement.dataset.navStyle).toBe('rail');
+    expect(screen.getByTestId('theme-text-scale')).toHaveTextContent('compact');
+    expect(document.documentElement.dataset.textScale).toBe('compact');
+    expect(screen.getByTestId('theme-editor-width')).toHaveTextContent('full');
+    expect(document.documentElement.dataset.editorWidth).toBe('full');
   });
 
   it('reacts to OS prefers-color-scheme changes in system mode while preserving explicit pins', () => {
@@ -314,8 +352,11 @@ describe('ThemeProvider and useTheme', () => {
       },
     };
     expect(readStoredThemeMode(brokenStorage)).toBe('system');
-    expect(readStoredPalette(brokenStorage)).toBe('oled');
     expect(readStoredNavStyle(brokenStorage)).toBe('editorial');
+    expect(readStoredTextScale(brokenStorage)).toBe('normal');
+    expect(readStoredEditorWidth(brokenStorage)).toBe('full');
+    expect(readStoredTaskDensity(brokenStorage)).toBe('comfortable');
+    expect(readStoredReduceMotion(brokenStorage)).toBe(false);
   });
 });
 

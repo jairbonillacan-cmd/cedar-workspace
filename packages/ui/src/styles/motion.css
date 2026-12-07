@@ -50,8 +50,34 @@
 @keyframes cedar-flow-in {
   from {
     opacity: 0;
-    filter: blur(var(--blur-flow));
-    transform: translateY(12px) scale(0.985);
+    filter: blur(var(--blur-pop));
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+@keyframes cedar-route-reveal {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+@keyframes cedar-dock-panel-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateX(16px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -244,10 +270,22 @@
 }
 
 @layer components {
-  /* Signature blur-reveal entrance with optional stagger (--stagger-index) */
+  /* Signature blur-reveal entrance with non-uniform micro-stagger (--stagger-index) */
   .cedar-flow-in {
-    animation: cedar-flow-in var(--dur-flow) var(--ease-flow) both;
-    animation-delay: calc(var(--stagger-index, 0) * var(--stagger-step));
+    animation: cedar-flow-in 280ms var(--ease-smooth-out) both;
+    animation-delay: calc(var(--stagger-index, 0) * 28ms);
+  }
+
+  /* Route view blur-glide choreography */
+  .cedar-route-stage {
+    width: 100%;
+    min-height: 100%;
+    animation: cedar-route-reveal 280ms var(--ease-smooth-out) both;
+  }
+
+  /* Docked inline side-panel swap reveal */
+  .cedar-dock-reveal {
+    animation: cedar-dock-panel-in 260ms var(--ease-smooth-out) both;
   }
 
   /* Signature blur + spring scale pop entrance (subtle enter scale) */
@@ -466,10 +504,29 @@
   }
 }
 
+/* ── Explicit user reduced-motion preference (Appearance toggle) ── */
+[data-reduce-motion="true"] .cedar-flow-in,
+[data-reduce-motion="true"] .cedar-spring-pop,
+[data-reduce-motion="true"] .cedar-route-stage,
+[data-reduce-motion="true"] .cedar-dock-reveal {
+  animation: cedar-overlay-in var(--dur-micro) ease both;
+  animation-delay: 0ms;
+  filter: none;
+  transform: none;
+}
+
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  scroll-behavior: auto;
+}
+
 /* ── Mandatory reduced-motion override ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .cedar-flow-in,
-  .cedar-spring-pop {
+  .cedar-spring-pop,
+  .cedar-route-stage,
+  .cedar-dock-reveal {
     animation: cedar-overlay-in var(--dur-micro) ease both;
     animation-delay: 0ms;
     filter: none;

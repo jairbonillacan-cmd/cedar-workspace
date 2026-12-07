@@ -88,7 +88,11 @@ function ActiveRouteView(): ReactNode {
 
   return (
     <AppShell>
-      <Suspense fallback={<RouteFallback />}>{content}</Suspense>
+      <Suspense fallback={<RouteFallback />}>
+        <div key={route} className="cedar-route-stage">
+          {content}
+        </div>
+      </Suspense>
     </AppShell>
   );
 }

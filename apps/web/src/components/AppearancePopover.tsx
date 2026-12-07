@@ -7,47 +7,41 @@ import {
   PopoverTrigger,
   type SegmentedTabOption,
   SegmentedTabs,
+  Toggle,
   cn,
 } from '@cedar/ui';
-import { Check, ChevronLeft, Monitor, Moon, Palette, Sun, X } from 'lucide-react';
+import {
+  AlignJustify,
+  ChevronLeft,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+  Type,
+  X,
+} from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useRef } from 'react';
 import { useI18n } from '../lib/i18n';
-import { CEDAR_PALETTES, type CedarPalette, type NavStyle, useTheme } from '../lib/theme';
+import { type EditorWidth, type TaskDensity, type TextScale, useTheme } from '../lib/theme';
 import './AppearancePopover.css';
-
-interface PaletteOptionMeta {
-  readonly id: CedarPalette;
-  readonly label: Readonly<Record<SupportedLocale, string>>;
-}
-
-const PALETTE_META: readonly PaletteOptionMeta[] = [
-  { id: 'oled', label: { es: 'OLED', en: 'OLED' } },
-  { id: 'cedar', label: { es: 'Cedar', en: 'Cedar' } },
-  { id: 'graphite', label: { es: 'Grafito', en: 'Graphite' } },
-  { id: 'crimson', label: { es: 'Carmesí', en: 'Crimson' } },
-  { id: 'emerald', label: { es: 'Esmeralda', en: 'Emerald' } },
-  { id: 'cobalt', label: { es: 'Cobalto', en: 'Cobalt' } },
-  { id: 'violet', label: { es: 'Violeta', en: 'Violet' } },
-  { id: 'rose', label: { es: 'Rosa', en: 'Rose' } },
-];
-
-interface NavStyleOption {
-  readonly value: NavStyle;
-  readonly label: Readonly<Record<SupportedLocale, string>>;
-}
-
-const NAV_STYLE_OPTIONS: readonly NavStyleOption[] = [
-  { value: 'editorial', label: { es: 'Editorial', en: 'Editorial' } },
-  { value: 'rail', label: { es: 'Flotante', en: 'Floating' } },
-  { value: 'classic', label: { es: 'Clásica', en: 'Classic' } },
-  { value: 'pill', label: { es: 'Compacta', en: 'Compact' } },
-];
 
 interface AppearanceCopy {
   readonly themeGroupLabel: string;
   readonly themeDarkShort: string;
-  readonly paletteHeading: string;
-  readonly navigationHeading: string;
+  readonly textScaleHeading: string;
+  readonly textCompact: string;
+  readonly textNormal: string;
+  readonly textLarge: string;
+  readonly editorWidthHeading: string;
+  readonly widthReading: string;
+  readonly widthFull: string;
+  readonly taskDensityHeading: string;
+  readonly densityComfortable: string;
+  readonly densityCompact: string;
+  readonly reduceMotionLabel: string;
+  readonly reduceMotionHint: string;
   readonly backToOptions: string;
   readonly closeLabel: string;
 }
@@ -56,16 +50,36 @@ const APPEARANCE_COPY: Readonly<Record<SupportedLocale, AppearanceCopy>> = {
   es: {
     themeGroupLabel: 'Modo de color',
     themeDarkShort: 'Oscuro',
-    paletteHeading: 'Paleta de color',
-    navigationHeading: 'Navegación',
+    textScaleHeading: 'Tamaño de texto',
+    textCompact: 'Compacto',
+    textNormal: 'Normal',
+    textLarge: 'Amplio',
+    editorWidthHeading: 'Ancho de notas',
+    widthReading: 'Lectura',
+    widthFull: 'Completo',
+    taskDensityHeading: 'Densidad de tareas',
+    densityComfortable: 'Cómoda',
+    densityCompact: 'Compacta',
+    reduceMotionLabel: 'Reducir animaciones',
+    reduceMotionHint: 'Transiciones más directas y discretas',
     backToOptions: 'Volver a opciones',
     closeLabel: 'Cerrar apariencia',
   },
   en: {
     themeGroupLabel: 'Color mode',
     themeDarkShort: 'Dark',
-    paletteHeading: 'Color palette',
-    navigationHeading: 'Navigation',
+    textScaleHeading: 'Text size',
+    textCompact: 'Compact',
+    textNormal: 'Normal',
+    textLarge: 'Large',
+    editorWidthHeading: 'Notes width',
+    widthReading: 'Reading',
+    widthFull: 'Full',
+    taskDensityHeading: 'Task density',
+    densityComfortable: 'Comfortable',
+    densityCompact: 'Compact',
+    reduceMotionLabel: 'Reduce motion',
+    reduceMotionHint: 'Shorter, quieter interface transitions',
     backToOptions: 'Back to options',
     closeLabel: 'Close appearance',
   },
@@ -88,14 +102,25 @@ export function AppearancePopover({
   onOpenChange,
   trigger,
   anchor,
-  side = 'right',
-  align = 'end',
-  sideOffset = 14,
+  side = 'top',
+  align = 'start',
+  sideOffset = 10,
   onBack,
   className,
 }: AppearancePopoverProps): ReactNode {
   const { locale, t } = useI18n();
-  const { mode, setMode, palette, setPalette, navStyle, setNavStyle } = useTheme();
+  const {
+    mode,
+    setMode,
+    textScale,
+    setTextScale,
+    editorWidth,
+    setEditorWidth,
+    taskDensity,
+    setTaskDensity,
+    reduceMotion,
+    setReduceMotion,
+  } = useTheme();
 
   const copy = APPEARANCE_COPY[locale];
   const suppressCloseAutoFocusRef = useRef(false);
@@ -126,12 +151,43 @@ export function AppearancePopover({
     [copy.themeDarkShort, t],
   );
 
-  const orderedPalettes = useMemo(
-    () =>
-      CEDAR_PALETTES.map(
-        (id) => PALETTE_META.find((entry) => entry.id === id) ?? { id, label: { es: id, en: id } },
-      ),
-    [],
+  const textScaleOptions = useMemo<
+    readonly { readonly value: TextScale; readonly label: string }[]
+  >(
+    () => [
+      { value: 'compact', label: copy.textCompact },
+      { value: 'normal', label: copy.textNormal },
+      { value: 'large', label: copy.textLarge },
+    ],
+    [copy.textCompact, copy.textLarge, copy.textNormal],
+  );
+
+  const editorWidthOptions = useMemo<
+    readonly { readonly value: EditorWidth; readonly label: string; readonly icon: ReactNode }[]
+  >(
+    () => [
+      {
+        value: 'reading',
+        label: copy.widthReading,
+        icon: <Minimize2 size={13} strokeWidth={1.5} aria-hidden="true" />,
+      },
+      {
+        value: 'full',
+        label: copy.widthFull,
+        icon: <Maximize2 size={13} strokeWidth={1.5} aria-hidden="true" />,
+      },
+    ],
+    [copy.widthFull, copy.widthReading],
+  );
+
+  const taskDensityOptions = useMemo<
+    readonly { readonly value: TaskDensity; readonly label: string }[]
+  >(
+    () => [
+      { value: 'comfortable', label: copy.densityComfortable },
+      { value: 'compact', label: copy.densityCompact },
+    ],
+    [copy.densityComfortable, copy.densityCompact],
   );
 
   return (
@@ -162,11 +218,11 @@ export function AppearancePopover({
                 aria-label={copy.backToOptions}
                 onClick={handleBackClick}
               >
-                <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+                <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
               </button>
             ) : (
               <span className="cedar-appearance__title-icon" aria-hidden="true">
-                <Palette size={18} strokeWidth={1.5} />
+                <SlidersHorizontal size={15} strokeWidth={1.5} />
               </span>
             )}
             <h2 className="cedar-appearance__title">{t('settings.appearance')}</h2>
@@ -179,7 +235,7 @@ export function AppearancePopover({
               aria-label={copy.closeLabel}
               onClick={() => onOpenChange(false)}
             >
-              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+              <X size={15} strokeWidth={1.6} aria-hidden="true" />
             </button>
           ) : null}
         </header>
@@ -197,32 +253,27 @@ export function AppearancePopover({
         </div>
 
         <div className="cedar-appearance__section">
-          <p className="cedar-appearance__section-label">{copy.paletteHeading}</p>
-          <fieldset className="cedar-appearance__orb-grid" aria-label={copy.paletteHeading}>
-            {orderedPalettes.map((item) => {
-              const isSelected = palette === item.id;
-              const paletteLabel = item.label[locale];
+          <p className="cedar-appearance__section-label">
+            <Type size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>{copy.textScaleHeading}</span>
+          </p>
+          <fieldset
+            className="cedar-appearance__choice-row cedar-appearance__choice-row--three"
+            aria-label={copy.textScaleHeading}
+          >
+            {textScaleOptions.map((option) => {
+              const isSelected = textScale === option.value;
               return (
                 <button
-                  key={item.id}
+                  key={option.value}
                   type="button"
-                  data-palette={item.id}
-                  data-orb={item.id}
+                  data-text-scale-choice={option.value}
                   data-selected={isSelected ? 'true' : undefined}
                   aria-pressed={isSelected}
-                  aria-label={paletteLabel}
-                  title={paletteLabel}
-                  className="cedar-appearance__orb cedar-morph-pill cedar-pressable"
-                  onClick={() => setPalette(item.id)}
+                  className="cedar-appearance__choice cedar-pressable"
+                  onClick={() => setTextScale(option.value)}
                 >
-                  {isSelected ? (
-                    <Check
-                      size={16}
-                      strokeWidth={2}
-                      className="cedar-appearance__orb-check"
-                      aria-hidden="true"
-                    />
-                  ) : null}
+                  {option.label}
                 </button>
               );
             })}
@@ -230,25 +281,71 @@ export function AppearancePopover({
         </div>
 
         <div className="cedar-appearance__section">
-          <p className="cedar-appearance__section-label">{copy.navigationHeading}</p>
-          <fieldset className="cedar-appearance__nav-pills" aria-label={copy.navigationHeading}>
-            {NAV_STYLE_OPTIONS.map((option) => {
-              const isSelected = navStyle === option.value;
+          <p className="cedar-appearance__section-label">
+            <Maximize2 size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>{copy.editorWidthHeading}</span>
+          </p>
+          <fieldset
+            className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
+            aria-label={copy.editorWidthHeading}
+          >
+            {editorWidthOptions.map((option) => {
+              const isSelected = editorWidth === option.value;
               return (
                 <button
                   key={option.value}
                   type="button"
-                  data-nav-choice={option.value}
+                  data-editor-width-choice={option.value}
                   data-selected={isSelected ? 'true' : undefined}
                   aria-pressed={isSelected}
-                  className="cedar-appearance__nav-pill cedar-pressable"
-                  onClick={() => setNavStyle(option.value)}
+                  className="cedar-appearance__choice cedar-pressable"
+                  onClick={() => setEditorWidth(option.value)}
                 >
-                  {option.label[locale]}
+                  {option.icon}
+                  <span>{option.label}</span>
                 </button>
               );
             })}
           </fieldset>
+        </div>
+
+        <div className="cedar-appearance__section">
+          <p className="cedar-appearance__section-label">
+            <AlignJustify size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>{copy.taskDensityHeading}</span>
+          </p>
+          <fieldset
+            className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
+            aria-label={copy.taskDensityHeading}
+          >
+            {taskDensityOptions.map((option) => {
+              const isSelected = taskDensity === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  data-task-density-choice={option.value}
+                  data-selected={isSelected ? 'true' : undefined}
+                  aria-pressed={isSelected}
+                  className="cedar-appearance__choice cedar-pressable"
+                  onClick={() => setTaskDensity(option.value)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </fieldset>
+        </div>
+
+        <div className="cedar-appearance__toggle-row">
+          <Toggle
+            checked={reduceMotion}
+            onCheckedChange={setReduceMotion}
+            labelPosition="start"
+            label={copy.reduceMotionLabel}
+            description={copy.reduceMotionHint}
+            className="cedar-appearance__toggle"
+          />
         </div>
       </PopoverContent>
     </Popover>

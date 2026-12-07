@@ -15,22 +15,22 @@ const WEEKDAYS: Readonly<
   Record<'es' | 'en', readonly { readonly id: string; readonly label: string }[]>
 > = {
   es: [
-    { id: 'mon', label: 'L' },
-    { id: 'tue', label: 'M' },
-    { id: 'wed', label: 'X' },
-    { id: 'thu', label: 'J' },
-    { id: 'fri', label: 'V' },
-    { id: 'sat', label: 'S' },
-    { id: 'sun', label: 'D' },
+    { id: 'mon', label: 'Lu' },
+    { id: 'tue', label: 'Ma' },
+    { id: 'wed', label: 'Mi' },
+    { id: 'thu', label: 'Ju' },
+    { id: 'fri', label: 'Vi' },
+    { id: 'sat', label: 'Sá' },
+    { id: 'sun', label: 'Do' },
   ],
   en: [
-    { id: 'mon', label: 'M' },
-    { id: 'tue', label: 'T' },
-    { id: 'wed', label: 'W' },
-    { id: 'thu', label: 'T' },
-    { id: 'fri', label: 'F' },
-    { id: 'sat', label: 'S' },
-    { id: 'sun', label: 'S' },
+    { id: 'mon', label: 'Mo' },
+    { id: 'tue', label: 'Tu' },
+    { id: 'wed', label: 'We' },
+    { id: 'thu', label: 'Th' },
+    { id: 'fri', label: 'Fr' },
+    { id: 'sat', label: 'Sa' },
+    { id: 'sun', label: 'Su' },
   ],
 };
 
@@ -64,13 +64,19 @@ export function formatFriendlyDate(date: Date, locale: 'es' | 'en', now = new Da
   }).format(date);
 }
 
+interface CalendarCell {
+  readonly key: string;
+  readonly date: Date;
+  readonly outside: boolean;
+}
+
 export function DatePickerPopover({
   value,
   onChange,
   locale,
   placeholder,
   className,
-  align = 'start',
+  align = 'end',
 }: DatePickerPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => startOfMonth(new Date()));
@@ -82,24 +88,44 @@ export function DatePickerPopover({
       month: 'long',
       year: 'numeric',
     }).format(viewMonth);
-    return raw.charAt(0).toUpperCase() + raw.slice(1);
+    const cleaned = raw.replace(/\s+de\s+/i, ' ');
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
   }, [locale, viewMonth]);
 
-  const calendarCells = useMemo(() => {
+  const calendarCells = useMemo<readonly CalendarCell[]>(() => {
     const year = viewMonth.getFullYear();
     const month = viewMonth.getMonth();
     const firstDay = new Date(year, month, 1);
     const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthLastDate = new Date(year, month, 0).getDate();
     // Monday-first offset (0 = Mon ... 6 = Sun)
-    const leadingBlanks = (firstDay.getDay() + 6) % 7;
+    const leadingCount = (firstDay.getDay() + 6) % 7;
 
-    const cells: Array<{ readonly key: string; readonly date: Date | null }> = [];
-    for (let i = 0; i < leadingBlanks; i += 1) {
-      cells.push({ key: `blank-${year}-${month}-${i}`, date: null });
+    const cells: CalendarCell[] = [];
+    for (let i = leadingCount - 1; i >= 0; i -= 1) {
+      const day = prevMonthLastDate - i;
+      const date = new Date(year, month - 1, day);
+      cells.push({
+        key: `prev-${date.getFullYear()}-${date.getMonth()}-${day}`,
+        date,
+        outside: true,
+      });
     }
     for (let day = 1; day <= daysInMonth; day += 1) {
       const date = new Date(year, month, day);
-      cells.push({ key: `${year}-${month}-${day}`, date });
+      cells.push({ key: `curr-${year}-${month}-${day}`, date, outside: false });
+    }
+    const totalRows = Math.ceil(cells.length / 7);
+    const targetCells = totalRows * 7;
+    let nextDay = 1;
+    while (cells.length < targetCells) {
+      const date = new Date(year, month + 1, nextDay);
+      cells.push({
+        key: `next-${date.getFullYear()}-${date.getMonth()}-${nextDay}`,
+        date,
+        outside: true,
+      });
+      nextDay += 1;
     }
     return cells;
   }, [viewMonth]);
@@ -110,8 +136,6 @@ export function DatePickerPopover({
           triggerFallback: placeholder ?? 'Date',
           prevMonth: 'Previous month',
           nextMonth: 'Next month',
-          today: 'Today',
-          tomorrow: 'Tomorrow',
           clear: 'Clear date',
           dialogLabel: 'Select date',
         }
@@ -119,14 +143,17 @@ export function DatePickerPopover({
           triggerFallback: placeholder ?? 'Fecha',
           prevMonth: 'Mes anterior',
           nextMonth: 'Mes siguiente',
-          today: 'Hoy',
-          tomorrow: 'Mañana',
           clear: 'Quitar fecha',
           dialogLabel: 'Seleccionar fecha',
         };
 
   const handleSelectDate = (date: Date) => {
-    onChange(formatFriendlyDate(date, locale, today));
+    const formatted = formatFriendlyDate(date, locale, today);
+    if (value === formatted) {
+      onChange('');
+    } else {
+      onChange(formatted);
+    }
     setOpen(false);
   };
 
@@ -139,40 +166,57 @@ export function DatePickerPopover({
           aria-label={value ? `${labels.triggerFallback}: ${value}` : labels.triggerFallback}
           className={cn('cedar-picker-trigger cedar-pressable', className)}
         >
-          <Calendar size={13} strokeWidth={1.5} aria-hidden="true" />
+          <Calendar size={14} strokeWidth={1.5} aria-hidden="true" />
           <span>{value || labels.triggerFallback}</span>
         </button>
       </PopoverTrigger>
 
       <PopoverContent
         align={align}
+        sideOffset={8}
         width="auto"
         compact
         aria-label={labels.dialogLabel}
         className="cedar-date-popover"
       >
         <div className="cedar-date-popover__header">
-          <button
-            type="button"
-            aria-label={labels.prevMonth}
-            className="cedar-date-popover__nav cedar-pressable"
-            onClick={() =>
-              setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
-            }
-          >
-            <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
-          </button>
           <span className="cedar-date-popover__month">{monthHeading}</span>
-          <button
-            type="button"
-            aria-label={labels.nextMonth}
-            className="cedar-date-popover__nav cedar-pressable"
-            onClick={() =>
-              setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
-            }
-          >
-            <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" />
-          </button>
+
+          <div className="cedar-date-popover__nav-group">
+            {value ? (
+              <button
+                type="button"
+                aria-label={labels.clear}
+                className="cedar-date-popover__nav cedar-pressable"
+                onClick={() => {
+                  onChange('');
+                  setOpen(false);
+                }}
+              >
+                <X size={13} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label={labels.prevMonth}
+              className="cedar-date-popover__nav cedar-pressable"
+              onClick={() =>
+                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
+              }
+            >
+              <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={labels.nextMonth}
+              className="cedar-date-popover__nav cedar-pressable"
+              onClick={() =>
+                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
+              }
+            >
+              <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="cedar-date-popover__weekdays" aria-hidden="true">
@@ -185,9 +229,6 @@ export function DatePickerPopover({
 
         <div className="cedar-date-popover__grid">
           {calendarCells.map((cell) => {
-            if (!cell.date) {
-              return <span key={cell.key} className="cedar-date-popover__blank" />;
-            }
             const formatted = formatFriendlyDate(cell.date, locale, today);
             const isToday = isSameDay(cell.date, today);
             const isSelected = value === formatted;
@@ -199,7 +240,9 @@ export function DatePickerPopover({
                 type="button"
                 data-today={isToday ? 'true' : undefined}
                 data-selected={isSelected ? 'true' : undefined}
+                data-outside={cell.outside ? 'true' : undefined}
                 aria-pressed={isSelected}
+                aria-label={formatted}
                 className="cedar-date-popover__day cedar-tabular cedar-pressable"
                 onClick={() => handleSelectDate(dateVal)}
               >
@@ -207,42 +250,6 @@ export function DatePickerPopover({
               </button>
             );
           })}
-        </div>
-
-        <div className="cedar-date-popover__footer">
-          <div className="cedar-date-popover__shortcuts">
-            <button
-              type="button"
-              className="cedar-date-popover__chip cedar-pressable"
-              onClick={() => handleSelectDate(today)}
-            >
-              {labels.today}
-            </button>
-            <button
-              type="button"
-              className="cedar-date-popover__chip cedar-pressable"
-              onClick={() => {
-                const tomorrow = new Date(today);
-                tomorrow.setDate(today.getDate() + 1);
-                handleSelectDate(tomorrow);
-              }}
-            >
-              {labels.tomorrow}
-            </button>
-          </div>
-          {value ? (
-            <button
-              type="button"
-              className="cedar-date-popover__clear cedar-pressable"
-              onClick={() => {
-                onChange('');
-                setOpen(false);
-              }}
-            >
-              <X size={12} strokeWidth={1.6} aria-hidden="true" />
-              <span>{labels.clear}</span>
-            </button>
-          ) : null}
         </div>
       </PopoverContent>
     </Popover>
@@ -281,7 +288,7 @@ export function TimePickerPopover({
   locale,
   placeholder,
   className,
-  align = 'start',
+  align = 'end',
 }: TimePickerPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
   const parsed = useMemo(() => parseTimeParts(value), [value]);
@@ -346,13 +353,14 @@ export function TimePickerPopover({
           aria-label={value ? `${labels.triggerFallback}: ${value}` : labels.triggerFallback}
           className={cn('cedar-picker-trigger cedar-pressable', className)}
         >
-          <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
+          <Clock size={14} strokeWidth={1.5} aria-hidden="true" />
           <span className="cedar-tabular">{value || labels.triggerFallback}</span>
         </button>
       </PopoverTrigger>
 
       <PopoverContent
         align={align}
+        sideOffset={8}
         width="auto"
         compact
         aria-label={labels.dialogLabel}
@@ -366,7 +374,7 @@ export function TimePickerPopover({
           <span className="cedar-time-popover__digit">{String(minute).padStart(2, '0')}</span>
         </div>
 
-        {/* Interactive circular 12-hour dial */}
+        {/* Interactive circular 12-hour analog dial */}
         <div className="cedar-time-popover__dial">
           <div
             className="cedar-time-popover__hand"

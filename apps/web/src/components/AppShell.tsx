@@ -1,6 +1,6 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
-import { Calendar, Grip, Home, ListChecks, RefreshCw, Settings } from 'lucide-react';
+import { Calendar, Grip, Home, ListChecks, PanelLeft, RefreshCw, Settings } from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
 import { appEnv } from '../lib/env';
@@ -44,6 +44,7 @@ interface ShellCopy {
   readonly primaryNavLabel: string;
   readonly bottomNavLabel: string;
   readonly optionsLabel: string;
+  readonly toggleSidebar: string;
   readonly syncing: string;
   readonly pending: string;
   readonly syncError: string;
@@ -56,6 +57,7 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     primaryNavLabel: 'Navegación principal',
     bottomNavLabel: 'Navegación inferior',
     optionsLabel: 'Opciones',
+    toggleSidebar: 'Alternar barra lateral',
     syncing: 'Sincronizando',
     pending: 'Pendiente',
     syncError: 'Error al sincronizar',
@@ -66,6 +68,7 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     primaryNavLabel: 'Primary navigation',
     bottomNavLabel: 'Bottom navigation',
     optionsLabel: 'Options',
+    toggleSidebar: 'Toggle sidebar',
     syncing: 'Syncing',
     pending: 'Pending',
     syncError: 'Sync error',
@@ -111,6 +114,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
 
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const copy = SHELL_COPY[locale];
 
@@ -182,7 +186,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     activeOverlay === 'mobile-options' || activeOverlay === 'mobile-appearance';
 
   return (
-    <div className={cn('cedar-shell', className)} data-nav-style={navStyle}>
+    <div
+      className={cn('cedar-shell', className)}
+      data-nav-style={navStyle}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+    >
       <a href="#main-content" className="cedar-shell__skip-link">
         {copy.skipToContent}
       </a>
@@ -193,81 +201,80 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           : syncPresentation.label}
       </output>
 
-      {/* ── Desktop floating icon rail / classic / pill (>= 768px) ── */}
+      {/* ── Desktop Editorial Typographic Sidebar (>= 768px) ────── */}
       <aside className="cedar-shell__rail" data-nav-style={navStyle}>
         <div className="cedar-shell__rail-top">
-          <Link
-            to="/notes"
-            className="cedar-shell__brand cedar-pressable"
-            aria-label={resolvedAppName}
-            title={resolvedAppName}
-          >
-            <span className="cedar-shell__brand-circle" aria-hidden="true">
-              <CedarMark size={22} />
-            </span>
-            <span className="cedar-shell__brand-name" translate="no">
-              {resolvedAppName}
-            </span>
-          </Link>
+          <div className="cedar-shell__rail-utility">
+            <button
+              type="button"
+              className="cedar-shell__collapse-btn"
+              aria-label={copy.toggleSidebar}
+              aria-expanded={!sidebarCollapsed}
+              onClick={() => setSidebarCollapsed((curr) => !curr)}
+            >
+              <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
 
-          <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
-            {PRIMARY_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const label = t(item.labelKey);
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  aria-label={label}
-                  title={label}
-                  className="cedar-shell__nav-link cedar-morph-pill cedar-pressable"
-                >
-                  <span className="cedar-shell__nav-icon" aria-hidden="true">
-                    <Icon size={20} strokeWidth={1.5} aria-hidden="true" />
-                  </span>
-                  <span className="cedar-shell__nav-label">{label}</span>
-                </Link>
-              );
-            })}
-          </nav>
+            {!sidebarCollapsed ? (
+              <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
+                <CedarMark size={18} />
+              </Link>
+            ) : null}
+          </div>
+
+          {!sidebarCollapsed ? (
+            <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
+              {PRIMARY_NAV_ITEMS.map((item) => {
+                const label = t(item.labelKey);
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    aria-label={label}
+                    className="cedar-shell__nav-link"
+                  >
+                    <span className="cedar-shell__nav-label">{label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          ) : null}
         </div>
 
-        <div className="cedar-shell__rail-footer">
-          <AppearancePopover
-            open={activeOverlay === 'desktop-appearance'}
-            onOpenChange={handleDesktopAppearanceChange}
-            side="top"
-            align="start"
-            sideOffset={10}
-            onBack={() => setActiveOverlay('desktop-options')}
-            anchor={
-              <div className="cedar-shell__options-anchor">
-                <OptionsMenu
-                  open={activeOverlay === 'desktop-options'}
-                  onOpenChange={handleDesktopOptionsChange}
-                  side="top"
-                  align="start"
-                  sideOffset={10}
-                  onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
-                  trigger={
-                    <button
-                      type="button"
-                      className="cedar-shell__options-btn cedar-morph-pill cedar-pressable"
-                      aria-label={copy.optionsLabel}
-                      title={copy.optionsLabel}
-                      data-active={isDesktopOptionsActive ? 'true' : undefined}
-                    >
-                      <span className="cedar-shell__options-icon" aria-hidden="true">
-                        <Grip size={20} strokeWidth={1.5} />
-                      </span>
-                      <span className="cedar-shell__options-label">{copy.optionsLabel}</span>
-                    </button>
-                  }
-                />
-              </div>
-            }
-          />
-        </div>
+        {!sidebarCollapsed ? (
+          <div className="cedar-shell__rail-footer">
+            <AppearancePopover
+              open={activeOverlay === 'desktop-appearance'}
+              onOpenChange={handleDesktopAppearanceChange}
+              side="top"
+              align="start"
+              sideOffset={10}
+              onBack={() => setActiveOverlay('desktop-options')}
+              anchor={
+                <div className="cedar-shell__options-anchor">
+                  <OptionsMenu
+                    open={activeOverlay === 'desktop-options'}
+                    onOpenChange={handleDesktopOptionsChange}
+                    side="top"
+                    align="start"
+                    sideOffset={10}
+                    onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
+                    trigger={
+                      <button
+                        type="button"
+                        className="cedar-shell__options-btn"
+                        aria-label={copy.optionsLabel}
+                        data-active={isDesktopOptionsActive ? 'true' : undefined}
+                      >
+                        <span className="cedar-shell__options-label">{copy.optionsLabel}</span>
+                      </button>
+                    }
+                  />
+                </div>
+              }
+            />
+          </div>
+        ) : null}
       </aside>
 
       {/* ── Main content landmark ───────────────────────────────── */}
@@ -275,12 +282,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         {children}
       </main>
 
-      {/* ── Discrete floating sync pill (bottom-right desktop) ─── */}
+      {/* ── Whisper-quiet bottom-right sync status caption ──────── */}
       <button
         type="button"
-        className="cedar-shell__sync-pill cedar-pressable"
+        className="cedar-shell__sync-pill"
         aria-label={syncAriaLabel}
-        title={copy.retrySyncAction}
         onClick={handleSyncRetry}
         data-sync-state={syncSnapshot.state}
         data-sync-tone={syncPresentation.tone}
@@ -297,11 +303,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           </span>
         ) : null}
         {syncPresentation.tone === 'danger' || syncPresentation.tone === 'offline' ? (
-          <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+          <RefreshCw size={11} strokeWidth={1.5} aria-hidden="true" />
         ) : null}
       </button>
 
-      {/* ── Mobile floating bottom pill dock + 9-dot button (< 768px) ── */}
+      {/* ── Mobile floating bottom pill dock + options button (< 768px) ── */}
       <div className="cedar-shell__mobile-dock-wrap">
         <nav aria-label={copy.bottomNavLabel} className="cedar-shell__mobile-dock">
           {PRIMARY_NAV_ITEMS.map((item) => {
@@ -312,7 +318,6 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 key={item.to}
                 to={item.to}
                 aria-label={label}
-                title={label}
                 className="cedar-shell__dock-link cedar-morph-pill cedar-pressable"
               >
                 <span className="cedar-shell__dock-icon" aria-hidden="true">
@@ -343,7 +348,6 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     type="button"
                     className="cedar-shell__mobile-options-btn cedar-morph-pill cedar-pressable"
                     aria-label={copy.optionsLabel}
-                    title={copy.optionsLabel}
                     data-active={isMobileOptionsActive ? 'true' : undefined}
                   >
                     <Grip size={20} strokeWidth={1.5} aria-hidden="true" />

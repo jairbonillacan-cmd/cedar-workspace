@@ -17,7 +17,13 @@ import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
 import { RouterProvider, useRouter } from '../src/lib/router';
-import { NAV_STYLE_STORAGE_KEY, PALETTE_STORAGE_KEY, ThemeProvider } from '../src/lib/theme';
+import {
+  EDITOR_WIDTH_STORAGE_KEY,
+  REDUCE_MOTION_STORAGE_KEY,
+  TASK_DENSITY_STORAGE_KEY,
+  TEXT_SCALE_STORAGE_KEY,
+  ThemeProvider,
+} from '../src/lib/theme';
 
 const SAMPLE_USER: AuthUser = {
   id: 'user-elena',
@@ -653,30 +659,32 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
       expect(screen.getByRole('heading', { name: 'Apariencia' })).toBeInTheDocument();
     });
 
-    // Select Color Palette Orb ("Esmeralda") and verify morph state + dataset + localStorage
-    const emeraldOrb = screen.getByRole('button', { name: 'Esmeralda' });
-    fireEvent.click(emeraldOrb);
-    expect(emeraldOrb).toHaveAttribute('aria-pressed', 'true');
-    expect(document.documentElement.dataset.palette).toBe('emerald');
-    expect(window.localStorage.getItem(PALETTE_STORAGE_KEY)).toBe('emerald');
+    // Functional workspace appearance controls (no color palette orbs, no nav style switcher)
+    expect(screen.queryByRole('button', { name: 'Esmeralda' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Flotante' })).not.toBeInTheDocument();
 
-    // Switch navigation style live: Editorial -> Flotante -> Clásica -> Compacta
-    const railChoice = screen.getByRole('button', { name: 'Flotante' });
-    fireEvent.click(railChoice);
-    expect(railChoice).toHaveAttribute('aria-pressed', 'true');
-    expect(shellRoot).toHaveAttribute('data-nav-style', 'rail');
-    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('rail');
+    const largeTextBtn = screen.getByRole('button', { name: 'Amplio' });
+    fireEvent.click(largeTextBtn);
+    expect(largeTextBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.textScale).toBe('large');
+    expect(window.localStorage.getItem(TEXT_SCALE_STORAGE_KEY)).toBe('large');
 
-    const classicChoice = screen.getByRole('button', { name: 'Clásica' });
-    fireEvent.click(classicChoice);
-    expect(classicChoice).toHaveAttribute('aria-pressed', 'true');
-    expect(shellRoot).toHaveAttribute('data-nav-style', 'classic');
-    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('classic');
+    const readingWidthBtn = screen.getByRole('button', { name: 'Lectura' });
+    fireEvent.click(readingWidthBtn);
+    expect(readingWidthBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.editorWidth).toBe('reading');
+    expect(window.localStorage.getItem(EDITOR_WIDTH_STORAGE_KEY)).toBe('reading');
 
-    const pillChoice = screen.getByRole('button', { name: 'Compacta' });
-    fireEvent.click(pillChoice);
-    expect(shellRoot).toHaveAttribute('data-nav-style', 'pill');
-    expect(window.localStorage.getItem(NAV_STYLE_STORAGE_KEY)).toBe('pill');
+    const compactDensityBtn = screen.getByRole('button', { name: 'Compacta' });
+    fireEvent.click(compactDensityBtn);
+    expect(compactDensityBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.dataset.taskDensity).toBe('compact');
+    expect(window.localStorage.getItem(TASK_DENSITY_STORAGE_KEY)).toBe('compact');
+
+    const reduceMotionSwitch = screen.getByRole('switch', { name: 'Reducir animaciones' });
+    fireEvent.click(reduceMotionSwitch);
+    expect(document.documentElement.dataset.reduceMotion).toBe('true');
+    expect(window.localStorage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe('true');
 
     // Return to OptionsMenu and click Uso y Créditos -> /settings?tab=credits
     fireEvent.click(screen.getByRole('button', { name: 'Volver a opciones' }));
@@ -875,10 +883,10 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Sistema' }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    // Direct shortcut opens AppearancePopover and updates palette
+    // Direct shortcut opens AppearancePopover and updates functional text scale preference
     fireEvent.click(screen.getByRole('button', { name: 'Personalizar apariencia' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Cobalto' }));
-    expect(document.documentElement.dataset.palette).toBe('cobalt');
+    fireEvent.click(await screen.findByRole('button', { name: 'Amplio' }));
+    expect(document.documentElement.dataset.textScale).toBe('large');
 
     // Language SegmentedTabs switches Español -> English and updates headings
     const langTablist = screen.getByRole('tablist', { name: 'Idioma' });

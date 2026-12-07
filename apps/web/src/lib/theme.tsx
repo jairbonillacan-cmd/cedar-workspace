@@ -25,22 +25,40 @@ export const CEDAR_PALETTES = [
 export type CedarPalette = (typeof CEDAR_PALETTES)[number];
 export const DEFAULT_PALETTE: CedarPalette = 'oled';
 
-export const NAV_STYLES = ['editorial', 'rail', 'classic', 'pill'] as const;
+export const NAV_STYLES = ['editorial'] as const;
 export type NavStyle = (typeof NAV_STYLES)[number];
 export const DEFAULT_NAV_STYLE: NavStyle = 'editorial';
+
+export const TEXT_SCALES = ['compact', 'normal', 'large'] as const;
+export type TextScale = (typeof TEXT_SCALES)[number];
+export const DEFAULT_TEXT_SCALE: TextScale = 'normal';
+
+export const EDITOR_WIDTHS = ['reading', 'full'] as const;
+export type EditorWidth = (typeof EDITOR_WIDTHS)[number];
+export const DEFAULT_EDITOR_WIDTH: EditorWidth = 'full';
+
+export const TASK_DENSITIES = ['comfortable', 'compact'] as const;
+export type TaskDensity = (typeof TASK_DENSITIES)[number];
+export const DEFAULT_TASK_DENSITY: TaskDensity = 'comfortable';
 
 export const THEME_STORAGE_KEY = 'cedar-theme';
 export const PALETTE_STORAGE_KEY = 'cedar-palette';
 export const NAV_STYLE_STORAGE_KEY = 'cedar-nav-style';
+export const TEXT_SCALE_STORAGE_KEY = 'cedar-text-scale';
+export const EDITOR_WIDTH_STORAGE_KEY = 'cedar-editor-width';
+export const TASK_DENSITY_STORAGE_KEY = 'cedar-task-density';
+export const REDUCE_MOTION_STORAGE_KEY = 'cedar-reduce-motion';
 
 export const THEME_COLORS: Readonly<Record<ResolvedTheme, string>> = Object.freeze({
-  light: '#fbf9fc',
-  dark: '#000000',
+  light: '#faf9f7',
+  dark: '#111112',
 });
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 const PALETTE_SET: ReadonlySet<string> = new Set(CEDAR_PALETTES);
-const NAV_STYLE_SET: ReadonlySet<string> = new Set(NAV_STYLES);
+const TEXT_SCALE_SET: ReadonlySet<string> = new Set(TEXT_SCALES);
+const EDITOR_WIDTH_SET: ReadonlySet<string> = new Set(EDITOR_WIDTHS);
+const TASK_DENSITY_SET: ReadonlySet<string> = new Set(TASK_DENSITIES);
 
 export function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'light' || value === 'dark' || value === 'system';
@@ -51,7 +69,19 @@ export function isCedarPalette(value: unknown): value is CedarPalette {
 }
 
 export function isNavStyle(value: unknown): value is NavStyle {
-  return typeof value === 'string' && NAV_STYLE_SET.has(value);
+  return value === 'editorial';
+}
+
+export function isTextScale(value: unknown): value is TextScale {
+  return typeof value === 'string' && TEXT_SCALE_SET.has(value);
+}
+
+export function isEditorWidth(value: unknown): value is EditorWidth {
+  return typeof value === 'string' && EDITOR_WIDTH_SET.has(value);
+}
+
+export function isTaskDensity(value: unknown): value is TaskDensity {
+  return typeof value === 'string' && TASK_DENSITY_SET.has(value);
 }
 
 export function readStoredThemeMode(storage?: Pick<Storage, 'getItem'> | null): ThemeMode {
@@ -79,7 +109,7 @@ export function writeStoredThemeMode(
       target.setItem(THEME_STORAGE_KEY, mode);
     }
   } catch {
-    // Ignore storage access errors (e.g. privacy mode / blocked storage).
+    // Ignore storage access errors.
   }
 }
 
@@ -99,23 +129,14 @@ export function writeStoredPalette(
 ): void {
   try {
     const target = storage === undefined ? window.localStorage : storage;
-    if (!target) {
-      return;
-    }
-    target.setItem(PALETTE_STORAGE_KEY, palette);
+    target?.setItem(PALETTE_STORAGE_KEY, palette);
   } catch {
-    // Ignore storage access errors (e.g. privacy mode / blocked storage).
+    // Ignore storage access errors.
   }
 }
 
-export function readStoredNavStyle(storage?: Pick<Storage, 'getItem'> | null): NavStyle {
-  try {
-    const target = storage === undefined ? window.localStorage : storage;
-    const raw = target?.getItem(NAV_STYLE_STORAGE_KEY);
-    return isNavStyle(raw) ? raw : DEFAULT_NAV_STYLE;
-  } catch {
-    return DEFAULT_NAV_STYLE;
-  }
+export function readStoredNavStyle(_storage?: Pick<Storage, 'getItem'> | null): NavStyle {
+  return DEFAULT_NAV_STYLE;
 }
 
 export function writeStoredNavStyle(
@@ -124,12 +145,103 @@ export function writeStoredNavStyle(
 ): void {
   try {
     const target = storage === undefined ? window.localStorage : storage;
+    target?.setItem(NAV_STYLE_STORAGE_KEY, navStyle);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function readStoredTextScale(storage?: Pick<Storage, 'getItem'> | null): TextScale {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(TEXT_SCALE_STORAGE_KEY);
+    return isTextScale(raw) ? raw : DEFAULT_TEXT_SCALE;
+  } catch {
+    return DEFAULT_TEXT_SCALE;
+  }
+}
+
+export function writeStoredTextScale(
+  scale: TextScale,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    target?.setItem(TEXT_SCALE_STORAGE_KEY, scale);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function readStoredEditorWidth(storage?: Pick<Storage, 'getItem'> | null): EditorWidth {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(EDITOR_WIDTH_STORAGE_KEY);
+    return isEditorWidth(raw) ? raw : DEFAULT_EDITOR_WIDTH;
+  } catch {
+    return DEFAULT_EDITOR_WIDTH;
+  }
+}
+
+export function writeStoredEditorWidth(
+  width: EditorWidth,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    target?.setItem(EDITOR_WIDTH_STORAGE_KEY, width);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function readStoredTaskDensity(storage?: Pick<Storage, 'getItem'> | null): TaskDensity {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    const raw = target?.getItem(TASK_DENSITY_STORAGE_KEY);
+    return isTaskDensity(raw) ? raw : DEFAULT_TASK_DENSITY;
+  } catch {
+    return DEFAULT_TASK_DENSITY;
+  }
+}
+
+export function writeStoredTaskDensity(
+  density: TaskDensity,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    target?.setItem(TASK_DENSITY_STORAGE_KEY, density);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function readStoredReduceMotion(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
+    return target?.getItem(REDUCE_MOTION_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeStoredReduceMotion(
+  reduceMotion: boolean,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? window.localStorage : storage;
     if (!target) {
       return;
     }
-    target.setItem(NAV_STYLE_STORAGE_KEY, navStyle);
+    if (reduceMotion) {
+      target.setItem(REDUCE_MOTION_STORAGE_KEY, 'true');
+    } else {
+      target.removeItem(REDUCE_MOTION_STORAGE_KEY);
+    }
   } catch {
-    // Ignore storage access errors (e.g. privacy mode / blocked storage).
+    // Ignore storage access errors.
   }
 }
 
@@ -201,6 +313,29 @@ export function applyNavStyleToDocument(
   doc.documentElement.dataset.navStyle = navStyle;
 }
 
+export function applyWorkspacePrefsToDocument(
+  prefs: {
+    readonly textScale: TextScale;
+    readonly editorWidth: EditorWidth;
+    readonly taskDensity: TaskDensity;
+    readonly reduceMotion: boolean;
+  },
+  doc: Document | undefined = typeof document !== 'undefined' ? document : undefined,
+): void {
+  if (!doc) {
+    return;
+  }
+  const root = doc.documentElement;
+  root.dataset.textScale = prefs.textScale;
+  root.dataset.editorWidth = prefs.editorWidth;
+  root.dataset.taskDensity = prefs.taskDensity;
+  if (prefs.reduceMotion) {
+    root.dataset.reduceMotion = 'true';
+  } else {
+    delete root.dataset.reduceMotion;
+  }
+}
+
 export interface ThemeContextValue {
   readonly mode: ThemeMode;
   readonly resolvedTheme: ResolvedTheme;
@@ -209,6 +344,14 @@ export interface ThemeContextValue {
   readonly setPalette: (nextPalette: CedarPalette) => void;
   readonly navStyle: NavStyle;
   readonly setNavStyle: (nextNavStyle: NavStyle) => void;
+  readonly textScale: TextScale;
+  readonly setTextScale: (nextScale: TextScale) => void;
+  readonly editorWidth: EditorWidth;
+  readonly setEditorWidth: (nextWidth: EditorWidth) => void;
+  readonly taskDensity: TaskDensity;
+  readonly setTaskDensity: (nextDensity: TaskDensity) => void;
+  readonly reduceMotion: boolean;
+  readonly setReduceMotion: (nextReduce: boolean) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -217,6 +360,10 @@ export interface ThemeProviderProps {
   readonly initialMode?: ThemeMode;
   readonly initialPalette?: CedarPalette;
   readonly initialNavStyle?: NavStyle;
+  readonly initialTextScale?: TextScale;
+  readonly initialEditorWidth?: EditorWidth;
+  readonly initialTaskDensity?: TaskDensity;
+  readonly initialReduceMotion?: boolean;
   readonly children?: ReactNode;
 }
 
@@ -224,6 +371,10 @@ export function ThemeProvider({
   initialMode,
   initialPalette,
   initialNavStyle,
+  initialTextScale,
+  initialEditorWidth,
+  initialTaskDensity,
+  initialReduceMotion,
   children,
 }: ThemeProviderProps): ReactNode {
   const [mode, setModeState] = useState<ThemeMode>(() => initialMode ?? readStoredThemeMode());
@@ -233,6 +384,18 @@ export function ThemeProvider({
   );
   const [navStyle, setNavStyleState] = useState<NavStyle>(
     () => initialNavStyle ?? readStoredNavStyle(),
+  );
+  const [textScale, setTextScaleState] = useState<TextScale>(
+    () => initialTextScale ?? readStoredTextScale(),
+  );
+  const [editorWidth, setEditorWidthState] = useState<EditorWidth>(
+    () => initialEditorWidth ?? readStoredEditorWidth(),
+  );
+  const [taskDensity, setTaskDensityState] = useState<TaskDensity>(
+    () => initialTaskDensity ?? readStoredTaskDensity(),
+  );
+  const [reduceMotion, setReduceMotionState] = useState<boolean>(
+    () => initialReduceMotion ?? readStoredReduceMotion(),
   );
 
   const resolvedTheme = resolveTheme(mode, systemTheme);
@@ -252,6 +415,26 @@ export function ThemeProvider({
     writeStoredNavStyle(nextNavStyle);
   }, []);
 
+  const setTextScale = useCallback((nextScale: TextScale) => {
+    setTextScaleState(nextScale);
+    writeStoredTextScale(nextScale);
+  }, []);
+
+  const setEditorWidth = useCallback((nextWidth: EditorWidth) => {
+    setEditorWidthState(nextWidth);
+    writeStoredEditorWidth(nextWidth);
+  }, []);
+
+  const setTaskDensity = useCallback((nextDensity: TaskDensity) => {
+    setTaskDensityState(nextDensity);
+    writeStoredTaskDensity(nextDensity);
+  }, []);
+
+  const setReduceMotion = useCallback((nextReduce: boolean) => {
+    setReduceMotionState(nextReduce);
+    writeStoredReduceMotion(nextReduce);
+  }, []);
+
   useEffect(() => {
     applyThemeToDocument(mode, resolvedTheme);
   }, [mode, resolvedTheme]);
@@ -263,6 +446,10 @@ export function ThemeProvider({
   useEffect(() => {
     applyNavStyleToDocument(navStyle);
   }, [navStyle]);
+
+  useEffect(() => {
+    applyWorkspacePrefsToDocument({ textScale, editorWidth, taskDensity, reduceMotion });
+  }, [textScale, editorWidth, taskDensity, reduceMotion]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -297,8 +484,14 @@ export function ThemeProvider({
         setModeState(isThemeMode(event.newValue) ? event.newValue : 'system');
       } else if (event.key === PALETTE_STORAGE_KEY) {
         setPaletteState(isCedarPalette(event.newValue) ? event.newValue : DEFAULT_PALETTE);
-      } else if (event.key === NAV_STYLE_STORAGE_KEY) {
-        setNavStyleState(isNavStyle(event.newValue) ? event.newValue : DEFAULT_NAV_STYLE);
+      } else if (event.key === TEXT_SCALE_STORAGE_KEY) {
+        setTextScaleState(isTextScale(event.newValue) ? event.newValue : DEFAULT_TEXT_SCALE);
+      } else if (event.key === EDITOR_WIDTH_STORAGE_KEY) {
+        setEditorWidthState(isEditorWidth(event.newValue) ? event.newValue : DEFAULT_EDITOR_WIDTH);
+      } else if (event.key === TASK_DENSITY_STORAGE_KEY) {
+        setTaskDensityState(isTaskDensity(event.newValue) ? event.newValue : DEFAULT_TASK_DENSITY);
+      } else if (event.key === REDUCE_MOTION_STORAGE_KEY) {
+        setReduceMotionState(event.newValue === 'true');
       }
     };
 
@@ -317,8 +510,32 @@ export function ThemeProvider({
       setPalette,
       navStyle,
       setNavStyle,
+      textScale,
+      setTextScale,
+      editorWidth,
+      setEditorWidth,
+      taskDensity,
+      setTaskDensity,
+      reduceMotion,
+      setReduceMotion,
     }),
-    [mode, resolvedTheme, setMode, palette, setPalette, navStyle, setNavStyle],
+    [
+      mode,
+      resolvedTheme,
+      setMode,
+      palette,
+      setPalette,
+      navStyle,
+      setNavStyle,
+      textScale,
+      setTextScale,
+      editorWidth,
+      setEditorWidth,
+      taskDensity,
+      setTaskDensity,
+      reduceMotion,
+      setReduceMotion,
+    ],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

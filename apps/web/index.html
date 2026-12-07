@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#fbf9fc" />
+    <meta name="theme-color" content="#faf9f7" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -17,36 +17,34 @@
     <script>
       (() => {
         const THEME_KEY = 'cedar-theme';
-        const PALETTE_KEY = 'cedar-palette';
-        const NAV_STYLE_KEY = 'cedar-nav-style';
-        const PALETTES = {
-          oled: 1,
-          cedar: 1,
-          graphite: 1,
-          crimson: 1,
-          emerald: 1,
-          cobalt: 1,
-          violet: 1,
-          rose: 1,
-        };
-        const NAV_STYLES = { editorial: 1, rail: 1, classic: 1, pill: 1 };
+        const TEXT_SCALE_KEY = 'cedar-text-scale';
+        const EDITOR_WIDTH_KEY = 'cedar-editor-width';
+        const TASK_DENSITY_KEY = 'cedar-task-density';
+        const REDUCE_MOTION_KEY = 'cedar-reduce-motion';
 
         let mode = 'system';
-        let palette = 'oled';
-        let navStyle = 'editorial';
+        let textScale = 'normal';
+        let editorWidth = 'full';
+        let taskDensity = 'comfortable';
+        let reduceMotion = false;
         try {
           const storedTheme = localStorage.getItem(THEME_KEY);
           if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system') {
             mode = storedTheme;
           }
-          const storedPalette = localStorage.getItem(PALETTE_KEY);
-          if (storedPalette && Object.prototype.hasOwnProperty.call(PALETTES, storedPalette)) {
-            palette = storedPalette;
+          const storedScale = localStorage.getItem(TEXT_SCALE_KEY);
+          if (storedScale === 'compact' || storedScale === 'normal' || storedScale === 'large') {
+            textScale = storedScale;
           }
-          const storedNav = localStorage.getItem(NAV_STYLE_KEY);
-          if (storedNav && Object.prototype.hasOwnProperty.call(NAV_STYLES, storedNav)) {
-            navStyle = storedNav;
+          const storedWidth = localStorage.getItem(EDITOR_WIDTH_KEY);
+          if (storedWidth === 'reading' || storedWidth === 'full') {
+            editorWidth = storedWidth;
           }
+          const storedDensity = localStorage.getItem(TASK_DENSITY_KEY);
+          if (storedDensity === 'comfortable' || storedDensity === 'compact') {
+            taskDensity = storedDensity;
+          }
+          reduceMotion = localStorage.getItem(REDUCE_MOTION_KEY) === 'true';
         } catch {}
 
         const prefersDark =
@@ -55,8 +53,14 @@
         const resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
         const root = document.documentElement;
         root.dataset.theme = resolved;
-        root.dataset.palette = palette;
-        root.dataset.navStyle = navStyle;
+        root.dataset.palette = 'oled';
+        root.dataset.navStyle = 'editorial';
+        root.dataset.textScale = textScale;
+        root.dataset.editorWidth = editorWidth;
+        root.dataset.taskDensity = taskDensity;
+        if (reduceMotion) {
+          root.dataset.reduceMotion = 'true';
+        }
 
         const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
         if (colorSchemeMeta) {
@@ -64,7 +68,7 @@
         }
         const themeColorMeta = document.querySelector('meta[name="theme-color"]');
         if (themeColorMeta) {
-          themeColorMeta.setAttribute('content', resolved === 'dark' ? '#000000' : '#fbf9fc');
+          themeColorMeta.setAttribute('content', resolved === 'dark' ? '#111112' : '#faf9f7');
         }
       })();
     </script>

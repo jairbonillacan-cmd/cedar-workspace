@@ -86,31 +86,31 @@
   /* ── Light theme: Tactile Soft Matte (default) ───────────────── */
   :root,
   [data-theme="light"] {
-    --bg-canvas: #fbf9fc;
+    --bg-canvas: #faf9f7;
     --bg-surface: #ffffff;
-    --bg-surface-low: #f5f3f6;
-    --bg-surface-subtle: #f2f0f4;
-    --bg-surface-high: #eceaef;
-    --bg-surface-hover: #eceaef;
-    --bg-surface-highest: #e4e2e5;
-    --bg-overlay: rgba(27, 27, 30, 0.36);
+    --bg-surface-low: #f3f2ee;
+    --bg-surface-subtle: #eeede8;
+    --bg-surface-high: #e7e5df;
+    --bg-surface-hover: #e7e5df;
+    --bg-surface-highest: #dddbd4;
+    --bg-overlay: rgba(20, 20, 19, 0.34);
 
-    --bg-glass-inverted: rgba(54, 54, 58, 0.84);
-    --text-on-glass-inverted: #ffffff;
-    --border-glass-inverted: rgba(255, 255, 255, 0.14);
+    --bg-glass-inverted: rgba(28, 28, 31, 0.92);
+    --text-on-glass-inverted: #f5f5f7;
+    --border-glass-inverted: rgba(255, 255, 255, 0.1);
 
-    --text-primary: #1b1b1e;
-    --text-secondary: #585a63;
+    --text-primary: #141413;
+    --text-secondary: #56565c;
     /* Calibrated for WCAG AA >= 4.5:1 across all 5 light surface tiers */
-    --text-muted: #686a73;
+    --text-muted: #686870;
 
-    --border-subtle: rgba(27, 27, 30, 0.08);
-    --border-strong: rgba(27, 27, 30, 0.14);
+    --border-subtle: rgba(20, 20, 19, 0.065);
+    --border-strong: rgba(20, 20, 19, 0.12);
     /* Calibrated for WCAG 1.4.11 >= 3:1 across all 5 light surface tiers */
-    --border-control: #84868f;
+    --border-control: #82828a;
 
-    --action-primary: #000000;
-    --action-primary-hover: #222226;
+    --action-primary: #141413;
+    --action-primary-hover: #2c2c2b;
     --on-action-primary: #ffffff;
 
     /* Default palette ("oled"): monochrome-first with subtle violet tertiary */
@@ -144,35 +144,35 @@
     color-scheme: light;
   }
 
-  /* ── Dark theme: Pure OLED (system preference fallback) ──────── */
+  /* ── Dark theme: Deep Matte Obsidian (system preference fallback) ── */
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       color-scheme: dark;
 
-      --bg-canvas: #151517;
-      --bg-surface: #1f1f22;
-      --bg-surface-low: #1c1c1f;
-      --bg-surface-subtle: #242428;
-      --bg-surface-high: #2b2b30;
-      --bg-surface-hover: #323238;
-      --bg-surface-highest: #3c3c44;
+      --bg-canvas: #111112;
+      --bg-surface: #19191c;
+      --bg-surface-low: #161618;
+      --bg-surface-subtle: #1e1e22;
+      --bg-surface-high: #25252a;
+      --bg-surface-hover: #2c2c32;
+      --bg-surface-highest: #36363e;
       --bg-overlay: rgba(0, 0, 0, 0.56);
 
-      --bg-glass-inverted: rgba(30, 30, 34, 0.9);
-      --text-on-glass-inverted: #ffffff;
-      --border-glass-inverted: rgba(255, 255, 255, 0.12);
+      --bg-glass-inverted: rgba(24, 24, 27, 0.94);
+      --text-on-glass-inverted: #f4f4f6;
+      --border-glass-inverted: rgba(255, 255, 255, 0.09);
 
-      --text-primary: #eceaef;
-      --text-secondary: #a4a6b0;
-      --text-muted: #8a8c96;
+      --text-primary: #f2f2f4;
+      --text-secondary: #9c9ca6;
+      --text-muted: #82828c;
 
-      --border-subtle: rgba(255, 255, 255, 0.075);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --border-control: #7a7c86;
+      --border-subtle: rgba(255, 255, 255, 0.06);
+      --border-strong: rgba(255, 255, 255, 0.115);
+      --border-control: #6e6e78;
 
-      --action-primary: #ffffff;
-      --action-primary-hover: #e4e2e5;
-      --on-action-primary: #000000;
+      --action-primary: #f2f2f4;
+      --action-primary-hover: #ffffff;
+      --on-action-primary: #111112;
 
       /* Default palette ("oled") dark values */
       --accent: #b46df0;
@@ -202,35 +202,35 @@
     }
   }
 
-  /* ── Dark theme: Pure OLED (explicit override) ───────────────── */
+  /* ── Dark theme: Deep Matte Obsidian (explicit override) ─────── */
   :root[data-theme="dark"],
   [data-theme="dark"] {
     color-scheme: dark;
 
-    --bg-canvas: #151517;
-    --bg-surface: #1f1f22;
-    --bg-surface-low: #1c1c1f;
-    --bg-surface-subtle: #242428;
-    --bg-surface-high: #2b2b30;
-    --bg-surface-hover: #323238;
-    --bg-surface-highest: #3c3c44;
+    --bg-canvas: #111112;
+    --bg-surface: #19191c;
+    --bg-surface-low: #161618;
+    --bg-surface-subtle: #1e1e22;
+    --bg-surface-high: #25252a;
+    --bg-surface-hover: #2c2c32;
+    --bg-surface-highest: #36363e;
     --bg-overlay: rgba(0, 0, 0, 0.56);
 
-    --bg-glass-inverted: rgba(30, 30, 34, 0.9);
-    --text-on-glass-inverted: #ffffff;
-    --border-glass-inverted: rgba(255, 255, 255, 0.12);
+    --bg-glass-inverted: rgba(24, 24, 27, 0.94);
+    --text-on-glass-inverted: #f4f4f6;
+    --border-glass-inverted: rgba(255, 255, 255, 0.09);
 
-    --text-primary: #eceaef;
-    --text-secondary: #a4a6b0;
-    --text-muted: #8a8c96;
+    --text-primary: #f2f2f4;
+    --text-secondary: #9c9ca6;
+    --text-muted: #82828c;
 
-    --border-subtle: rgba(255, 255, 255, 0.075);
-    --border-strong: rgba(255, 255, 255, 0.14);
-    --border-control: #7a7c86;
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.115);
+    --border-control: #6e6e78;
 
-    --action-primary: #ffffff;
-    --action-primary-hover: #e4e2e5;
-    --on-action-primary: #000000;
+    --action-primary: #f2f2f4;
+    --action-primary-hover: #ffffff;
+    --on-action-primary: #111112;
 
     /* Default palette ("oled") dark values */
     --accent: #b46df0;
@@ -633,6 +633,44 @@
       --ambient-a: light-dark(rgba(189, 63, 126, 0.14), rgba(238, 125, 181, 0.2));
       --ambient-b: light-dark(rgba(238, 125, 181, 0.11), rgba(189, 63, 126, 0.15));
     }
+  }
+
+  /* ── Functional Workspace Preferences (Appearance controls) ───── */
+  :root {
+    --cedar-editor-font-size: 0.96875rem;
+    --cedar-editor-max-width: none;
+    --cedar-task-row-py: 0.75rem;
+    --cedar-task-row-gap: 0.25rem;
+  }
+
+  :root[data-text-scale="compact"] {
+    --cedar-editor-font-size: 0.875rem;
+  }
+
+  :root[data-text-scale="normal"] {
+    --cedar-editor-font-size: 0.96875rem;
+  }
+
+  :root[data-text-scale="large"] {
+    --cedar-editor-font-size: 1.09375rem;
+  }
+
+  :root[data-editor-width="reading"] {
+    --cedar-editor-max-width: 46rem;
+  }
+
+  :root[data-editor-width="full"] {
+    --cedar-editor-max-width: none;
+  }
+
+  :root[data-task-density="compact"] {
+    --cedar-task-row-py: 0.45rem;
+    --cedar-task-row-gap: 0.125rem;
+  }
+
+  :root[data-task-density="comfortable"] {
+    --cedar-task-row-py: 0.75rem;
+    --cedar-task-row-gap: 0.25rem;
   }
 
   /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */

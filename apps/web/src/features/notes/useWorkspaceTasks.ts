@@ -178,9 +178,16 @@ export function readStoredWorkspaceTasks(userId: string): WorkspaceTaskItem[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-    return parsed
-      .map((entry) => sanitizeTask(entry))
-      .filter((entry): entry is WorkspaceTaskItem => entry !== null);
+    const seen = new Set<string>();
+    const results: WorkspaceTaskItem[] = [];
+    for (const entry of parsed) {
+      const sanitized = sanitizeTask(entry);
+      if (sanitized && !seen.has(sanitized.id)) {
+        seen.add(sanitized.id);
+        results.push(sanitized);
+      }
+    }
+    return results;
   } catch {
     return [];
   }
@@ -238,11 +245,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
 
   const commitTasks = useCallback(
     (updater: (previous: readonly WorkspaceTaskItem[]) => WorkspaceTaskItem[]) => {
-      setAllTasks((previous) => {
-        const next = updater(previous);
-        writeStoredWorkspaceTasks(userId, next);
-        return next;
-      });
+      const current = readStoredWorkspaceTasks(userId);
+      const next = updater(current);
+      const seen = new Set<string>();
+      const deduped: WorkspaceTaskItem[] = [];
+      for (const item of next) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          deduped.push(item);
+        }
+      }
+      setAllTasks(deduped);
+      writeStoredWorkspaceTasks(userId, deduped);
     },
     [userId],
   );

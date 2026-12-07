@@ -167,7 +167,7 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     defaultAiDescription:
       'Activa automáticamente la extracción de tareas y eventos al crear nuevas notas',
     languageDescription: 'Idioma de la interfaz y formato de fechas',
-    appearanceDescription: 'Tema claro u oscuro OLED, paleta de color y estilo de navegación',
+    appearanceDescription: 'Tema, tamaño de texto, ancho de notas y densidad de tareas',
     customizeAppearance: 'Personalizar apariencia',
     refresh: 'Actualizar',
     resetsOn: 'Renueva el',
@@ -213,7 +213,7 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     defaultAiTitle: 'Plan with AI by default',
     defaultAiDescription: 'Automatically enable task and event extraction when creating new notes',
     languageDescription: 'Interface and date formatting language',
-    appearanceDescription: 'Light or pure OLED dark mode, color palette, and navigation style',
+    appearanceDescription: 'Theme, text size, notes width, and task density',
     customizeAppearance: 'Customize appearance',
     refresh: 'Refresh',
     resetsOn: 'Resets on',
@@ -356,7 +356,7 @@ export interface SettingsViewProps {
 }
 
 export function SettingsView({ initialTab, onSignOut }: SettingsViewProps): ReactNode {
-  const { mode, setMode, palette } = useTheme();
+  const { mode, setMode } = useTheme();
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { user, credits, status, isLoading: isAuthLoading, refreshCredits, signOut } = useAuth();
   const apiClient = useApiClient();
@@ -969,7 +969,6 @@ export function SettingsView({ initialTab, onSignOut }: SettingsViewProps): Reac
                         pill
                         leftIcon={<Palette size={15} strokeWidth={1.5} />}
                       >
-                        <span className="cedar-settings__palette-dot" data-palette={palette} />
                         <span>{copy.customizeAppearance}</span>
                       </Button>
                     }

@@ -1126,7 +1126,7 @@ describe('NotesWorkspace integration', () => {
     });
   });
 
-  it('supports slide-over Crear tarea and Filtros drawers, subtasks, source quote highlight, and persistence', async () => {
+  it('supports inline docked Crear tarea and Filtros panels, subtasks, source quote highlight, and persistence', async () => {
     await renderNotesWorkspace({
       initialNotes: [
         makeNote({
@@ -1141,7 +1141,7 @@ describe('NotesWorkspace integration', () => {
     const tasksPanel = screen.getByTestId('tasks-side-panel');
     expect(within(tasksPanel).getByRole('heading', { name: 'Tareas' })).toBeInTheDocument();
 
-    // Open slide-over Crear tarea drawer with primary + button
+    // Open inline docked Crear tarea panel with primary + button (zero dark backdrop)
     fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Nueva tarea' }));
     const creator = within(tasksPanel).getByTestId('quick-task-creator');
 
@@ -1154,18 +1154,28 @@ describe('NotesWorkspace integration', () => {
     fireEvent.change(within(creator).getByLabelText('Proyecto o etiqueta'), {
       target: { value: 'Evento' },
     });
-    fireEvent.click(within(creator).getByRole('button', { name: 'En proceso' }));
-    fireEvent.click(within(creator).getByRole('button', { name: 'Alta' }));
-    fireEvent.click(within(creator).getByRole('button', { name: 'Hoy' }));
 
-    // Add a subtask in the drawer
+    // Select status via minimalist dropdown row
+    fireEvent.keyDown(within(creator).getByRole('button', { name: /Estado:/ }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'En proceso' }));
+
+    // Select priority via compact tile dropdown
+    fireEvent.keyDown(within(creator).getByRole('button', { name: /Prioridad/ }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Alta' }));
+
+    // Pick today via architectural calendar popover
+    fireEvent.click(within(creator).getByRole('button', { name: 'Fecha' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Hoy' }));
+
+    // Toggle inline subtasks drawer and add a subtask
+    fireEvent.click(within(creator).getByRole('button', { name: 'Subtareas' }));
     fireEvent.change(within(creator).getByLabelText('Añadir subtarea…'), {
       target: { value: 'Enviar anticipo' },
     });
     fireEvent.click(within(creator).getByRole('button', { name: 'Añadir subtarea' }));
     fireEvent.click(within(creator).getByRole('button', { name: 'Crear' }));
 
-    // Verify tactile task card, description, priority, metadata pills, and collapsible subtask list
+    // Verify clean task row, description, priority, metadata, and collapsible subtask list
     expect(within(tasksPanel).getByText('Confirmar salón principal')).toBeInTheDocument();
     expect(within(tasksPanel).getByText('Revisar capacidad y audio')).toBeInTheDocument();
     expect(within(tasksPanel).getByText('En proceso')).toBeInTheDocument();
@@ -1196,20 +1206,27 @@ describe('NotesWorkspace integration', () => {
     fireEvent.click(subtasksToggle);
     expect(within(tasksPanel).getByText('Enviar anticipo')).toBeInTheDocument();
 
-    // Complete parent task and open slide-over Filtros drawer to verify status filtering + hide completed
+    // Complete parent task and open inline docked Filtros panel to verify status filtering + hide completed
     fireEvent.click(
       within(tasksPanel).getByRole('checkbox', { name: 'Confirmar salón principal' }),
     );
     fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Filtros' }));
     const filtersDrawer = within(tasksPanel).getByTestId('tasks-filters-drawer');
 
-    fireEvent.click(within(filtersDrawer).getByRole('button', { name: /Pendiente \(/ }));
+    fireEvent.click(within(filtersDrawer).getByRole('button', { name: /Pendiente/ }));
+    fireEvent.click(within(filtersDrawer).getByRole('button', { name: 'Cerrar' }));
     expect(within(tasksPanel).queryByText('Confirmar salón principal')).not.toBeInTheDocument();
 
-    fireEvent.click(within(filtersDrawer).getByRole('button', { name: /Hecha \(/ }));
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Filtros' }));
+    const filtersDrawerAgain = within(tasksPanel).getByTestId('tasks-filters-drawer');
+    fireEvent.click(within(filtersDrawerAgain).getByRole('button', { name: /Hecha/ }));
+    fireEvent.click(within(filtersDrawerAgain).getByRole('button', { name: 'Cerrar' }));
     expect(within(tasksPanel).getByText('Confirmar salón principal')).toBeInTheDocument();
 
-    fireEvent.click(within(filtersDrawer).getByRole('button', { name: 'Ocultar' }));
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Filtros' }));
+    const filtersDrawerThird = within(tasksPanel).getByTestId('tasks-filters-drawer');
+    fireEvent.click(within(filtersDrawerThird).getByRole('button', { name: 'Ocultar' }));
+    fireEvent.click(within(filtersDrawerThird).getByRole('button', { name: 'Cerrar' }));
     expect(within(tasksPanel).queryByText('Confirmar salón principal')).not.toBeInTheDocument();
 
     // Verify localStorage persistence
@@ -1290,32 +1307,37 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     );
   }
 
-  it('renders 3-column Kanban board and List toggle on /tasks with interactive quick task creation', () => {
+  it('defaults to clean List view on /tasks with inline docked Crear tarea, Board toggle, and Archivadas restore', () => {
     renderRouteSection('tasks');
 
     expect(screen.getByRole('heading', { level: 1, name: 'Tareas' })).toBeInTheDocument();
     expect(screen.getByText('Aún no tienes tareas')).toBeInTheDocument();
+    expect(screen.getByTestId('tasks-list-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('tasks-kanban-board')).not.toBeInTheDocument();
 
+    // Create a task via the primary + button (inline right dock without dark backdrop)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
+    const creator = screen.getByTestId('quick-task-creator');
+    fireEvent.change(within(creator).getByLabelText('Título'), {
+      target: { value: 'Revisar calendario editorial' },
+    });
+    fireEvent.click(within(creator).getByRole('button', { name: 'Crear' }));
+
+    expect(screen.getByTestId('tasks-list-view')).toHaveTextContent('Revisar calendario editorial');
+
+    // Toggle to optional 3-column Kanban board view
+    fireEvent.click(screen.getByRole('button', { name: 'Ver tablero' }));
     const board = screen.getByTestId('tasks-kanban-board');
     expect(within(board).getByRole('heading', { name: 'Pendiente' })).toBeInTheDocument();
     expect(within(board).getByRole('heading', { name: 'En proceso' })).toBeInTheDocument();
     expect(within(board).getByRole('heading', { name: 'Hecha' })).toBeInTheDocument();
-    expect(within(board).getAllByText('Suelta una tarea aquí')).toHaveLength(3);
+    expect(within(board).getByText('Revisar calendario editorial')).toBeInTheDocument();
 
-    // Create a task via the primary + button
-    fireEvent.click(screen.getByRole('button', { name: 'Nueva tarea' }));
-    fireEvent.change(screen.getByLabelText('Título de la tarea'), {
-      target: { value: 'Revisar calendario editorial' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Añadir tarea' }));
-
-    expect(screen.getByText('Revisar calendario editorial')).toBeInTheDocument();
-
-    // Switch to Lista tab via SegmentedTabs
-    fireEvent.click(screen.getByRole('tab', { name: 'Lista' }));
+    // Switch back to clean List view
+    fireEvent.click(screen.getByRole('button', { name: 'Ver lista' }));
     expect(screen.getByTestId('tasks-list-view')).toHaveTextContent('Revisar calendario editorial');
 
-    // Open draggable TaskDetailModal by clicking the task title, trigger inline Archive confirm morph, and restore from Archivadas drawer
+    // Open draggable TaskDetailModal by clicking the task title, trigger inline Archive confirm morph, and restore from Archivadas dock
     fireEvent.click(screen.getByRole('button', { name: 'Revisar calendario editorial' }));
     const inspector = screen.getByTestId('task-detail-modal');
     expect(within(inspector).getByDisplayValue('Revisar calendario editorial')).toBeInTheDocument();
@@ -1327,12 +1349,12 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     expect(screen.queryByTestId('task-detail-modal')).not.toBeInTheDocument();
     expect(screen.queryByText('Revisar calendario editorial')).not.toBeInTheDocument();
 
-    // Restore from Archivadas slide-over drawer
+    // Restore from inline docked Archivadas panel
     fireEvent.click(screen.getByRole('button', { name: 'Archivadas' }));
-    const archivedDrawer = screen.getByTestId('tasks-route-archived-drawer');
+    const archivedDrawer = screen.getByTestId('tasks-archived-drawer');
     expect(within(archivedDrawer).getByText('Revisar calendario editorial')).toBeInTheDocument();
     fireEvent.click(within(archivedDrawer).getByRole('button', { name: 'Restaurar' }));
-    expect(within(archivedDrawer).getByText('No hay tareas archivadas')).toBeInTheDocument();
+    expect(within(archivedDrawer).getByText('No hay tareas archivadas.')).toBeInTheDocument();
   });
 
   it('renders Day / Week / Agenda tabs and rounded schedule surface on /calendar', () => {

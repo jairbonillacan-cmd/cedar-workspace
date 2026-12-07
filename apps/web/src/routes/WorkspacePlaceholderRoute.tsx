@@ -15,7 +15,6 @@ import {
 } from '@cedar/ui';
 import {
   Archive,
-  ArchiveRestore,
   Calendar,
   Check,
   ChevronDown,
@@ -26,25 +25,25 @@ import {
   List,
   ListFilter,
   Plus,
-  RotateCcw,
   Tag,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   type CSSProperties,
   type DragEvent,
   type FormEvent,
   type ReactNode,
-  useEffect,
+  useCallback,
   useMemo,
-  useRef,
   useState,
 } from 'react';
 import '../features/notes/NotesWorkspace.css';
-import { DatePickerPopover, TimePickerPopover } from '../features/notes/DateTimePickers';
 import { TaskDetailModal } from '../features/notes/TaskDetailModal';
+import { type TaskDockMode, TaskSideDock } from '../features/notes/TaskSideDock';
 import {
+  type TasksFilterValue,
+  type TasksGroupBy,
+  type TasksSortBy,
   type WorkspaceTaskItem,
   type WorkspaceTaskPriority,
   type WorkspaceTaskStatus,
@@ -60,7 +59,7 @@ export interface WorkspacePlaceholderRouteProps {
   readonly section: 'notes' | 'tasks' | 'calendar';
 }
 
-type TasksViewMode = 'board' | 'list';
+type TasksViewMode = 'list' | 'board';
 type CalendarViewMode = 'day' | 'week' | 'agenda';
 
 interface LocalCalendarBlock {
@@ -111,7 +110,6 @@ function getWeekDays(locale: 'es' | 'en'): readonly {
 }
 
 type BoardGroupMode = 'status' | 'priority' | 'tag';
-type TasksRouteDrawer = null | 'create' | 'filters' | 'archived';
 
 interface KanbanColumnSpec {
   readonly key: string;
@@ -120,11 +118,16 @@ interface KanbanColumnSpec {
   readonly tasks: readonly WorkspaceTaskItem[];
 }
 
+interface TaskGroupBucket {
+  readonly key: string;
+  readonly label: string | null;
+  readonly items: readonly WorkspaceTaskItem[];
+}
+
 function TasksRouteView(): ReactNode {
   const { t, locale } = useI18n();
   const { user } = useAuth();
   const userId = user?.id ?? 'local';
-  const createTitleRef = useRef<HTMLInputElement | null>(null);
 
   const {
     tasks,
@@ -140,20 +143,14 @@ function TasksRouteView(): ReactNode {
     deleteTask,
   } = useWorkspaceTasks(userId);
 
-  const [viewMode, setViewMode] = useState<TasksViewMode>('board');
+  const [viewMode, setViewMode] = useState<TasksViewMode>('list');
   const [boardGroupMode, setBoardGroupMode] = useState<BoardGroupMode>('status');
-  const [activeDrawer, setActiveDrawer] = useState<TasksRouteDrawer>(null);
+  const [activeDock, setActiveDock] = useState<TaskDockMode>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
+  const [sortBy, setSortBy] = useState<TasksSortBy>('recent');
+  const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
   const [showCompleted, setShowCompleted] = useState(true);
-  const [sortBy, setSortBy] = useState<'recent' | 'priority' | 'title'>('recent');
-
-  const [newTitle, setNewTitle] = useState('');
-  const [newDesc, setNewDesc] = useState('');
-  const [newTag, setNewTag] = useState('');
-  const [newStatus, setNewStatus] = useState<WorkspaceTaskStatus>('pending');
-  const [newPriority, setNewPriority] = useState<WorkspaceTaskPriority | null>(null);
-  const [newDue, setNewDue] = useState('');
-  const [newTime, setNewTime] = useState('');
 
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
@@ -163,63 +160,47 @@ function TasksRouteView(): ReactNode {
     [selectedTaskId, tasks],
   );
 
-  useEffect(() => {
-    if (activeDrawer === 'create') {
-      createTitleRef.current?.focus();
-    }
-    if (activeDrawer === null || typeof window === 'undefined') {
-      return;
-    }
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        setActiveDrawer(null);
+  const counts = useMemo(() => {
+    let pending = 0;
+    let inProgress = 0;
+    let done = 0;
+    for (const task of tasks) {
+      if (task.status === 'done') {
+        done += 1;
+      } else if (task.status === 'in_progress') {
+        inProgress += 1;
+      } else {
+        pending += 1;
       }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeDrawer]);
+    }
+    return { all: tasks.length, pending, inProgress, done };
+  }, [tasks]);
 
   const copy = useMemo(
     () =>
       locale === 'en'
         ? {
-            viewSwitchLabel: 'Tasks layout',
             groupMenuLabel: 'Group columns by',
             groupByStatus: 'Status',
             groupByPriority: 'Priority',
             groupByTag: 'Tag',
+            switchToBoard: 'Board view',
+            switchToList: 'List view',
             list: 'List',
             board: 'Board',
             filters: 'Filters',
             archived: 'Archived',
-            archivedEmpty: 'No archived tasks',
-            restore: 'Restore',
             newTask: 'New task',
-            createHeading: 'Create task',
-            createFirstTask: 'Create first task',
-            titlePlaceholder: 'Task title',
-            descPlaceholder: 'Description',
-            tagPlaceholder: 'Project or tag',
-            statusLabel: 'Status',
-            priorityLabel: 'Priority',
+            createFirstTask: 'New task',
             noPriority: 'No priority',
             priorityHigh: 'High',
             priorityMedium: 'Medium',
             priorityLow: 'Low',
-            dueLabel: 'Schedule',
-            addAction: 'Add task',
             deleteTask: 'Delete task',
             dropzone: 'Drop a task here',
             noTagColumn: 'No tag',
-            sortLabel: 'Sort by',
-            sortRecent: 'Recent',
-            sortPriority: 'Priority',
-            sortTitle: 'Title',
-            completedLabel: 'Completed tasks',
-            show: 'Show',
-            hide: 'Hide',
-            reset: 'Reset',
+            emptyFiltered: 'No tasks match these filters',
+            resetFilters: 'Reset filters',
             columns: [
               { status: 'pending' as const, label: 'Pending' },
               { status: 'in_progress' as const, label: 'In progress' },
@@ -228,42 +209,27 @@ function TasksRouteView(): ReactNode {
             cycleStatus: 'Change status',
           }
         : {
-            viewSwitchLabel: 'Vista de tareas',
             groupMenuLabel: 'Agrupar columnas por',
             groupByStatus: 'Estado',
             groupByPriority: 'Prioridad',
             groupByTag: 'Etiqueta',
+            switchToBoard: 'Ver tablero',
+            switchToList: 'Ver lista',
             list: 'Lista',
             board: 'Tablero',
             filters: 'Filtros',
             archived: 'Archivadas',
-            archivedEmpty: 'No hay tareas archivadas',
-            restore: 'Restaurar',
             newTask: 'Nueva tarea',
-            createHeading: 'Crear tarea',
-            createFirstTask: 'Crear primera tarea',
-            titlePlaceholder: 'Título de la tarea',
-            descPlaceholder: 'Descripción',
-            tagPlaceholder: 'Proyecto o etiqueta',
-            statusLabel: 'Estado',
-            priorityLabel: 'Prioridad',
+            createFirstTask: 'Nueva tarea',
             noPriority: 'Sin prioridad',
             priorityHigh: 'Alta',
             priorityMedium: 'Media',
             priorityLow: 'Baja',
-            dueLabel: 'Fecha y hora',
-            addAction: 'Añadir tarea',
             deleteTask: 'Eliminar tarea',
             dropzone: 'Suelta una tarea aquí',
             noTagColumn: 'Sin etiqueta',
-            sortLabel: 'Ordenar por',
-            sortRecent: 'Recientes',
-            sortPriority: 'Prioridad',
-            sortTitle: 'Título',
-            completedLabel: 'Tareas hechas',
-            show: 'Mostrar',
-            hide: 'Ocultar',
-            reset: 'Restablecer',
+            emptyFiltered: 'No hay tareas con estos filtros',
+            resetFilters: 'Restablecer',
             columns: [
               { status: 'pending' as const, label: 'Pendiente' },
               { status: 'in_progress' as const, label: 'En proceso' },
@@ -274,25 +240,24 @@ function TasksRouteView(): ReactNode {
     [locale],
   );
 
-  const viewOptions = useMemo<readonly SegmentedTabOption<TasksViewMode>[]>(
-    () => [
-      {
-        value: 'list',
-        label: copy.list,
-        icon: <List size={15} strokeWidth={1.5} />,
-      },
-      {
-        value: 'board',
-        label: copy.board,
-        icon: <Columns3 size={15} strokeWidth={1.5} />,
-      },
-    ],
-    [copy.board, copy.list],
-  );
-
   const filteredTasks = useMemo(() => {
-    const base = showCompleted ? tasks : tasks.filter((item) => item.status !== 'done');
-    const sorted = [...base];
+    const filtered = tasks.filter((item) => {
+      if (!showCompleted && item.status === 'done') {
+        return false;
+      }
+      if (filterStatus === 'pending') {
+        return item.status === 'pending';
+      }
+      if (filterStatus === 'in_progress') {
+        return item.status === 'in_progress';
+      }
+      if (filterStatus === 'done') {
+        return item.status === 'done';
+      }
+      return true;
+    });
+
+    const sorted = [...filtered];
     sorted.sort((a, b) => {
       if (sortBy === 'priority') {
         const diff = priorityRank(a.priority) - priorityRank(b.priority);
@@ -301,11 +266,52 @@ function TasksRouteView(): ReactNode {
         }
       } else if (sortBy === 'title') {
         return a.title.localeCompare(b.title, locale);
+      } else if (sortBy === 'due') {
+        const aDue = a.dueLabel ? 0 : 1;
+        const bDue = b.dueLabel ? 0 : 1;
+        if (aDue !== bDue) {
+          return aDue - bDue;
+        }
       }
       return b.createdAt.localeCompare(a.createdAt);
     });
     return sorted;
-  }, [locale, showCompleted, sortBy, tasks]);
+  }, [filterStatus, locale, showCompleted, sortBy, tasks]);
+
+  const groupedListTasks = useMemo<readonly TaskGroupBucket[]>(() => {
+    if (groupBy === 'none' || filteredTasks.length === 0) {
+      return [{ key: 'all', label: null, items: filteredTasks }];
+    }
+
+    const map = new Map<string, { label: string; items: WorkspaceTaskItem[] }>();
+    for (const item of filteredTasks) {
+      let key: string;
+      let label: string;
+      if (groupBy === 'status') {
+        key = item.status;
+        label = getTaskStatusPresentation(item.status, locale).label;
+      } else if (groupBy === 'priority') {
+        key = item.priority ?? 'none';
+        label = item.priority
+          ? getPriorityPresentation(item.priority, locale).label
+          : copy.noPriority;
+      } else {
+        key = item.tag?.toLowerCase() ?? 'none';
+        label = item.tag ?? copy.noTagColumn;
+      }
+      const bucket = map.get(key);
+      if (bucket) {
+        bucket.items.push(item);
+      } else {
+        map.set(key, { label, items: [item] });
+      }
+    }
+    return Array.from(map.entries()).map(([key, value]) => ({
+      key,
+      label: value.label,
+      items: value.items,
+    }));
+  }, [copy.noPriority, copy.noTagColumn, filteredTasks, groupBy, locale]);
 
   const kanbanColumns = useMemo<readonly KanbanColumnSpec[]>(() => {
     if (boardGroupMode === 'priority') {
@@ -356,31 +362,6 @@ function TasksRouteView(): ReactNode {
     }));
   }, [boardGroupMode, copy, filteredTasks]);
 
-  const handleCreateTask = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const cleanTitle = newTitle.trim();
-    if (!cleanTitle) {
-      return;
-    }
-    addTask({
-      title: cleanTitle,
-      description: newDesc.trim() || null,
-      tag: newTag.trim() || null,
-      status: newStatus,
-      priority: newPriority,
-      dueLabel: newDue || null,
-      dueTime: newTime || null,
-    });
-    setNewTitle('');
-    setNewDesc('');
-    setNewTag('');
-    setNewStatus('pending');
-    setNewPriority(null);
-    setNewDue('');
-    setNewTime('');
-    setActiveDrawer(null);
-  };
-
   const handleDropOnColumn = (event: DragEvent<HTMLElement>, colKey: string) => {
     event.preventDefault();
     const droppedId = event.dataTransfer.getData('text/plain') || draggedTaskId;
@@ -412,7 +393,15 @@ function TasksRouteView(): ReactNode {
     updateTaskStatus(task.id, next);
   };
 
-  const hasCustomFilters = !showCompleted || sortBy !== 'recent';
+  const resetFilters = useCallback(() => {
+    setGroupBy('none');
+    setSortBy('recent');
+    setFilterStatus('all');
+    setShowCompleted(true);
+  }, []);
+
+  const hasCustomFilters =
+    !showCompleted || sortBy !== 'recent' || groupBy !== 'none' || filterStatus !== 'all';
 
   const groupModeLabel =
     boardGroupMode === 'priority'
@@ -421,11 +410,17 @@ function TasksRouteView(): ReactNode {
         ? copy.groupByTag
         : copy.groupByStatus;
 
-  const renderTaskCard = (task: WorkspaceTaskItem, index: number, showSubtaskTree = false) => {
+  const renderCleanTaskRow = (task: WorkspaceTaskItem, index: number, showSubtaskTree = true) => {
     const isDone = task.status === 'done';
     const statusMeta = getTaskStatusPresentation(task.status, locale);
     const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
-    const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(index, 8) };
+    const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(index, 6) };
+    const hasMeta =
+      task.status === 'in_progress' ||
+      Boolean(priorityMeta) ||
+      Boolean(task.tag) ||
+      Boolean(task.dueLabel) ||
+      Boolean(task.dueTime);
 
     return (
       <article
@@ -433,8 +428,8 @@ function TasksRouteView(): ReactNode {
         draggable
         style={staggerStyle}
         className={cn(
-          'cedar-task-card cedar-task-card--interactive cedar-flow-in',
-          isDone && 'cedar-task-card--done',
+          viewMode === 'board' ? 'cedar-task-card cedar-flow-in' : 'cedar-task-row cedar-flow-in',
+          isDone && (viewMode === 'board' ? 'cedar-task-card--done' : 'cedar-task-row--done'),
         )}
         onDragStart={(event) => {
           setDraggedTaskId(task.id);
@@ -446,7 +441,7 @@ function TasksRouteView(): ReactNode {
           setDragOverCol(null);
         }}
       >
-        <div className="cedar-task-card__main">
+        <div className="cedar-task-row__main">
           <div className="cedar-task-card__lead">
             <Checkbox
               checked={isDone}
@@ -471,7 +466,6 @@ function TasksRouteView(): ReactNode {
               variant="ghost"
               size="sm"
               aria-label={`${copy.deleteTask}: ${task.title}`}
-              title={copy.deleteTask}
               icon={<Trash2 size={14} strokeWidth={1.5} />}
               className="cedar-task-card__tool-btn"
               onClick={() => deleteTask(task.id)}
@@ -481,42 +475,49 @@ function TasksRouteView(): ReactNode {
 
         {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
 
-        <div className="cedar-task-card__meta">
-          <button
-            type="button"
-            className="cedar-task-card__status-trigger"
-            aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
-            onClick={() => cycleTaskStatus(task)}
-          >
-            <Badge size="sm" tone={statusMeta.tone} dot>
-              {statusMeta.label}
-            </Badge>
-          </button>
+        {hasMeta ? (
+          <div className="cedar-task-row__meta">
+            {task.status === 'in_progress' ? (
+              <button
+                type="button"
+                className="cedar-task-meta-item cedar-task-meta-item--accent"
+                aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
+                onClick={() => cycleTaskStatus(task)}
+              >
+                <span className="cedar-task-meta-dot" aria-hidden="true" />
+                <span>{statusMeta.label}</span>
+              </button>
+            ) : null}
 
-          {priorityMeta ? (
-            <Badge size="sm" tone={priorityMeta.tone} icon={<Flag size={11} strokeWidth={1.5} />}>
-              {priorityMeta.label}
-            </Badge>
-          ) : null}
+            {priorityMeta ? (
+              <span className="cedar-task-meta-item" data-priority={task.priority}>
+                <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{priorityMeta.label}</span>
+              </span>
+            ) : null}
 
-          {task.tag ? (
-            <Badge size="sm" tone="neutral">
-              {task.tag}
-            </Badge>
-          ) : null}
+            {task.tag ? (
+              <span className="cedar-task-meta-item">
+                <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.tag}</span>
+              </span>
+            ) : null}
 
-          {task.dueLabel ? (
-            <Badge size="sm" tone="subtle" mono icon={<Calendar size={12} strokeWidth={1.5} />}>
-              {task.dueLabel}
-            </Badge>
-          ) : null}
+            {task.dueLabel ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueLabel}</span>
+              </span>
+            ) : null}
 
-          {task.dueTime ? (
-            <Badge size="sm" tone="subtle" mono icon={<Clock size={11} strokeWidth={1.5} />}>
-              {task.dueTime}
-            </Badge>
-          ) : null}
-        </div>
+            {task.dueTime ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueTime}</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         {showSubtaskTree && task.subtasks.length > 0 ? (
           <ul className="cedar-task-subtasks">
@@ -539,463 +540,240 @@ function TasksRouteView(): ReactNode {
 
   return (
     <section
-      className="cedar-route-view cedar-route-view--tasks"
+      className="cedar-tasks-layout"
+      data-dock-open={activeDock !== null ? 'true' : undefined}
       aria-label={t('nav.tasks')}
       data-testid="tasks-route"
     >
-      <header className="cedar-route-view__header">
-        <div className="cedar-route-view__heading-group">
-          <h1 className="cedar-route-view__title">{t('nav.tasks')}</h1>
-          <span className="cedar-route-view__subtitle cedar-tabular">{filteredTasks.length}</span>
-        </div>
-
-        <div className="cedar-route-view__controls">
-          {viewMode === 'board' ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={copy.groupMenuLabel}
-                  className="cedar-route-view__group-trigger cedar-pressable"
-                >
-                  <Layers size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{groupModeLabel}</span>
-                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {(
-                  [
-                    ['status', copy.groupByStatus],
-                    ['priority', copy.groupByPriority],
-                    ['tag', copy.groupByTag],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <DropdownMenuItem
-                    key={mode}
-                    icon={
-                      boardGroupMode === mode ? <Check size={14} strokeWidth={1.75} /> : undefined
-                    }
-                    onSelect={() => setBoardGroupMode(mode)}
-                  >
-                    {label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-
-          <SegmentedTabs
-            aria-label={copy.viewSwitchLabel}
-            size="sm"
-            options={viewOptions}
-            value={viewMode}
-            onValueChange={setViewMode}
-            layoutId="cedar-tasks-route-view"
-          />
-
-          <button
-            type="button"
-            aria-label={copy.filters}
-            aria-expanded={activeDrawer === 'filters'}
-            title={copy.filters}
-            data-active={activeDrawer === 'filters' || hasCustomFilters ? 'true' : undefined}
-            className="cedar-tasks-panel__icon-action cedar-pressable"
-            onClick={() => setActiveDrawer((curr) => (curr === 'filters' ? null : 'filters'))}
-          >
-            <ListFilter size={17} strokeWidth={1.6} aria-hidden="true" />
-            {hasCustomFilters ? (
-              <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
+      <div className="cedar-tasks-layout__main">
+        <header className="cedar-tasks-topbar">
+          <div className="cedar-route-view__heading-group">
+            <h1 className="cedar-tasks-topbar__title">{t('nav.tasks')}</h1>
+            {filteredTasks.length > 0 ? (
+              <span className="cedar-route-view__subtitle cedar-tabular">
+                {filteredTasks.length}
+              </span>
             ) : null}
-          </button>
-
-          <button
-            type="button"
-            aria-label={copy.archived}
-            aria-expanded={activeDrawer === 'archived'}
-            title={copy.archived}
-            data-active={activeDrawer === 'archived' ? 'true' : undefined}
-            className="cedar-tasks-panel__icon-action cedar-pressable"
-            onClick={() => setActiveDrawer((curr) => (curr === 'archived' ? null : 'archived'))}
-          >
-            <Archive size={16} strokeWidth={1.55} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            aria-label={copy.newTask}
-            aria-expanded={activeDrawer === 'create'}
-            title={copy.newTask}
-            className="cedar-tasks-panel__add-btn cedar-pressable"
-            onClick={() => setActiveDrawer((curr) => (curr === 'create' ? null : 'create'))}
-          >
-            <Plus size={18} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      {tasks.length === 0 ? (
-        <div className="cedar-route-view__empty-banner cedar-flow-in">
-          <div className="cedar-route-view__empty-copy">
-            <p className="cedar-route-view__empty-title">{t('tasks.emptyTitle')}</p>
-            <p className="cedar-route-view__empty-body">{t('tasks.emptyBody')}</p>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            leftIcon={<Plus size={16} strokeWidth={1.5} aria-hidden="true" />}
-            onClick={() => setActiveDrawer('create')}
-          >
-            {copy.createFirstTask}
-          </Button>
-        </div>
-      ) : null}
 
-      {viewMode === 'board' ? (
-        <div
-          className={cn(
-            'cedar-kanban-grid',
-            kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
-          )}
-          data-testid="tasks-kanban-board"
-        >
-          {kanbanColumns.map((col, colIdx) => {
-            const colStyle: StaggerStyle = { '--stagger-index': colIdx };
-
-            return (
-              <section
-                key={col.key}
-                aria-label={col.label}
-                style={colStyle}
-                data-drag-over={dragOverCol === col.key ? 'true' : undefined}
-                className="cedar-kanban-col cedar-flow-in"
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = 'move';
-                  if (dragOverCol !== col.key) {
-                    setDragOverCol(col.key);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverCol === col.key) {
-                    setDragOverCol(null);
-                  }
-                }}
-                onDrop={(event) => handleDropOnColumn(event, col.key)}
-              >
-                <header className="cedar-kanban-col__header">
-                  <div className="cedar-kanban-col__title-wrap">
-                    <span
-                      className="cedar-kanban-col__dot"
-                      data-status={col.dotStatus ?? 'pending'}
-                      aria-hidden="true"
-                    />
-                    <h2 className="cedar-kanban-col__title">{col.label}</h2>
-                  </div>
-                  <span className="cedar-kanban-col__count cedar-tabular">{col.tasks.length}</span>
-                </header>
-
-                <div className="cedar-kanban-col__cards">
-                  {col.tasks.map((task, idx) => renderTaskCard(task, idx, false))}
-                  <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="cedar-tasks-list-surface cedar-flow-in" data-testid="tasks-list-view">
-          {filteredTasks.length === 0 ? (
-            <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
-          ) : (
-            filteredTasks.map((task, idx) => renderTaskCard(task, idx, true))
-          )}
-        </div>
-      )}
-
-      {/* ── Right-side Slide-Over Drawers ("Crear tarea", "Filtros", "Archivadas") ── */}
-      {activeDrawer !== null ? (
-        <div className="cedar-drawer-layer cedar-drawer-layer--fixed">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={t('common.close')}
-            className="cedar-drawer-scrim"
-            onClick={() => setActiveDrawer(null)}
-          />
-
-          {activeDrawer === 'create' ? (
-            <dialog open aria-label={copy.createHeading} className="cedar-side-drawer">
-              <header className="cedar-side-drawer__header">
-                <h2 className="cedar-side-drawer__title">{copy.createHeading}</h2>
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  className="cedar-side-drawer__close cedar-pressable"
-                  onClick={() => setActiveDrawer(null)}
-                >
-                  <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </header>
-
-              <form className="cedar-side-drawer__form" onSubmit={handleCreateTask}>
-                <div className="cedar-side-drawer__body cedar-scroll-contain">
-                  <div className="cedar-drawer-fields">
-                    <input
-                      ref={createTitleRef}
-                      type="text"
-                      autoComplete="off"
-                      aria-label={copy.titlePlaceholder}
-                      placeholder={copy.titlePlaceholder}
-                      value={newTitle}
-                      onChange={(event) => setNewTitle(event.currentTarget.value)}
-                      className="cedar-drawer-title-input"
-                    />
-                    <textarea
-                      rows={2}
-                      autoComplete="off"
-                      aria-label={copy.descPlaceholder}
-                      placeholder={copy.descPlaceholder}
-                      value={newDesc}
-                      onChange={(event) => setNewDesc(event.currentTarget.value)}
-                      className="cedar-drawer-desc-input"
-                    />
-                  </div>
-
-                  <div className="cedar-drawer-section">
-                    <span className="cedar-drawer-section__label">{copy.statusLabel}</span>
-                    <div className="cedar-drawer-pill-row">
-                      {copy.columns.map((col) => (
-                        <button
-                          key={col.status}
-                          type="button"
-                          aria-pressed={newStatus === col.status}
-                          data-selected={newStatus === col.status ? 'true' : undefined}
-                          className="cedar-drawer-pill cedar-pressable"
-                          onClick={() => setNewStatus(col.status)}
-                        >
-                          {col.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="cedar-drawer-section">
-                    <span className="cedar-drawer-section__label">{copy.tagPlaceholder}</span>
-                    <div className="cedar-drawer-tag-wrap">
-                      <Tag size={14} strokeWidth={1.5} aria-hidden="true" />
-                      <input
-                        type="text"
-                        autoComplete="off"
-                        aria-label={copy.tagPlaceholder}
-                        placeholder={copy.tagPlaceholder}
-                        value={newTag}
-                        onChange={(event) => setNewTag(event.currentTarget.value)}
-                        className="cedar-drawer-inline-input"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="cedar-drawer-section">
-                    <span className="cedar-drawer-section__label">{copy.priorityLabel}</span>
-                    <div className="cedar-drawer-pill-row">
-                      {(
-                        [
-                          [null, copy.noPriority],
-                          ['high', copy.priorityHigh],
-                          ['medium', copy.priorityMedium],
-                          ['low', copy.priorityLow],
-                        ] as const
-                      ).map(([val, label]) => (
-                        <button
-                          key={val ?? 'none'}
-                          type="button"
-                          aria-pressed={newPriority === val}
-                          data-selected={newPriority === val ? 'true' : undefined}
-                          className="cedar-drawer-pill cedar-pressable"
-                          onClick={() => setNewPriority(val)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="cedar-drawer-section">
-                    <span className="cedar-drawer-section__label">{copy.dueLabel}</span>
-                    <div className="cedar-drawer-pill-row">
-                      <DatePickerPopover
-                        value={newDue}
-                        onChange={setNewDue}
-                        locale={locale}
-                        align="end"
-                      />
-                      <TimePickerPopover
-                        value={newTime}
-                        onChange={setNewTime}
-                        locale={locale}
-                        align="end"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <footer className="cedar-side-drawer__footer">
-                  <Button variant="ghost" size="sm" onClick={() => setActiveDrawer(null)}>
-                    {t('common.cancel')}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    pill
-                    disabled={!newTitle.trim()}
+          <div className="cedar-route-view__controls">
+            {viewMode === 'board' ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={copy.groupMenuLabel}
+                    className="cedar-route-view__group-trigger cedar-pressable"
                   >
-                    {copy.addAction}
-                  </Button>
-                </footer>
-              </form>
-            </dialog>
-          ) : activeDrawer === 'archived' ? (
-            <dialog
-              open
+                    <Layers size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{groupModeLabel}</span>
+                    <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {(
+                    [
+                      ['status', copy.groupByStatus],
+                      ['priority', copy.groupByPriority],
+                      ['tag', copy.groupByTag],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <DropdownMenuItem
+                      key={mode}
+                      icon={
+                        boardGroupMode === mode ? <Check size={14} strokeWidth={1.75} /> : undefined
+                      }
+                      onSelect={() => setBoardGroupMode(mode)}
+                    >
+                      {label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+
+            <button
+              type="button"
+              aria-label={viewMode === 'list' ? copy.switchToBoard : copy.switchToList}
+              aria-pressed={viewMode === 'board'}
+              data-active={viewMode === 'board' ? 'true' : undefined}
+              className="cedar-tasks-panel__icon-action cedar-pressable"
+              onClick={() => setViewMode((curr) => (curr === 'list' ? 'board' : 'list'))}
+            >
+              {viewMode === 'list' ? (
+                <Columns3 size={16} strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <List size={16} strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
               aria-label={copy.archived}
-              data-testid="tasks-route-archived-drawer"
-              className="cedar-side-drawer"
+              aria-expanded={activeDock === 'archived'}
+              data-active={activeDock === 'archived' ? 'true' : undefined}
+              className="cedar-tasks-panel__icon-action cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'archived' ? null : 'archived'))}
             >
-              <header className="cedar-side-drawer__header">
-                <h2 className="cedar-side-drawer__title">{copy.archived}</h2>
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  className="cedar-side-drawer__close cedar-pressable"
-                  onClick={() => setActiveDrawer(null)}
-                >
-                  <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </header>
+              <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
 
-              <div className="cedar-side-drawer__body cedar-scroll-contain">
-                {archivedTasks.length === 0 ? (
-                  <div className="cedar-tasks-panel__empty">
-                    <Archive size={20} strokeWidth={1.5} aria-hidden="true" />
-                    <p className="cedar-tasks-panel__empty-title">{copy.archivedEmpty}</p>
-                  </div>
-                ) : (
-                  <ul className="cedar-tasks-panel__list">
-                    {archivedTasks.map((item) => (
-                      <li key={item.id} className="cedar-archived-card">
-                        <span className="cedar-archived-card__title">{item.title}</span>
-                        <div className="cedar-archived-card__actions">
-                          <button
-                            type="button"
-                            className="cedar-drawer-pill cedar-pressable"
-                            onClick={() => restoreTask(item.id)}
-                          >
-                            <ArchiveRestore size={13} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{copy.restore}</span>
-                          </button>
-                          <IconButton
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`${copy.deleteTask}: ${item.title}`}
-                            icon={<Trash2 size={14} strokeWidth={1.5} />}
-                            onClick={() => deleteTask(item.id)}
-                          />
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </dialog>
-          ) : (
-            <dialog
-              open
+            <button
+              type="button"
               aria-label={copy.filters}
-              data-testid="tasks-route-filters-drawer"
-              className="cedar-side-drawer"
+              aria-expanded={activeDock === 'filters'}
+              data-active={activeDock === 'filters' || hasCustomFilters ? 'true' : undefined}
+              className="cedar-tasks-panel__icon-action cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'filters' ? null : 'filters'))}
             >
-              <header className="cedar-side-drawer__header">
-                <div className="cedar-side-drawer__title-group">
-                  <h2 className="cedar-side-drawer__title">{copy.filters}</h2>
-                  {hasCustomFilters ? (
-                    <button
-                      type="button"
-                      className="cedar-side-drawer__reset cedar-pressable"
-                      onClick={() => {
-                        setShowCompleted(true);
-                        setSortBy('recent');
-                      }}
-                    >
-                      <RotateCcw size={12} strokeWidth={1.6} aria-hidden="true" />
-                      <span>{copy.reset}</span>
-                    </button>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  className="cedar-side-drawer__close cedar-pressable"
-                  onClick={() => setActiveDrawer(null)}
-                >
-                  <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </header>
+              <ListFilter size={16} strokeWidth={1.55} aria-hidden="true" />
+              {hasCustomFilters ? (
+                <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
+              ) : null}
+            </button>
 
-              <div className="cedar-side-drawer__body cedar-scroll-contain">
-                <div className="cedar-drawer-section">
-                  <span className="cedar-drawer-section__label">{copy.sortLabel}</span>
-                  <div className="cedar-drawer-pill-grid">
-                    {(
-                      [
-                        ['recent', copy.sortRecent],
-                        ['priority', copy.sortPriority],
-                        ['title', copy.sortTitle],
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={sortBy === val}
-                        data-selected={sortBy === val ? 'true' : undefined}
-                        className="cedar-drawer-pill cedar-pressable"
-                        onClick={() => setSortBy(val)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <button
+              type="button"
+              aria-label={copy.newTask}
+              aria-expanded={activeDock === 'create'}
+              className="cedar-tasks-panel__add-btn cedar-pressable"
+              onClick={() => setActiveDock((curr) => (curr === 'create' ? null : 'create'))}
+            >
+              <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
 
-                <div className="cedar-drawer-section">
-                  <span className="cedar-drawer-section__label">{copy.completedLabel}</span>
-                  <div className="cedar-drawer-pill-grid">
-                    <button
-                      type="button"
-                      aria-pressed={showCompleted}
-                      data-selected={showCompleted ? 'true' : undefined}
-                      className="cedar-drawer-pill cedar-pressable"
-                      onClick={() => setShowCompleted(true)}
-                    >
-                      {copy.show}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!showCompleted}
-                      data-selected={!showCompleted ? 'true' : undefined}
-                      className="cedar-drawer-pill cedar-pressable"
-                      onClick={() => setShowCompleted(false)}
-                    >
-                      {copy.hide}
-                    </button>
-                  </div>
+        <div className="cedar-tasks-layout__content cedar-scroll-contain">
+          {viewMode === 'board' ? (
+            <div
+              className={cn(
+                'cedar-kanban-grid',
+                kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
+              )}
+              data-testid="tasks-kanban-board"
+            >
+              {kanbanColumns.map((col, colIdx) => {
+                const colStyle: StaggerStyle = { '--stagger-index': colIdx };
+
+                return (
+                  <section
+                    key={col.key}
+                    aria-label={col.label}
+                    style={colStyle}
+                    data-drag-over={dragOverCol === col.key ? 'true' : undefined}
+                    className="cedar-kanban-col cedar-flow-in"
+                    onDragOver={(event) => {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      if (dragOverCol !== col.key) {
+                        setDragOverCol(col.key);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverCol === col.key) {
+                        setDragOverCol(null);
+                      }
+                    }}
+                    onDrop={(event) => handleDropOnColumn(event, col.key)}
+                  >
+                    <header className="cedar-kanban-col__header">
+                      <div className="cedar-kanban-col__title-wrap">
+                        <span
+                          className="cedar-kanban-col__dot"
+                          data-status={col.dotStatus ?? 'pending'}
+                          aria-hidden="true"
+                        />
+                        <h2 className="cedar-kanban-col__title">{col.label}</h2>
+                      </div>
+                      <span className="cedar-kanban-col__count cedar-tabular">
+                        {col.tasks.length}
+                      </span>
+                    </header>
+
+                    <div className="cedar-kanban-col__cards">
+                      {col.tasks.map((task, idx) => renderCleanTaskRow(task, idx, false))}
+                      <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="cedar-tasks-list-clean" data-testid="tasks-list-view">
+              {tasks.length === 0 ? (
+                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                  <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
+                  <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
+                  <button
+                    type="button"
+                    className="cedar-quiet-empty__cta cedar-pressable"
+                    onClick={() => setActiveDock('create')}
+                  >
+                    <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
+                    <span>{copy.createFirstTask}</span>
+                  </button>
                 </div>
-              </div>
-            </dialog>
+              ) : filteredTasks.length === 0 ? (
+                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                  <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
+                  <button
+                    type="button"
+                    className="cedar-quiet-empty__cta cedar-pressable"
+                    onClick={resetFilters}
+                  >
+                    {copy.resetFilters}
+                  </button>
+                </div>
+              ) : (
+                <div className="cedar-tasks-panel__groups">
+                  {groupedListTasks.map((group) => (
+                    <div key={group.key} className="cedar-tasks-panel__group">
+                      {group.label ? (
+                        <div className="cedar-tasks-panel__group-heading">
+                          <span>{group.label}</span>
+                          <span className="cedar-tabular">{group.items.length}</span>
+                        </div>
+                      ) : null}
+                      <div className="cedar-tasks-list">
+                        {group.items.map((task, idx) => renderCleanTaskRow(task, idx, true))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
-      ) : null}
+      </div>
+
+      {/* ── Smooth inline right-hand docked panel (zero dark backdrop!) ── */}
+      <div
+        className="cedar-tasks-layout__dock"
+        data-open={activeDock !== null ? 'true' : undefined}
+        aria-hidden={activeDock === null ? 'true' : undefined}
+      >
+        <TaskSideDock
+          mode={activeDock}
+          locale={locale}
+          onClose={() => setActiveDock(null)}
+          onCreateTask={addTask}
+          groupBy={groupBy}
+          onGroupByChange={setGroupBy}
+          sortBy={sortBy}
+          onSortByChange={setSortBy}
+          filterStatus={filterStatus}
+          onFilterStatusChange={setFilterStatus}
+          showCompleted={showCompleted}
+          onShowCompletedChange={setShowCompleted}
+          hasCustomFilters={hasCustomFilters}
+          onResetFilters={resetFilters}
+          counts={counts}
+          archivedTasks={archivedTasks}
+          onRestoreTask={restoreTask}
+          onDeleteTask={deleteTask}
+        />
+      </div>
 
       <TaskDetailModal
         task={selectedTask}
@@ -1026,7 +804,8 @@ function CalendarRouteView(): ReactNode {
       month: 'long',
       year: 'numeric',
     }).format(new Date());
-    return raw.charAt(0).toUpperCase() + raw.slice(1);
+    const cleaned = raw.replace(/\s+de\s+/i, ' ');
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
   }, [locale]);
 
   const copy = useMemo(
@@ -1083,7 +862,7 @@ function CalendarRouteView(): ReactNode {
     >
       <header className="cedar-route-view__header">
         <div className="cedar-route-view__heading-group">
-          <h1 className="cedar-route-view__title">{t('nav.calendar')}</h1>
+          <h1 className="cedar-tasks-topbar__title">{t('nav.calendar')}</h1>
           <span className="cedar-route-view__subtitle cedar-tabular">{currentMonthLabel}</span>
         </div>
 
@@ -1101,11 +880,10 @@ function CalendarRouteView(): ReactNode {
             type="button"
             aria-label={copy.newBlock}
             aria-expanded={creatorOpen}
-            title={copy.newBlock}
             className="cedar-tasks-panel__add-btn cedar-pressable"
             onClick={() => setCreatorOpen((open) => !open)}
           >
-            <Plus size={18} strokeWidth={1.75} aria-hidden="true" />
+            <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -1153,8 +931,8 @@ function CalendarRouteView(): ReactNode {
           <div className="cedar-calendar-agenda">
             {blocks.length > 0 ? (
               blocks.map((block) => (
-                <div key={block.id} className="cedar-task-card">
-                  <div className="cedar-task-card__main">
+                <div key={block.id} className="cedar-task-row">
+                  <div className="cedar-task-row__main">
                     <span>{block.title}</span>
                     <Badge size="sm" tone="accent" mono>
                       {formatHourLabel(block.hour)}
@@ -1163,12 +941,10 @@ function CalendarRouteView(): ReactNode {
                 </div>
               ))
             ) : (
-              <div className="cedar-calendar-empty-card">
-                <span className="cedar-tasks-panel__empty-icon" aria-hidden="true">
-                  <Calendar size={18} strokeWidth={1.5} />
-                </span>
-                <p className="cedar-route-view__empty-title">{t('calendar.emptyTitle')}</p>
-                <p className="cedar-route-view__empty-body">{t('calendar.emptyBody')}</p>
+              <div className="cedar-quiet-empty">
+                <Calendar size={18} strokeWidth={1.5} aria-hidden="true" />
+                <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
+                <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
               </div>
             )}
           </div>
@@ -1214,9 +990,9 @@ function CalendarRouteView(): ReactNode {
             </div>
 
             {blocks.length === 0 ? (
-              <div className="cedar-calendar-empty-card">
-                <p className="cedar-route-view__empty-title">{t('calendar.emptyTitle')}</p>
-                <p className="cedar-route-view__empty-body">{t('calendar.emptyBody')}</p>
+              <div className="cedar-quiet-empty">
+                <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
+                <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
               </div>
             ) : null}
           </>
@@ -1242,13 +1018,11 @@ export default function WorkspacePlaceholderRoute({
   return (
     <section className="cedar-route-view">
       <header className="cedar-route-view__header">
-        <h1 className="cedar-route-view__title">{t('nav.notes')}</h1>
+        <h1 className="cedar-tasks-topbar__title">{t('nav.notes')}</h1>
       </header>
-      <div className="cedar-route-view__empty-banner">
-        <div className="cedar-route-view__empty-copy">
-          <p className="cedar-route-view__empty-title">{t('notes.emptyTitle')}</p>
-          <p className="cedar-route-view__empty-body">{t('notes.emptyBody')}</p>
-        </div>
+      <div className="cedar-quiet-empty">
+        <p className="cedar-quiet-empty__title">{t('notes.emptyTitle')}</p>
+        <p className="cedar-quiet-empty__body">{t('notes.emptyBody')}</p>
       </div>
     </section>
   );
