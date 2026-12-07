@@ -198,7 +198,13 @@ export function AgentAssistantPanel({
   );
 
   useEffect(() => {
-    textareaRef.current?.focus();
+    const isFinePointer =
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function' ||
+      window.matchMedia('(pointer: fine)').matches;
+    if (isFinePointer) {
+      textareaRef.current?.focus();
+    }
     return () => {
       try {
         recognitionRef.current?.stop();
@@ -467,9 +473,9 @@ export function AgentAssistantPanel({
               <Sparkles size={15} strokeWidth={1.6} />
             </span>
             <div>
-              <h3 id={headingId} className="cedar-agent-panel__title">
+              <h2 id={headingId} className="cedar-agent-panel__title">
                 {copy.heading}
-              </h3>
+              </h2>
               <p className="cedar-agent-panel__subtitle">{copy.subtitle}</p>
             </div>
           </div>
@@ -617,6 +623,7 @@ export function AgentAssistantPanel({
             ref={textareaRef}
             id={inputId}
             rows={2}
+            enterKeyHint="send"
             className="cedar-agent-panel__textarea"
             placeholder={copy.placeholder}
             value={draft}

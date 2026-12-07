@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react';
-import { type ReactNode, Suspense, lazy, useEffect } from 'react';
+import { type ReactNode, Suspense, lazy, useEffect, useRef } from 'react';
 import { AppShell } from './components/AppShell';
 import { readAiSyncMode } from './features/notes/aiNoteScheduler';
 import { AuthProvider, useAuth } from './lib/auth-context';
@@ -25,6 +25,11 @@ const NotesWorkspace = lazy(() =>
 );
 const SettingsView = lazy(() =>
   import('./features/settings/SettingsView').then((module) => ({ default: module.SettingsView })),
+);
+const CalendarWorkspace = lazy(() =>
+  import('./features/calendar/CalendarWorkspace').then((module) => ({
+    default: module.CalendarWorkspace,
+  })),
 );
 const WorkspacePlaceholderRoute = lazy(() => import('./routes/WorkspacePlaceholderRoute'));
 
@@ -55,6 +60,11 @@ function ActiveRouteView(): ReactNode {
   const { route, replace } = useRouter();
   const { status } = useAuth();
   const isAuthRoute = route === '/login' || route === '/register';
+  const initialRouteRef = useRef(route);
+  const hasNavigatedRef = useRef(false);
+  if (route !== initialRouteRef.current) {
+    hasNavigatedRef.current = true;
+  }
 
   useEffect(() => {
     if (isAuthRoute && status === 'authenticated') {
@@ -88,7 +98,7 @@ function ActiveRouteView(): ReactNode {
       content = <WorkspacePlaceholderRoute section="tasks" />;
       break;
     case '/calendar':
-      content = <WorkspacePlaceholderRoute section="calendar" />;
+      content = <CalendarWorkspace />;
       break;
     case '/settings':
       content = <SettingsView />;
@@ -106,7 +116,7 @@ function ActiveRouteView(): ReactNode {
   return (
     <AppShell>
       <Suspense fallback={<RouteFallback />}>
-        <div key={route} className="cedar-route-stage">
+        <div key={route} className={hasNavigatedRef.current ? 'cedar-route-stage' : undefined}>
           {content}
         </div>
       </Suspense>

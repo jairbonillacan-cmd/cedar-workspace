@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type CedarDb, createDb } from '../../db/client';
 import { calendarEvents, notes, tasks } from '../../db/schema';
+import { chunkArray } from '../../lib/d1-utils';
 
 export class SearchError extends Error {
   readonly code: ApiErrorCode;
@@ -330,23 +331,25 @@ export class SearchService {
       return map;
     }
 
-    const rows = await this.db
-      .select({
-        id: notes.id,
-        title: notes.title,
-        body: notes.body,
-        transcript: notes.transcript,
-        updatedAt: notes.updatedAt,
-      })
-      .from(notes)
-      .where(and(eq(notes.userId, userId), isNull(notes.deletedAt), inArray(notes.id, [...ids])));
+    for (const idChunk of chunkArray(ids)) {
+      const rows = await this.db
+        .select({
+          id: notes.id,
+          title: notes.title,
+          body: notes.body,
+          transcript: notes.transcript,
+          updatedAt: notes.updatedAt,
+        })
+        .from(notes)
+        .where(and(eq(notes.userId, userId), isNull(notes.deletedAt), inArray(notes.id, idChunk)));
 
-    for (const row of rows) {
-      map.set(row.id, {
-        title: row.title?.trim() ?? '',
-        fallbackText: row.body || row.transcript || '',
-        updatedAt: row.updatedAt,
-      });
+      for (const row of rows) {
+        map.set(row.id, {
+          title: row.title?.trim() ?? '',
+          fallbackText: row.body || row.transcript || '',
+          updatedAt: row.updatedAt,
+        });
+      }
     }
     return map;
   }
@@ -360,23 +363,25 @@ export class SearchService {
       return map;
     }
 
-    const rows = await this.db
-      .select({
-        id: tasks.id,
-        title: tasks.title,
-        description: tasks.description,
-        embeddedNote: tasks.embeddedNote,
-        updatedAt: tasks.updatedAt,
-      })
-      .from(tasks)
-      .where(and(eq(tasks.userId, userId), isNull(tasks.deletedAt), inArray(tasks.id, [...ids])));
+    for (const idChunk of chunkArray(ids)) {
+      const rows = await this.db
+        .select({
+          id: tasks.id,
+          title: tasks.title,
+          description: tasks.description,
+          embeddedNote: tasks.embeddedNote,
+          updatedAt: tasks.updatedAt,
+        })
+        .from(tasks)
+        .where(and(eq(tasks.userId, userId), isNull(tasks.deletedAt), inArray(tasks.id, idChunk)));
 
-    for (const row of rows) {
-      map.set(row.id, {
-        title: row.title,
-        fallbackText: row.description || row.embeddedNote || row.title,
-        updatedAt: row.updatedAt,
-      });
+      for (const row of rows) {
+        map.set(row.id, {
+          title: row.title,
+          fallbackText: row.description || row.embeddedNote || row.title,
+          updatedAt: row.updatedAt,
+        });
+      }
     }
     return map;
   }
@@ -390,32 +395,34 @@ export class SearchService {
       return map;
     }
 
-    const rows = await this.db
-      .select({
-        id: calendarEvents.id,
-        title: calendarEvents.title,
-        description: calendarEvents.description,
-        location: calendarEvents.location,
-        updatedAt: calendarEvents.updatedAt,
-      })
-      .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          isNull(calendarEvents.deletedAt),
-          inArray(calendarEvents.id, [...ids]),
-        ),
-      );
+    for (const idChunk of chunkArray(ids)) {
+      const rows = await this.db
+        .select({
+          id: calendarEvents.id,
+          title: calendarEvents.title,
+          description: calendarEvents.description,
+          location: calendarEvents.location,
+          updatedAt: calendarEvents.updatedAt,
+        })
+        .from(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            isNull(calendarEvents.deletedAt),
+            inArray(calendarEvents.id, idChunk),
+          ),
+        );
 
-    for (const row of rows) {
-      const details = [row.description, row.location]
-        .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
-        .join(' · ');
-      map.set(row.id, {
-        title: row.title,
-        fallbackText: details || row.title,
-        updatedAt: row.updatedAt,
-      });
+      for (const row of rows) {
+        const details = [row.description, row.location]
+          .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+          .join(' · ');
+        map.set(row.id, {
+          title: row.title,
+          fallbackText: details || row.title,
+          updatedAt: row.updatedAt,
+        });
+      }
     }
     return map;
   }

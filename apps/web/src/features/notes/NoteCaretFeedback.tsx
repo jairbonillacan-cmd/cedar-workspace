@@ -279,6 +279,7 @@ export function NoteCaretFeedback({
             ref={inputRef}
             id={inputId}
             type="text"
+            enterKeyHint="send"
             className="cedar-caret-feedback__input"
             placeholder={copy.placeholder}
             value={instruction}

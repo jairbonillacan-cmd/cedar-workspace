@@ -533,7 +533,7 @@ export function AuthScreen({
             {isLogin ? t('auth.switchToSignUp') : t('auth.switchToSignIn')}
           </Link>
 
-          {!verificationSent ? (
+          {!isLogin && !verificationSent ? (
             <div className="cedar-auth__notice">
               <Info
                 size={16}

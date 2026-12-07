@@ -1,5 +1,6 @@
 import type { ApiErrorCode, ApiErrorResponse } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from './env';
@@ -19,7 +20,13 @@ import {
   type CreateAttachmentsRoutesOptions,
   createAttachmentsRoutes,
 } from './modules/attachments';
-import { type AuthRoutesOptions, createAuthRoutes, requireAuth } from './modules/auth';
+import {
+  type AuthRoutesOptions,
+  createAuthRoutes,
+  createInMemoryRateLimiter,
+  getClientIp,
+  requireAuth,
+} from './modules/auth';
 import {
   type CreateCalendarRoutesOptions,
   type CreateGoogleCalendarPublicRoutesOptions,
@@ -40,6 +47,10 @@ import { type CreateTasksRoutesOptions, createTasksRoutes } from './modules/task
 export const API_SERVICE_NAME = 'cedar-api';
 
 const PRESIGNED_UPLOAD_PATH_REGEX = /^\/v1\/attachments\/[^/]+\/upload$/;
+const MAX_AUTH_BODY_BYTES = 64 * 1024;
+const MAX_CALENDAR_PUBLIC_BODY_BYTES = 64 * 1024;
+const MAX_API_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface CreateAppOptions {
   auth?: AuthRoutesOptions;
@@ -120,10 +131,60 @@ export function createApp(options: CreateAppOptions = {}) {
     );
   });
 
+  const authBodyLimit = bodyLimit({
+    maxSize: MAX_AUTH_BODY_BYTES,
+    onError: (c) => buildErrorResponse(c, 413, 'VALIDATION_ERROR', 'Request payload too large'),
+  });
+  const publicCalendarBodyLimit = bodyLimit({
+    maxSize: MAX_CALENDAR_PUBLIC_BODY_BYTES,
+    onError: (c) => buildErrorResponse(c, 413, 'VALIDATION_ERROR', 'Request payload too large'),
+  });
+  const apiJsonBodyLimit = bodyLimit({
+    maxSize: MAX_API_JSON_BODY_BYTES,
+    onError: (c) => buildErrorResponse(c, 413, 'VALIDATION_ERROR', 'Request payload too large'),
+  });
+
+  const nowMs = () => getNow().getTime();
+  const userRateKey = (prefix: string) => (c: Context<AppContextEnv>) =>
+    `${prefix}:${c.get('userId') ?? getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`;
+  const aiRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 60,
+    now: nowMs,
+    keyGenerator: userRateKey('ai'),
+  });
+  const searchRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 120,
+    now: nowMs,
+    keyGenerator: userRateKey('search'),
+  });
+  const syncPushRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 120,
+    now: nowMs,
+    keyGenerator: userRateKey('sync-push'),
+  });
+  const presignRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 60,
+    now: nowMs,
+    keyGenerator: userRateKey('presign'),
+  });
+  const calendarWebhookRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 120,
+    now: nowMs,
+    keyGenerator: (c) => `cal-webhook:${getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`,
+  });
+
   // BetterAuth routes mounted at `/api/auth` so BetterAuth receives full `/api/auth/*` URLs
+  app.use('/api/auth/*', authBodyLimit);
   app.route('/api/auth', createAuthRoutes(options.auth));
 
-  // Public Google Calendar OAuth callback & webhook routes (verified via HMAC state / channel token)
+  // Public Google Calendar OAuth callback & webhook routes (verified via HMAC state + nonce cookie / channel token)
+  app.use('/api/calendar/*', publicCalendarBodyLimit);
+  app.use('/api/calendar/webhooks/google-calendar', calendarWebhookRateLimiter);
   app.route(
     '/api/calendar',
     createGoogleCalendarPublicRoutes({
@@ -132,8 +193,16 @@ export function createApp(options: CreateAppOptions = {}) {
     }),
   );
 
-  // Protect all `/v1/*` routes behind BetterAuth session middleware + CSRF guard EXCEPT
-  // `PUT /v1/attachments/:id/upload`, which is authorized via constant-time HMAC `?token=`.
+  // Protect all `/v1/*` routes behind BetterAuth session middleware + CSRF guard + body limit EXCEPT
+  // `PUT /v1/attachments/:id/upload`, which is authorized via constant-time HMAC `?token=` and streams with its own limiter.
+  app.use('/v1/*', async (c, next) => {
+    if (isPresignedAttachmentUpload(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
+    return apiJsonBodyLimit(c, next);
+  });
+
   app.use('/v1/*', async (c, next) => {
     if (isPresignedAttachmentUpload(c.req.method, c.req.path)) {
       await next();
@@ -149,6 +218,11 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     return csrfProtectionMiddleware(c, next);
   });
+
+  app.use('/v1/ai/*', aiRateLimiter);
+  app.use('/v1/search', searchRateLimiter);
+  app.use('/v1/sync/push', syncPushRateLimiter);
+  app.use('/v1/attachments/presign', presignRateLimiter);
 
   const aiDeps: AiServiceDeps | undefined =
     options.ai || options.now

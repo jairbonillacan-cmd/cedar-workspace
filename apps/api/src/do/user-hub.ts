@@ -6,6 +6,15 @@ import { processDueJobsForUser } from '../modules/notifications/service';
 const HUB_META_LAST_SEQ_KEY = 'last_seq';
 const LEGACY_META_LAST_SEQ_KEY = 'latest_sync_seq';
 const HUB_META_USER_ID_KEY = 'hub_user_id';
+const MAX_CONCURRENT_WEBSOCKETS = 16;
+const MAX_WS_MESSAGE_BYTES = 4_096;
+
+function getIncomingMessageByteLength(message: string | ArrayBuffer): number {
+  if (typeof message === 'string') {
+    return message.length * 2;
+  }
+  return message.byteLength;
+}
 
 export interface UserHubState {
   lastSeq: number;
@@ -349,6 +358,20 @@ export class UserHubDO extends DurableObject<AppEnv> {
     };
   }
 
+  async closeWebSockets(reason = 'Session closed'): Promise<{ closedCount: number }> {
+    const sockets = this.ctx.getWebSockets('sync');
+    let closedCount = 0;
+    for (const socket of sockets) {
+      try {
+        socket.close(1000, reason);
+        closedCount += 1;
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+    return { closedCount };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader === null || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -367,6 +390,18 @@ export class UserHubDO extends DurableObject<AppEnv> {
           },
         },
       );
+    }
+
+    const existingSockets = this.ctx.getWebSockets('sync');
+    if (existingSockets.length >= MAX_CONCURRENT_WEBSOCKETS) {
+      const overflowCount = existingSockets.length - MAX_CONCURRENT_WEBSOCKETS + 1;
+      for (const staleSocket of existingSockets.slice(0, overflowCount)) {
+        try {
+          staleSocket.close(1008, 'Too many concurrent connections');
+        } catch {
+          // Ignore already-closed sockets.
+        }
+      }
     }
 
     const pair = new WebSocketPair();
@@ -395,6 +430,10 @@ export class UserHubDO extends DurableObject<AppEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (getIncomingMessageByteLength(message) > MAX_WS_MESSAGE_BYTES) {
+      return;
+    }
+
     const decoded = decodeIncomingMessage(message);
     if (decoded === null) {
       return;

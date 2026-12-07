@@ -8,7 +8,8 @@ import {
   type GoogleCalendarAdapter,
   verifyOAuthState,
 } from '../../integrations/calendar';
-import { requireAuth } from '../auth';
+import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
+import { createAuth, requireAuth } from '../auth';
 import {
   DEFAULT_CALENDAR_RETURN_URL,
   createCalendarConnectionsService,
@@ -76,13 +77,69 @@ function handleCalendarConnectionError(c: Context<AppContextEnv>, error: unknown
   return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal server error');
 }
 
+const GOOGLE_OAUTH_NONCE_COOKIE = 'cedar_gcal_oauth_nonce';
+const GOOGLE_OAUTH_NONCE_TTL_SECONDS = 600;
+
+function isSecureCookieContext(requestUrl: string, appEnv?: string): boolean {
+  return requestUrl.startsWith('https://') || resolveAppEnv(appEnv) !== 'development';
+}
+
+function buildOAuthNonceCookieHeader(
+  value: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${GOOGLE_OAUTH_NONCE_COOKIE}=${encodeURIComponent(value)}`,
+    'Path=/api/calendar/google/callback',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) {
+    return null;
+  }
+  const targetPrefix = `${name}=`;
+  for (const part of cookieHeader.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(targetPrefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(targetPrefix.length).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function constantTimeEqualStrings(a: string, b: string): boolean {
+  if (a.length === 0 || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 function buildWebCalendarRedirectUrl(
   webUrl: string | undefined,
+  appEnv: string | undefined,
   rawReturnUrl: string | undefined | null,
   status: 'connected' | 'error',
 ): string {
-  const baseRaw = webUrl?.trim() || 'http://localhost:5173';
-  const baseOrigin = baseRaw.replace(/\/+$/, '');
+  const allowedOrigins = parseAllowedOrigins(webUrl, appEnv);
+  const firstOrigin = allowedOrigins.values().next().value;
+  const baseOrigin = (firstOrigin ?? 'http://localhost:5173').replace(/\/+$/, '');
   const safePath = sanitizeReturnUrl(rawReturnUrl, DEFAULT_CALENDAR_RETURN_URL);
   const baseUrl = new URL(`${baseOrigin}/`);
   const target = new URL(safePath, baseUrl);
@@ -207,6 +264,21 @@ export function createCalendarConnectionRoutes(
         googleWebhookUrl: options.googleWebhookUrl,
       });
       const result = await service.startGoogleConnect(userId, parsed.data?.returnUrl);
+      const tokenKey = c.env.TOKEN_ENCRYPTION_KEY?.trim();
+      if (tokenKey) {
+        const nowMs = (options.now ? options.now() : new Date()).getTime();
+        const verified = await verifyOAuthState(result.state, tokenKey, nowMs);
+        if (verified.valid) {
+          c.header(
+            'Set-Cookie',
+            buildOAuthNonceCookieHeader(
+              verified.payload.nonce,
+              GOOGLE_OAUTH_NONCE_TTL_SECONDS,
+              isSecureCookieContext(c.req.url, c.env.APP_ENV),
+            ),
+          );
+        }
+      }
       return c.json(result, 200);
     } catch (error) {
       return handleCalendarConnectionError(c, error);
@@ -298,19 +370,79 @@ export function createGoogleCalendarPublicRoutes(
     const code = c.req.query('code')?.trim() ?? '';
     const state = c.req.query('state')?.trim() ?? '';
     const oauthError = c.req.query('error')?.trim() ?? '';
+    const secureCookie = isSecureCookieContext(c.req.url, c.env.APP_ENV);
+    const clearNonceCookie = () => {
+      c.header('Set-Cookie', buildOAuthNonceCookieHeader('', 0, secureCookie));
+    };
 
     let safeReturnUrl = DEFAULT_CALENDAR_RETURN_URL;
+    let verifiedStatePayload: { userId: string; returnUrl: string; nonce: string } | null = null;
     const tokenKey = c.env.TOKEN_ENCRYPTION_KEY?.trim();
     if (state.length > 0 && tokenKey) {
       const nowMs = (options.now ? options.now() : new Date()).getTime();
       const verified = await verifyOAuthState(state, tokenKey, nowMs);
       if (verified.valid) {
+        verifiedStatePayload = verified.payload;
         safeReturnUrl = sanitizeReturnUrl(verified.payload.returnUrl, DEFAULT_CALENDAR_RETURN_URL);
       }
     }
 
-    if (oauthError.length > 0 || code.length === 0 || state.length === 0) {
-      return c.redirect(buildWebCalendarRedirectUrl(c.env.WEB_URL, safeReturnUrl, 'error'), 302);
+    clearNonceCookie();
+
+    if (
+      oauthError.length > 0 ||
+      code.length === 0 ||
+      state.length === 0 ||
+      verifiedStatePayload === null
+    ) {
+      return c.redirect(
+        buildWebCalendarRedirectUrl(c.env.WEB_URL, c.env.APP_ENV, safeReturnUrl, 'error'),
+        302,
+      );
+    }
+
+    // Bind callback to the browser that initiated OAuth via HttpOnly SameSite=Lax nonce cookie
+    // AND verify the active authenticated user matches the signed state userId (anti-CSRF / anti-account-hijack).
+    const cookieNonce = readCookieValue(c.req.header('cookie'), GOOGLE_OAUTH_NONCE_COOKIE);
+    if (!cookieNonce || !constantTimeEqualStrings(cookieNonce, verifiedStatePayload.nonce)) {
+      console.warn(
+        JSON.stringify({
+          event: 'calendar.google.callback_csrf_blocked',
+          reason: 'nonce_mismatch',
+          requestId: c.get('requestId') ?? null,
+        }),
+      );
+      return c.redirect(
+        buildWebCalendarRedirectUrl(c.env.WEB_URL, c.env.APP_ENV, safeReturnUrl, 'error'),
+        302,
+      );
+    }
+
+    let authenticatedUserId = requireUserId(c);
+    if (!authenticatedUserId) {
+      try {
+        const auth = createAuth(c.env);
+        const sessionData = await auth.api.getSession({
+          headers: c.req.raw.headers,
+        });
+        authenticatedUserId = sessionData?.user?.id ?? null;
+      } catch {
+        authenticatedUserId = null;
+      }
+    }
+
+    if (!authenticatedUserId || authenticatedUserId !== verifiedStatePayload.userId) {
+      console.warn(
+        JSON.stringify({
+          event: 'calendar.google.callback_csrf_blocked',
+          reason: 'session_user_mismatch',
+          requestId: c.get('requestId') ?? null,
+        }),
+      );
+      return c.redirect(
+        buildWebCalendarRedirectUrl(c.env.WEB_URL, c.env.APP_ENV, safeReturnUrl, 'error'),
+        302,
+      );
     }
 
     try {
@@ -327,7 +459,7 @@ export function createGoogleCalendarPublicRoutes(
       });
       const result = await service.handleGoogleCallback({ code, state });
       return c.redirect(
-        buildWebCalendarRedirectUrl(c.env.WEB_URL, result.returnUrl, 'connected'),
+        buildWebCalendarRedirectUrl(c.env.WEB_URL, c.env.APP_ENV, result.returnUrl, 'connected'),
         302,
       );
     } catch (error) {
@@ -338,7 +470,10 @@ export function createGoogleCalendarPublicRoutes(
           errorName: error instanceof Error ? error.name : 'Error',
         }),
       );
-      return c.redirect(buildWebCalendarRedirectUrl(c.env.WEB_URL, safeReturnUrl, 'error'), 302);
+      return c.redirect(
+        buildWebCalendarRedirectUrl(c.env.WEB_URL, c.env.APP_ENV, safeReturnUrl, 'error'),
+        302,
+      );
     }
   });
 

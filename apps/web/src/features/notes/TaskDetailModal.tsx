@@ -6,35 +6,20 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  IconButton,
   Input,
   Popover,
   PopoverContent,
   PopoverTrigger,
-  cn,
 } from '@cedar/ui';
-import Placeholder from '@tiptap/extension-placeholder';
-import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import {
   Archive,
-  Bold,
   Check,
-  ChevronDown,
   Flag,
   GripHorizontal,
-  Heading1,
-  Heading2,
-  Italic,
-  List,
   ListChecks,
-  ListOrdered,
   Plus,
-  Strikethrough,
   Tag,
   Trash2,
-  Type,
-  Underline as UnderlineIcon,
   X,
 } from 'lucide-react';
 import {
@@ -48,10 +33,10 @@ import {
 } from 'motion/react';
 import {
   type FormEvent,
-  type MouseEvent,
   type PointerEvent,
   type ReactNode,
-  useCallback,
+  Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -62,7 +47,6 @@ import { MorphGhost, RadialReveal } from '../../components/morph';
 import { MORPH_SPRING, liquidMorphEase } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
-import { editorJsonToMarkdown, markdownToEditorHtml } from './noteMarkdown';
 import {
   type UpdateWorkspaceTaskPatch,
   type WorkspaceTaskItem,
@@ -71,6 +55,8 @@ import {
   getPriorityPresentation,
   getTaskStatusPresentation,
 } from './useWorkspaceTasks';
+
+const LazyTaskDetailRichNoteEditor = lazy(() => import('./TaskDetailRichNoteEditor'));
 
 export interface TaskDetailModalProps {
   readonly task: WorkspaceTaskItem | null;
@@ -84,7 +70,6 @@ export interface TaskDetailModalProps {
 }
 
 type ConfirmAction = null | 'archive' | 'delete';
-type MiniBlockKind = 'paragraph' | 'h1' | 'h2';
 
 const DEFAULT_WIDTH = 496;
 const DEFAULT_HEIGHT = 576;
@@ -225,21 +210,16 @@ export function TaskDetailModal({
   const lastOpenTaskIdRef = useRef<string | null>(null);
   const exitOriginRef = useRef<MorphOrigin | null>(null);
 
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const resizeOriginRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
     originW: number;
     originH: number;
+    lastW: number;
+    lastH: number;
   } | null>(null);
-
-  const taskIdRef = useRef<string | null>(task?.id ?? null);
-  taskIdRef.current = task?.id ?? null;
-
-  const lastNotesRef = useRef<{ taskId: string | null; notes: string }>({
-    taskId: task?.id ?? null,
-    notes: task?.notes ?? '',
-  });
 
   const copy = useMemo(
     () =>
@@ -321,12 +301,6 @@ export function TaskDetailModal({
     [locale],
   );
 
-  const notesPlaceholderRef = useRef(copy.notesPlaceholder);
-  notesPlaceholderRef.current = copy.notesPlaceholder;
-
-  const onUpdateTaskRef = useRef(onUpdateTask);
-  onUpdateTaskRef.current = onUpdateTask;
-
   const lastSyncedTaskIdRef = useRef<string | null>(task?.id ?? null);
 
   // Sync local drafts only when switching to a different task
@@ -400,101 +374,6 @@ export function TaskDetailModal({
     );
   }, [animateBody, bodyScope, reduceMotion, taskId]);
 
-  const miniEditor = useEditor(
-    {
-      extensions: [
-        StarterKit.configure({
-          heading: { levels: [1, 2] },
-          code: false,
-          codeBlock: false,
-          horizontalRule: false,
-          link: false,
-        }),
-        Placeholder.configure({
-          placeholder: () => notesPlaceholderRef.current,
-          showOnlyCurrent: true,
-        }),
-      ],
-      content: markdownToEditorHtml(task?.notes ?? ''),
-      immediatelyRender: true,
-      editorProps: {
-        attributes: {
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': copy.notesPlaceholder,
-          class: 'cedar-tiptap cedar-tiptap--mini',
-        },
-      },
-      onUpdate({ editor: instance }) {
-        const currentId = taskIdRef.current;
-        if (!currentId) {
-          return;
-        }
-        const md = editorJsonToMarkdown(instance.getJSON());
-        lastNotesRef.current = { taskId: currentId, notes: md };
-        onUpdateTaskRef.current(currentId, { notes: md || null });
-      },
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!miniEditor || miniEditor.isDestroyed) {
-      return;
-    }
-    const nextNotes = task?.notes ?? '';
-    const nextId = task?.id ?? null;
-    if (lastNotesRef.current.taskId === nextId && lastNotesRef.current.notes === nextNotes) {
-      return;
-    }
-    lastNotesRef.current = { taskId: nextId, notes: nextNotes };
-    miniEditor.commands.setContent(markdownToEditorHtml(nextNotes), { emitUpdate: false });
-  }, [miniEditor, task?.id, task?.notes]);
-
-  const miniToolbarState = useEditorState({
-    editor: miniEditor,
-    selector: ({ editor: active }) => {
-      if (!active) {
-        return {
-          block: 'paragraph' as MiniBlockKind,
-          bold: false,
-          italic: false,
-          underline: false,
-          strike: false,
-          bulletList: false,
-          orderedList: false,
-        };
-      }
-      let block: MiniBlockKind = 'paragraph';
-      if (active.isActive('heading', { level: 1 })) {
-        block = 'h1';
-      } else if (active.isActive('heading', { level: 2 })) {
-        block = 'h2';
-      }
-      return {
-        block,
-        bold: active.isActive('bold'),
-        italic: active.isActive('italic'),
-        underline: active.isActive('underline'),
-        strike: active.isActive('strike'),
-        bulletList: active.isActive('bulletList'),
-        orderedList: active.isActive('orderedList'),
-      };
-    },
-  }) ?? {
-    block: 'paragraph' as MiniBlockKind,
-    bold: false,
-    italic: false,
-    underline: false,
-    strike: false,
-    bulletList: false,
-    orderedList: false,
-  };
-
-  const keepFocus = useCallback((event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-  }, []);
-
   // Dragging: the header is the handle; motion owns the gesture, momentum and edge spring.
   const handleDragPointerDown = (event: PointerEvent<HTMLElement>) => {
     if ((event.target as HTMLElement).closest('button, input, textarea')) {
@@ -512,7 +391,8 @@ export function TaskDetailModal({
     bottom: Math.max(EDGE - rect.y, viewportHeight - rect.height - EDGE - rect.y),
   };
 
-  // Resizing handlers
+  // Resizing handlers: mutate dialog DOM width/height directly during drag (0 React re-renders/frame)
+  // and commit final rect once on pointerup.
   const handleResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -522,6 +402,8 @@ export function TaskDetailModal({
       startY: event.clientY,
       originW: rect.width,
       originH: rect.height,
+      lastW: rect.width,
+      lastH: rect.height,
     };
     setIsResizing(true);
   };
@@ -542,12 +424,25 @@ export function TaskDetailModal({
       maxH,
       Math.max(MIN_HEIGHT, resize.originH + (event.clientY - resize.startY)),
     );
-    setRect((curr) => ({ ...curr, width: nextW, height: nextH }));
+    resize.lastW = nextW;
+    resize.lastH = nextH;
+    const dialogEl = dialogRef.current;
+    if (dialogEl) {
+      dialogEl.style.width = `${nextW}px`;
+      dialogEl.style.height = `${nextH}px`;
+    }
   };
 
   const handleResizePointerEnd = (event: PointerEvent<HTMLDivElement>) => {
-    if (resizeOriginRef.current?.pointerId === event.pointerId) {
+    const resize = resizeOriginRef.current;
+    if (resize?.pointerId === event.pointerId) {
+      const { lastW, lastH } = resize;
       resizeOriginRef.current = null;
+      setRect((curr) =>
+        curr.width === lastW && curr.height === lastH
+          ? curr
+          : { ...curr, width: lastW, height: lastH },
+      );
       setIsResizing(false);
     }
   };
@@ -602,6 +497,7 @@ export function TaskDetailModal({
 
   const modalNode = (
     <motion.dialog
+      ref={dialogRef}
       key="task-inspector"
       open
       aria-label={copy.dialogLabel}
@@ -753,6 +649,7 @@ export function TaskDetailModal({
 
           <input
             type="text"
+            enterKeyHint="done"
             aria-label={copy.titlePlaceholder}
             placeholder={copy.titlePlaceholder}
             value={titleDraft}
@@ -864,6 +761,7 @@ export function TaskDetailModal({
                   <Input
                     size="sm"
                     autoComplete="off"
+                    enterKeyHint="done"
                     aria-label={copy.tagPlaceholder}
                     placeholder={copy.tagPlaceholder}
                     value={tagDraft}
@@ -938,6 +836,7 @@ export function TaskDetailModal({
               <input
                 type="text"
                 autoComplete="off"
+                enterKeyHint="done"
                 aria-label={copy.subtaskPlaceholder}
                 placeholder={copy.subtaskPlaceholder}
                 value={subtaskDraft}
@@ -956,109 +855,21 @@ export function TaskDetailModal({
           </section>
         ) : null}
 
-        {/* Embedded Mini TipTap Rich-Text Note */}
-        <div className="cedar-task-inspector__editor">
-          <div className="cedar-task-inspector__editor-toolbar">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="cedar-note-toolbar__format-trigger cedar-pressable"
-                >
-                  <span>{copy.blockLabels[miniToolbarState.block]}</span>
-                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  icon={<Type size={14} strokeWidth={1.5} />}
-                  onSelect={() => miniEditor?.chain().focus().setParagraph().run()}
-                >
-                  {copy.blockLabels.paragraph}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  icon={<Heading1 size={14} strokeWidth={1.5} />}
-                  onSelect={() => miniEditor?.chain().focus().setHeading({ level: 1 }).run()}
-                >
-                  {copy.blockLabels.h1}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  icon={<Heading2 size={14} strokeWidth={1.5} />}
-                  onSelect={() => miniEditor?.chain().focus().setHeading({ level: 2 }).run()}
-                >
-                  {copy.blockLabels.h2}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <div className="cedar-task-inspector__editor-icons">
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.bold}
-                aria-pressed={miniToolbarState.bold}
-                aria-label={copy.bold}
-                icon={<Bold size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleBold().run()}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.italic}
-                aria-pressed={miniToolbarState.italic}
-                aria-label={copy.italic}
-                icon={<Italic size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleItalic().run()}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.underline}
-                aria-pressed={miniToolbarState.underline}
-                aria-label={copy.underline}
-                icon={<UnderlineIcon size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleUnderline().run()}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.strike}
-                aria-pressed={miniToolbarState.strike}
-                aria-label={copy.strike}
-                icon={<Strikethrough size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleStrike().run()}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.bulletList}
-                aria-pressed={miniToolbarState.bulletList}
-                aria-label={copy.bulletList}
-                icon={<List size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleBulletList().run()}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                active={miniToolbarState.orderedList}
-                aria-pressed={miniToolbarState.orderedList}
-                aria-label={copy.orderedList}
-                icon={<ListOrdered size={14} strokeWidth={1.75} />}
-                onMouseDown={keepFocus}
-                onClick={() => miniEditor?.chain().focus().toggleOrderedList().run()}
-              />
+        {/* Embedded Mini TipTap Rich-Text Note (lazy-loaded only while modal is open) */}
+        <Suspense
+          fallback={
+            <div className="cedar-task-inspector__editor" aria-busy="true">
+              <div className="cedar-task-inspector__editor-canvas" />
             </div>
-          </div>
-
-          <div className="cedar-task-inspector__editor-canvas">
-            <EditorContent editor={miniEditor} />
-          </div>
-        </div>
+          }
+        >
+          <LazyTaskDetailRichNoteEditor
+            taskId={task.id}
+            notes={task.notes ?? ''}
+            copy={copy}
+            onChangeNotes={(id, nextNotes) => onUpdateTask(id, { notes: nextNotes })}
+          />
+        </Suspense>
       </div>
 
       {/* Bottom-right resize grip */}

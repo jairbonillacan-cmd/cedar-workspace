@@ -7,6 +7,7 @@ export {
   type ListNotificationsOptions,
   type ListNotificationsResult,
   type ListPushSubscriptionsResult,
+  MAX_PUSH_SUBSCRIPTIONS_PER_USER,
   type MarkAllReadResult,
   type NotificationEngineEnv,
   NotificationsError,

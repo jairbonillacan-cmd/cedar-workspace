@@ -177,6 +177,9 @@ function mapMediaError(err: unknown, locale: SupportedLocale): VoiceRecorderErro
 }
 
 function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
+    return true;
+  }
   return (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -328,13 +331,20 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
       analyserRef.current = analyser;
 
       const frequencyData = new Uint8Array(analyser.frequencyBinCount);
+      const METER_SAMPLE_INTERVAL_MS = 75;
+      let lastMeterSampleAt = 0;
 
-      const sampleFrame = () => {
+      const sampleFrame = (timestamp: number) => {
         if (!mountedRef.current || analyserRef.current !== analyser) {
           return;
         }
         const activeRecorder = recorderRef.current;
-        if (activeRecorder && activeRecorder.state === 'recording') {
+        if (
+          activeRecorder &&
+          activeRecorder.state === 'recording' &&
+          timestamp - lastMeterSampleAt >= METER_SAMPLE_INTERVAL_MS
+        ) {
+          lastMeterSampleAt = timestamp;
           analyser.getByteFrequencyData(frequencyData);
           const binStep = Math.max(1, Math.floor(frequencyData.length / VOICE_WAVEFORM_BARS));
           const nextBars: number[] = [];

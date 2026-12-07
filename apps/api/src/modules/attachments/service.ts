@@ -11,6 +11,7 @@ import {
   type PresignAttachmentInput,
   PresignAttachmentInputSchema,
   type PresignAttachmentResponse,
+  canonicalizeAllowedMimeType,
   getMaxAttachmentBytes,
 } from '@cedar/domain';
 import { and, desc, eq, isNull, ne } from 'drizzle-orm';
@@ -350,31 +351,35 @@ export class AttachmentsService {
       throw new AttachmentError('NOT_FOUND', 404, 'Note not found');
     }
 
-    if (input.kind === 'image') {
-      const existingImages = await this.db
-        .select({ id: noteAttachments.id })
-        .from(noteAttachments)
-        .where(
-          and(
-            eq(noteAttachments.noteId, input.noteId),
-            eq(noteAttachments.userId, userId),
-            eq(noteAttachments.kind, 'image'),
-            isNull(noteAttachments.deletedAt),
-            ne(noteAttachments.uploadStatus, 'failed'),
-          ),
-        );
+    const perNoteLimitByKind: Record<AttachmentKind, { max: number; label: string }> = {
+      image: { max: ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE, label: 'images' },
+      audio: { max: ATTACHMENT_LIMITS.MAX_AUDIO_PER_NOTE, label: 'audio recordings' },
+      pdf: { max: ATTACHMENT_LIMITS.MAX_PDFS_PER_NOTE, label: 'PDF documents' },
+    };
+    const kindCap = perNoteLimitByKind[input.kind];
+    const existingOfKind = await this.db
+      .select({ id: noteAttachments.id })
+      .from(noteAttachments)
+      .where(
+        and(
+          eq(noteAttachments.noteId, input.noteId),
+          eq(noteAttachments.userId, userId),
+          eq(noteAttachments.kind, input.kind),
+          isNull(noteAttachments.deletedAt),
+          ne(noteAttachments.uploadStatus, 'failed'),
+        ),
+      );
 
-      if (existingImages.length >= ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE) {
-        throw new AttachmentError(
-          'ATTACHMENT_LIMIT_EXCEEDED',
-          400,
-          `Maximum of ${ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE} images per note exceeded`,
-          {
-            limit: ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE,
-            currentCount: existingImages.length,
-          },
-        );
-      }
+    if (existingOfKind.length >= kindCap.max) {
+      throw new AttachmentError(
+        'ATTACHMENT_LIMIT_EXCEEDED',
+        400,
+        `Maximum of ${kindCap.max} ${kindCap.label} per note exceeded`,
+        {
+          limit: kindCap.max,
+          currentCount: existingOfKind.length,
+        },
+      );
     }
 
     const nowDate = this.now();
@@ -415,7 +420,11 @@ export class AttachmentsService {
     const safeNoteId = assertSafeKeySegment(input.noteId, 'note');
     const r2Key = `users/${safeUserId}/notes/${safeNoteId}/${attachmentId}.${ext}`;
     const safeFileName = sanitizeFileName(input.fileName, ext);
-    const mimeType = input.mimeType.trim();
+    const canonicalMime = canonicalizeAllowedMimeType(input.kind, input.mimeType);
+    if (!canonicalMime) {
+      throw new AttachmentError('VALIDATION_ERROR', 400, 'Unsupported attachment MIME type');
+    }
+    const mimeType = canonicalMime;
     const expiresAt = new Date(nowDate.getTime() + this.presignTtlSeconds * 1000).toISOString();
 
     const token = await signUploadToken(
@@ -1297,6 +1306,7 @@ export class AttachmentsService {
         'Cache-Control': 'private, max-age=3600',
         'Content-Disposition': 'inline',
         'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
       });
       if (obj.httpEtag) {
         headers.set('ETag', obj.httpEtag);
@@ -1321,6 +1331,7 @@ export class AttachmentsService {
       'Cache-Control': 'private, max-age=3600',
       'Content-Disposition': 'inline',
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
     });
     if (obj.httpEtag) {
       headers.set('ETag', obj.httpEtag);

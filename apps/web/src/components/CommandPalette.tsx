@@ -1178,6 +1178,8 @@ export function CommandPalette({
             ref={inputRef}
             id={inputId}
             type="text"
+            inputMode="search"
+            enterKeyHint="search"
             role="combobox"
             aria-autocomplete="list"
             aria-expanded="true"

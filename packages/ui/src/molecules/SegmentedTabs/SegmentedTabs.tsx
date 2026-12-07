@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotionConfig } from 'motion/react';
 import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useId, useRef } from 'react';
 import { cn } from '../../lib/cn';
 import './SegmentedTabs.css';
@@ -95,7 +95,7 @@ export function SegmentedTabs<T extends string = string>({
   ...rest
 }: SegmentedTabsProps<T>) {
   const generatedId = useId();
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = useReducedMotionConfig();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const pillLayoutId = layoutId ?? `cedar-segmented-pill-${generatedId}`;

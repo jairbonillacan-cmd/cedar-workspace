@@ -313,6 +313,15 @@
       padding: 0;
       height: 100dvh;
       overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .cedar-shell__dock-link,
+    .cedar-shell__orb-link,
+    .cedar-shell__nav-link {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     /* ── Floating Orb Icon Rail ("tasks" default & "compact") ─── */
@@ -778,14 +787,19 @@
       animation: none;
     }
 
-    .cedar-shell__nav-link:hover,
-    .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
-    .cedar-shell__nav-link:hover + .cedar-shell__nav-link:not([aria-current="page"]) {
-      transform: scale(0.84);
+    @media (hover: hover) and (pointer: fine) {
+      .cedar-shell__nav-link:hover,
+      .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
+      .cedar-shell__nav-link:hover + .cedar-shell__nav-link:not([aria-current="page"]) {
+        transform: scale(0.84);
+      }
+
+      .cedar-shell__nav-link[aria-current="page"]:hover {
+        transform: scale(1.06);
+      }
     }
 
-    .cedar-shell__nav-link[aria-current="page"],
-    .cedar-shell__nav-link[aria-current="page"]:hover {
+    .cedar-shell__nav-link[aria-current="page"] {
       transform: scale(1.06);
     }
   }
@@ -812,17 +826,22 @@
     animation: none;
   }
 
-  [data-reduce-motion="true"] .cedar-shell__nav-link:hover,
-  [data-reduce-motion="true"]
-    .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
-  [data-reduce-motion="true"]
-    .cedar-shell__nav-link:hover
-    + .cedar-shell__nav-link:not([aria-current="page"]) {
-    transform: scale(0.84);
+  @media (hover: hover) and (pointer: fine) {
+    [data-reduce-motion="true"] .cedar-shell__nav-link:hover,
+    [data-reduce-motion="true"]
+      .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
+    [data-reduce-motion="true"]
+      .cedar-shell__nav-link:hover
+      + .cedar-shell__nav-link:not([aria-current="page"]) {
+      transform: scale(0.84);
+    }
+
+    [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"]:hover {
+      transform: scale(1.06);
+    }
   }
 
-  [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"],
-  [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"]:hover {
+  [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"] {
     transform: scale(1.06);
   }
 
@@ -854,9 +873,11 @@
   }
 }
 
-/* ── Mobile bottom dock clearance for ToastStack (< 768px) ────── */
+/* ── Mobile bottom dock clearance for bottom-anchored ToastStack (< 768px) ── */
 @media (max-width: 767px) {
-  .cedar-toast-viewport {
+  .cedar-toast-region--bottom-center,
+  .cedar-toast-region--bottom-left,
+  .cedar-toast-region--bottom-right {
     bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   }
 }

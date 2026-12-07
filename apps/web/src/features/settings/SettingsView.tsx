@@ -533,20 +533,27 @@ function mapApiErrorMessage(error: unknown, t: TranslateFn): string {
   return t('errors.INTERNAL_ERROR');
 }
 
-/** Account card light drifts toward the pointer (CSS transitions the registered props). */
+const spotlightRectCache = new WeakMap<HTMLDivElement, DOMRect>();
+
+/** Account card light drifts toward the pointer without forcing layout reads every frame. */
 function trackSpotlight(event: ReactPointerEvent<HTMLDivElement>): void {
   if (event.pointerType !== 'mouse') {
     return;
   }
   const card = event.currentTarget;
-  const box = card.getBoundingClientRect();
-  const x = ((event.clientX - box.left) / box.width) * 100;
-  const y = ((event.clientY - box.top) / box.height) * 100;
+  let box = spotlightRectCache.get(card);
+  if (!box || box.width <= 0 || box.height <= 0) {
+    box = card.getBoundingClientRect();
+    spotlightRectCache.set(card, box);
+  }
+  const x = ((event.clientX - box.left) / Math.max(1, box.width)) * 100;
+  const y = ((event.clientY - box.top) / Math.max(1, box.height)) * 100;
   card.style.setProperty('--cedar-spot-x', `${x.toFixed(1)}%`);
   card.style.setProperty('--cedar-spot-y', `${Math.min(y, 60).toFixed(1)}%`);
 }
 
 function resetSpotlight(event: ReactPointerEvent<HTMLDivElement>): void {
+  spotlightRectCache.delete(event.currentTarget);
   event.currentTarget.style.removeProperty('--cedar-spot-x');
   event.currentTarget.style.removeProperty('--cedar-spot-y');
 }

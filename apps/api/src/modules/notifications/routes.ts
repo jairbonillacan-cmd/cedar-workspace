@@ -94,6 +94,9 @@ function buildService(c: Context<AppContextEnv>, options: CreateNotificationsRou
     vapidPublicKey: c.env.VAPID_PUBLIC_KEY,
     vapidPrivateKey: c.env.VAPID_PRIVATE_KEY,
     vapidSubject: c.env.VAPID_SUBJECT,
+    appEnv: c.env.APP_ENV,
+    apiUrl: c.env.API_URL,
+    webUrl: c.env.WEB_URL,
     now: options.now,
   });
 }

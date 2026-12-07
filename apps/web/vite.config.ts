@@ -5,7 +5,7 @@ import { type Plugin, defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const DEFAULT_APP_NAME = 'Cedar';
-const LIGHT_CANVAS_COLOR = '#faf9f7';
+const LIGHT_CANVAS_COLOR = '#fbf9fc';
 
 function escapeHtml(value: string): string {
   return value
@@ -120,6 +120,7 @@ export default defineConfig(({ mode }) => {
           importScripts: ['/sw-push.js'],
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
+          globIgnores: ['**/AuthScreen*', '**/SettingsView*'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/v1\//, /^\/health$/],
           runtimeCaching: [
@@ -129,17 +130,6 @@ export default defineConfig(({ mode }) => {
                 url.pathname.startsWith('/v1/') ||
                 url.pathname === '/health',
               handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: ({ request }) => request.destination === 'font',
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'cedar-fonts',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-              },
             },
           ],
         },

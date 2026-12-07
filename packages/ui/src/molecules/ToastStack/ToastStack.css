@@ -365,11 +365,11 @@
     }
   }
 
-  /* Solid deep red in both themes: white text stays ≥ 4.5:1 (dark --status-danger is too light). */
+  /* Semantic danger fill with theme-paired inverse ink (≥ 4.8:1 in both Light and Dark) */
   .cedar-toast-region--pill .cedar-toast-item--danger {
-    background-color: #c4211f;
-    color: #fff;
-    box-shadow: 0 10px 30px -8px rgb(196 33 31 / 0.55);
+    background-color: var(--status-danger);
+    color: var(--on-action-primary);
+    box-shadow: var(--shadow-floating);
   }
 
   .cedar-toast-region--pill .cedar-toast-item--success .cedar-toast-item__icon {

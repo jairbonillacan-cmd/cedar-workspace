@@ -1,5 +1,10 @@
 import { createApp } from './app';
 import type { AppEnv } from './env';
+import {
+  HSTS_HEADER_VALUE,
+  PERMISSIONS_POLICY_VALUE,
+  SPA_CONTENT_SECURITY_POLICY,
+} from './middleware/security';
 import { createCalendarConnectionsService } from './modules/calendar';
 import { reconcileDueNotificationJobs } from './modules/notifications';
 
@@ -19,21 +24,74 @@ function isApiOrHealthPath(pathname: string): boolean {
   );
 }
 
+function applySpaSecurityHeaders(
+  response: Response,
+  requestUrl: string,
+  pathname: string,
+): Response {
+  const headers = new Headers(response.headers);
+  if (!headers.has('X-Content-Type-Options')) {
+    headers.set('X-Content-Type-Options', 'nosniff');
+  }
+  if (!headers.has('X-Frame-Options')) {
+    headers.set('X-Frame-Options', 'DENY');
+  }
+  if (!headers.has('Referrer-Policy')) {
+    headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  }
+  if (!headers.has('Permissions-Policy')) {
+    headers.set('Permissions-Policy', PERMISSIONS_POLICY_VALUE);
+  }
+  if (!headers.has('Cross-Origin-Opener-Policy')) {
+    headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  }
+  if (!headers.has('Cross-Origin-Resource-Policy')) {
+    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+  }
+  if (!headers.has('Content-Security-Policy')) {
+    headers.set('Content-Security-Policy', SPA_CONTENT_SECURITY_POLICY);
+  }
+  if (requestUrl.startsWith('https://') && !headers.has('Strict-Transport-Security')) {
+    headers.set('Strict-Transport-Security', HSTS_HEADER_VALUE);
+  }
+  if (pathname.startsWith('/assets/')) {
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (
+    pathname === '/' ||
+    pathname === '/index.html' ||
+    pathname === '/sw.js' ||
+    pathname === '/sw-push.js' ||
+    pathname === '/registerSW.js' ||
+    pathname === '/theme-init.js' ||
+    !pathname.includes('.')
+  ) {
+    headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function serveSingleOriginAsset(request: Request, assets: Fetcher): Promise<Response> {
+  const { pathname } = new URL(request.url);
   const response = await assets.fetch(request);
   if (response.status !== 404) {
-    return response;
+    return applySpaSecurityHeaders(response, request.url, pathname);
   }
 
   const accept = request.headers.get('accept') ?? '';
-  if (accept.includes('text/html') || !new URL(request.url).pathname.includes('.')) {
+  if (accept.includes('text/html') || !pathname.includes('.')) {
     const indexUrl = new URL('/index.html', request.url);
-    return assets.fetch(
+    const indexResponse = await assets.fetch(
       new Request(indexUrl.toString(), { method: 'GET', headers: request.headers }),
     );
+    return applySpaSecurityHeaders(indexResponse, request.url, '/index.html');
   }
 
-  return response;
+  return applySpaSecurityHeaders(response, request.url, pathname);
 }
 
 export default {

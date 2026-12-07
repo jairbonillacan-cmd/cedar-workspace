@@ -213,7 +213,7 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
     });
 
     const mockTurnstileFetch: TurnstileFetch = async () =>
-      new Response(JSON.stringify({ success: true }), {
+      new Response(JSON.stringify({ success: true, hostname: 'app.cedar.example' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -867,7 +867,9 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
       TURNSTILE_SECRET_KEY: 'live-secret-stub',
     });
     const okTurnstileFetch: TurnstileFetch = async () =>
-      new Response(JSON.stringify({ success: true }), { status: 200 });
+      new Response(JSON.stringify({ success: true, hostname: 'preview.cedar.example' }), {
+        status: 200,
+      });
     const app = createTestApp({ turnstileFetch: okTurnstileFetch });
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
 

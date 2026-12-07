@@ -15,6 +15,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { type CedarDb, createDb } from '../../db/client';
 import { subtasks, tasks } from '../../db/schema';
+import { chunkArray } from '../../lib/d1-utils';
 
 export class TasksError extends Error {
   readonly code: ApiErrorCode;
@@ -1118,25 +1119,27 @@ export class TasksService {
       return result;
     }
 
-    const rows = await this.db
-      .select()
-      .from(subtasks)
-      .where(
-        and(
-          eq(subtasks.userId, userId),
-          inArray(subtasks.taskId, [...taskIds]),
-          isNull(subtasks.deletedAt),
-        ),
-      )
-      .orderBy(asc(subtasks.sortOrder), asc(subtasks.createdAt), asc(subtasks.id));
+    for (const taskIdChunk of chunkArray(taskIds)) {
+      const rows = await this.db
+        .select()
+        .from(subtasks)
+        .where(
+          and(
+            eq(subtasks.userId, userId),
+            inArray(subtasks.taskId, taskIdChunk),
+            isNull(subtasks.deletedAt),
+          ),
+        )
+        .orderBy(asc(subtasks.sortOrder), asc(subtasks.createdAt), asc(subtasks.id));
 
-    for (const row of rows) {
-      const mapped = mapDrizzleSubtaskRow(row);
-      const list = result.get(row.taskId);
-      if (list) {
-        list.push(mapped);
-      } else {
-        result.set(row.taskId, [mapped]);
+      for (const row of rows) {
+        const mapped = mapDrizzleSubtaskRow(row);
+        const list = result.get(row.taskId);
+        if (list) {
+          list.push(mapped);
+        } else {
+          result.set(row.taskId, [mapped]);
+        }
       }
     }
 

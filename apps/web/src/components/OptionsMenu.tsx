@@ -254,6 +254,35 @@ function OptionsMenuItems({
         role="menu"
         aria-label={copy.title}
         onPointerLeave={() => setHoveredId(null)}
+        onKeyDown={(event) => {
+          if (
+            event.key !== 'ArrowDown' &&
+            event.key !== 'ArrowUp' &&
+            event.key !== 'Home' &&
+            event.key !== 'End'
+          ) {
+            return;
+          }
+          const items = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
+          );
+          if (items.length === 0) {
+            return;
+          }
+          event.preventDefault();
+          const currentIndex = items.findIndex((item) => item === document.activeElement);
+          let nextIndex = 0;
+          if (event.key === 'Home') {
+            nextIndex = 0;
+          } else if (event.key === 'End') {
+            nextIndex = items.length - 1;
+          } else if (event.key === 'ArrowDown') {
+            nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+          } else {
+            nextIndex = currentIndex > 0 ? currentIndex - 1 : items.length - 1;
+          }
+          items[nextIndex]?.focus();
+        }}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             setHoveredId(null);

@@ -33,6 +33,10 @@ interface NormalizedDocIndex {
 }
 
 function normalizeChar(ch: string): string {
+  const code = ch.charCodeAt(0);
+  if (code < 128) {
+    return code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : ch;
+  }
   return ch
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
@@ -115,7 +119,13 @@ function findQuoteRangeInIndex(
   index: NormalizedDocIndex,
   rawQuote: string,
 ): { readonly from: number; readonly to: number } | null {
-  const needle = normalizeQuoteForSearch(rawQuote);
+  return findNormalizedQuoteRangeInIndex(index, normalizeQuoteForSearch(rawQuote));
+}
+
+function findNormalizedQuoteRangeInIndex(
+  index: NormalizedDocIndex,
+  needle: string,
+): { readonly from: number; readonly to: number } | null {
   if (needle.length < 3 || index.text.length === 0) {
     return null;
   }
@@ -186,16 +196,18 @@ function buildSourceQuoteDecorations(
   let matchedLitViaItem = false;
 
   for (const item of items) {
-    const range = findQuoteRangeInIndex(index, item.sourceQuote);
+    const itemNorm = normalizeQuoteForSearch(item.sourceQuote);
+    if (itemNorm.length < 3) {
+      continue;
+    }
+    const range = findNormalizedQuoteRangeInIndex(index, itemNorm);
     if (!range) {
       continue;
     }
 
-    const itemNorm = normalizeQuoteForSearch(item.sourceQuote);
     const isLit =
       (litItemId !== null && item.id === litItemId) ||
       (normalizedLitQuote.length >= 3 &&
-        itemNorm.length >= 3 &&
         (itemNorm === normalizedLitQuote ||
           itemNorm.includes(normalizedLitQuote) ||
           normalizedLitQuote.includes(itemNorm)));

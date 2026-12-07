@@ -24,6 +24,7 @@ import {
   useNotesWorkspace,
 } from './useNotesWorkspace';
 import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRecorder';
+import type { CreateWorkspaceTaskInput, WorkspaceTaskItem } from './useWorkspaceTasks';
 
 export interface NotesWorkspaceProps {
   readonly defaultAiEnabled?: boolean;
@@ -135,6 +136,9 @@ export function NotesWorkspace({
     readonly seq: number;
   } | null>(null);
   const feedbackHandlerRef = useRef<((instruction: string) => Promise<void>) | null>(null);
+  const addTaskHandlerRef = useRef<
+    ((input: CreateWorkspaceTaskInput) => WorkspaceTaskItem | null) | null
+  >(null);
 
   const handleAiSyncModeChange = useCallback((nextMode: AiSyncMode) => {
     setAiSyncMode(nextMode);
@@ -167,6 +171,10 @@ export function NotesWorkspace({
 
   const handleSubmitCaretFeedback = useCallback(async (instruction: string) => {
     await feedbackHandlerRef.current?.(instruction);
+  }, []);
+
+  const handleQuickAddTask = useCallback((input: CreateWorkspaceTaskInput) => {
+    return addTaskHandlerRef.current?.(input);
   }, []);
 
   const prevSyncStateRef = useRef(workspace.syncSnapshot.state);
@@ -287,7 +295,7 @@ export function NotesWorkspace({
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
         return;
       }
-      if (document.querySelector('[role="dialog"]')) {
+      if (document.querySelector('dialog[open], [role="dialog"]')) {
         return;
       }
 
@@ -524,6 +532,7 @@ export function NotesWorkspace({
             onAttachImages={handleAttachImages}
             onAttachPdf={handleAttachPdf}
             onRemoveAttachment={workspace.removeAttachment}
+            onQuickAddTask={handleQuickAddTask}
             onVoiceLimitWarning={handleVoiceLimitWarning}
             onNotify={handleWorkspaceNotice}
           />
@@ -539,6 +548,7 @@ export function NotesWorkspace({
             focusedTaskSignal={focusedTaskSignal}
             blurFlushSignal={blurFlushSignal}
             feedbackHandlerRef={feedbackHandlerRef}
+            addTaskHandlerRef={addTaskHandlerRef}
             onAiAnalyzingChange={setIsAiAnalyzing}
             onSubmittingCaretFeedbackChange={setIsSubmittingCaretFeedback}
             onLinkedItemsChange={setLinkedQuoteItems}

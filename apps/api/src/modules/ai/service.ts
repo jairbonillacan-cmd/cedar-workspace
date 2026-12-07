@@ -40,6 +40,7 @@ import {
   user as userTable,
 } from '../../db/schema';
 import type { AppEnv } from '../../env';
+import { resolveAppEnv } from '../../middleware/security';
 import { createCreditsService } from '../credits';
 import {
   type AgentHistoryMessage,
@@ -246,11 +247,21 @@ export function calculateExtractionCredits(params: {
   return { requiredCredits, actionType };
 }
 
-function calculateAudioAttachmentMinutes(durationSeconds: number | null): number {
+const FALLBACK_AUDIO_BYTES_PER_SECOND = 16_000;
+const MAX_PROMPT_BODY_CHARS = 32_000;
+const MAX_PROMPT_TRANSCRIPT_CHARS = 32_000;
+const MAX_PROMPT_PDF_CHARS = 24_000;
+
+function calculateAudioAttachmentMinutes(
+  durationSeconds: number | null,
+  sizeBytes?: number | null,
+): number {
   const safeSeconds =
     durationSeconds !== null && Number.isFinite(durationSeconds) && durationSeconds > 0
       ? durationSeconds
-      : 0;
+      : sizeBytes !== null && sizeBytes !== undefined && Number.isFinite(sizeBytes) && sizeBytes > 0
+        ? Math.ceil(sizeBytes / FALLBACK_AUDIO_BYTES_PER_SECOND)
+        : 0;
   return Math.max(1, Math.ceil(safeSeconds / 60));
 }
 
@@ -808,7 +819,7 @@ function resolveProvider(
     };
   }
 
-  if (env.APP_ENV === 'production') {
+  if (resolveAppEnv(env.APP_ENV) === 'production') {
     throw new AiServiceError(
       'INTERNAL_ERROR',
       500,
@@ -932,7 +943,8 @@ export async function extractNoteWithAi(
       .where(
         and(eq(tasks.userId, userId), eq(tasks.sourceNoteId, noteRow.id), isNull(tasks.deletedAt)),
       )
-      .orderBy(asc(tasks.createdAt)),
+      .orderBy(asc(tasks.createdAt))
+      .limit(100),
     db
       .select({
         id: calendarEvents.id,
@@ -949,7 +961,8 @@ export async function extractNoteWithAi(
           isNull(calendarEvents.deletedAt),
         ),
       )
-      .orderBy(asc(calendarEvents.startAt)),
+      .orderBy(asc(calendarEvents.startAt))
+      .limit(50),
     db
       .select({
         id: inMindItems.id,
@@ -965,7 +978,8 @@ export async function extractNoteWithAi(
           isNull(inMindItems.deletedAt),
         ),
       )
-      .orderBy(asc(inMindItems.createdAt)),
+      .orderBy(asc(inMindItems.createdAt))
+      .limit(50),
     db
       .select()
       .from(noteAttachments)
@@ -977,7 +991,8 @@ export async function extractNoteWithAi(
           inArray(noteAttachments.uploadStatus, ['uploaded', 'processed']),
         ),
       )
-      .orderBy(asc(noteAttachments.createdAt)),
+      .orderBy(asc(noteAttachments.createdAt))
+      .limit(10),
     db
       .select({ slug: tags.slug })
       .from(noteTags)
@@ -990,7 +1005,8 @@ export async function extractNoteWithAi(
           isNull(tags.deletedAt),
         ),
       )
-      .orderBy(asc(tags.slug)),
+      .orderBy(asc(tags.slug))
+      .limit(20),
     db
       .select({ slug: tags.slug })
       .from(tags)
@@ -1042,7 +1058,7 @@ export async function extractNoteWithAi(
       ? attachmentRows.filter((att) => att.kind === 'audio' && att.uploadStatus === 'uploaded')
       : [];
   const unprocessedAudioMinutes = unprocessedAudioAttachments.reduce(
-    (sum, att) => sum + calculateAudioAttachmentMinutes(att.durationSeconds),
+    (sum, att) => sum + calculateAudioAttachmentMinutes(att.durationSeconds, att.sizeBytes),
     0,
   );
   const isReconcile =
@@ -1269,7 +1285,10 @@ export async function extractNoteWithAi(
         fileName: att.fileName,
         mimeType: att.mimeType,
         pageCount: att.pageCount,
-        extractedText,
+        extractedText:
+          typeof extractedText === 'string'
+            ? extractedText.slice(0, MAX_PROMPT_PDF_CHARS)
+            : extractedText,
         ...(imageDataUrl !== undefined ? { imageDataUrl } : {}),
       });
     }
@@ -1304,8 +1323,11 @@ export async function extractNoteWithAi(
     const extractionContext: ExtractionRequestContext = {
       noteId: noteRow.id,
       title: noteRow.title,
-      body: noteRow.body,
-      transcript: resolvedTranscript,
+      body: noteRow.body.slice(0, MAX_PROMPT_BODY_CHARS),
+      transcript:
+        typeof resolvedTranscript === 'string'
+          ? resolvedTranscript.slice(0, MAX_PROMPT_TRANSCRIPT_CHARS)
+          : resolvedTranscript,
       existingTagSlugs,
       frequentUserTagSlugs: userTagRows.map((row) => row.slug),
       existingTasks: mergedExistingTasks,

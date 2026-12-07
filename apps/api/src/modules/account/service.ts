@@ -270,8 +270,12 @@ async function cancelUserHubAlarmsBestEffort(
     if (typeof cancelMethod === 'function') {
       await Promise.resolve(Reflect.apply(cancelMethod, stub, []));
     }
+    const closeSocketsMethod: unknown = Reflect.get(stub, 'closeWebSockets');
+    if (typeof closeSocketsMethod === 'function') {
+      await Promise.resolve(Reflect.apply(closeSocketsMethod, stub, ['Account deleted']));
+    }
   } catch {
-    // Best-effort alarm cancellation: never block cascade account deletion if DO is unreachable.
+    // Best-effort alarm & socket teardown: never block cascade account deletion if DO is unreachable.
   }
 }
 

@@ -822,10 +822,87 @@
   transform: none;
 }
 
+[data-reduce-motion="true"] .cedar-shake {
+  animation: none;
+  transform: none;
+}
+
+[data-reduce-motion="true"] .cedar-shimmer::after,
+[data-reduce-motion="true"] .cedar-shimmer-text::before {
+  animation: none;
+  opacity: 0;
+}
+
+[data-reduce-motion="true"] .cedar-check-draw,
+[data-reduce-motion="true"]
+  :is([aria-checked="true"], [data-state="checked"], .is-checked)
+  .cedar-check-draw,
+[data-reduce-motion="true"]
+  .cedar-check-draw:is([aria-checked="true"], [data-state="checked"], .is-checked) {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-overlay-fade[data-state="open"],
+[data-reduce-motion="true"] .cedar-overlay-fade.is-open,
+[data-reduce-motion="true"] .cedar-popover-pop[data-state="open"],
+[data-reduce-motion="true"] .cedar-popover-pop.is-open,
+[data-reduce-motion="true"] .cedar-modal-pop[data-state="open"],
+[data-reduce-motion="true"] .cedar-modal-pop.is-open,
+[data-reduce-motion="true"] .cedar-sheet-slide[data-state="open"],
+[data-reduce-motion="true"] .cedar-sheet-slide.is-open,
+[data-reduce-motion="true"] .cedar-toast-motion[data-state="open"],
+[data-reduce-motion="true"] .cedar-toast-motion.is-open {
+  animation: cedar-overlay-in var(--dur-micro) ease forwards;
+  filter: none;
+  transform: none;
+}
+
+[data-reduce-motion="true"] .cedar-overlay-fade[data-state="closed"],
+[data-reduce-motion="true"] .cedar-overlay-fade.is-closing,
+[data-reduce-motion="true"] .cedar-popover-pop[data-state="closed"],
+[data-reduce-motion="true"] .cedar-popover-pop.is-closing,
+[data-reduce-motion="true"] .cedar-modal-pop[data-state="closed"],
+[data-reduce-motion="true"] .cedar-modal-pop.is-closing,
+[data-reduce-motion="true"] .cedar-sheet-slide[data-state="closed"],
+[data-reduce-motion="true"] .cedar-sheet-slide.is-closing,
+[data-reduce-motion="true"] .cedar-toast-motion[data-state="closed"],
+[data-reduce-motion="true"] .cedar-toast-motion.is-closing {
+  animation: cedar-overlay-out var(--dur-micro) ease forwards;
+  filter: none;
+  transform: none;
+}
+
 [data-reduce-motion="true"] .cedar-ambient-card::before,
 [data-reduce-motion="true"] .cedar-ambient-card::after {
   animation: none;
   transform: none;
+}
+
+/* Full parity across @cedar/ui atoms & molecules when in-app Reduce Motion is enabled */
+[data-reduce-motion="true"] .cedar-btn,
+[data-reduce-motion="true"] .cedar-icon-btn,
+[data-reduce-motion="true"] .cedar-checkbox-box,
+[data-reduce-motion="true"] .cedar-checkbox-mark,
+[data-reduce-motion="true"] .cedar-checkbox-dash,
+[data-reduce-motion="true"] .cedar-checkbox-label::after,
+[data-reduce-motion="true"] .cedar-toggle-track,
+[data-reduce-motion="true"] .cedar-toggle-thumb,
+[data-reduce-motion="true"] .cedar-skeleton,
+[data-reduce-motion="true"] .cedar-thinking-dots span,
+[data-reduce-motion="true"] .cedar-popover-content,
+[data-reduce-motion="true"] .cedar-modal-overlay,
+[data-reduce-motion="true"] .cedar-modal-content,
+[data-reduce-motion="true"] .cedar-sheet-overlay,
+[data-reduce-motion="true"] .cedar-sheet-content,
+[data-reduce-motion="true"] .cedar-dropdown-content,
+[data-reduce-motion="true"] .cedar-toast-item,
+[data-reduce-motion="true"] .cedar-voice-capsule__bar,
+[data-reduce-motion="true"] .cedar-voice-capsule__dot,
+[data-reduce-motion="true"] .cedar-credit-meter__fill,
+[data-reduce-motion="true"] .cedar-segmented-tab,
+[data-reduce-motion="true"] .cedar-attachment-card {
+  animation: none;
+  transition-duration: 0ms;
 }
 
 [data-reduce-motion="true"] *,

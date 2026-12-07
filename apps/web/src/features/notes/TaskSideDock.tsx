@@ -379,8 +379,13 @@ export function TaskSideDock({
   const currentStatusMeta = getTaskStatusPresentation(status, locale);
   const currentPriorityMeta = priority ? getPriorityPresentation(priority, locale) : null;
 
+  const isInlineOverlay = Boolean(className?.includes('cedar-dock-card--inline'));
+
   return (
-    <div key={mode} className={cn('cedar-dock-card cedar-dock-reveal', className)}>
+    <div
+      key={mode}
+      className={cn('cedar-dock-card', !isInlineOverlay && 'cedar-dock-reveal', className)}
+    >
       {mode === 'create' ? (
         <section
           aria-label={copy.createHeading}
@@ -400,6 +405,7 @@ export function TaskSideDock({
                   ref={titleInputRef}
                   type="text"
                   autoComplete="off"
+                  enterKeyHint="next"
                   aria-label={copy.titlePlaceholder}
                   placeholder={copy.titlePlaceholder}
                   value={title}
@@ -454,6 +460,7 @@ export function TaskSideDock({
                   <input
                     type="text"
                     autoComplete="off"
+                    enterKeyHint="done"
                     aria-label={copy.tagAria}
                     placeholder={copy.tagPlaceholder}
                     value={tag}
@@ -534,6 +541,7 @@ export function TaskSideDock({
                       ref={subtaskInputRef}
                       type="text"
                       autoComplete="off"
+                      enterKeyHint="done"
                       aria-label={copy.subtaskPlaceholder}
                       placeholder={copy.subtaskPlaceholder}
                       value={subtaskDraft}

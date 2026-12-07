@@ -22,6 +22,7 @@ import {
   tags,
   user as userTable,
 } from '../../db/schema';
+import { chunkArray } from '../../lib/d1-utils';
 
 export class NotesError extends Error {
   readonly code: ApiErrorCode;
@@ -753,29 +754,31 @@ export class NotesService {
       return result;
     }
 
-    const rows = await this.db
-      .select({
-        noteId: noteTags.noteId,
-        slug: tags.slug,
-      })
-      .from(noteTags)
-      .innerJoin(tags, eq(tags.id, noteTags.tagId))
-      .where(
-        and(
-          eq(noteTags.userId, userId),
-          eq(tags.userId, userId),
-          inArray(noteTags.noteId, [...noteIds]),
-          isNull(tags.deletedAt),
-        ),
-      )
-      .orderBy(asc(tags.slug));
+    for (const noteIdChunk of chunkArray(noteIds)) {
+      const rows = await this.db
+        .select({
+          noteId: noteTags.noteId,
+          slug: tags.slug,
+        })
+        .from(noteTags)
+        .innerJoin(tags, eq(tags.id, noteTags.tagId))
+        .where(
+          and(
+            eq(noteTags.userId, userId),
+            eq(tags.userId, userId),
+            inArray(noteTags.noteId, noteIdChunk),
+            isNull(tags.deletedAt),
+          ),
+        )
+        .orderBy(asc(tags.slug));
 
-    for (const row of rows) {
-      const existing = result.get(row.noteId);
-      if (existing) {
-        existing.push(row.slug);
-      } else {
-        result.set(row.noteId, [row.slug]);
+      for (const row of rows) {
+        const existing = result.get(row.noteId);
+        if (existing) {
+          existing.push(row.slug);
+        } else {
+          result.set(row.noteId, [row.slug]);
+        }
       }
     }
     return result;

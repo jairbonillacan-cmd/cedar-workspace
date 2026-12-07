@@ -1674,10 +1674,12 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     });
   });
 
-  it('renders Day / Week / Agenda tabs and rounded schedule surface on /calendar', () => {
+  it('renders Day / Week / Agenda tabs and rounded schedule surface on /calendar', async () => {
     renderRouteSection('calendar');
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Calendario' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Calendario' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
     expect(screen.getByText('08:00')).toBeInTheDocument();
 

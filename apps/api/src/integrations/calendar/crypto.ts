@@ -119,12 +119,16 @@ export function generateRandomToken(byteLength = 32): string {
   return encodeBase64Url(bytes);
 }
 
+const MIN_ENCRYPTION_KEY_LENGTH = 32;
+
 async function deriveAesGcmKey(
   keyMaterial: string,
   usages: ('encrypt' | 'decrypt')[],
 ): Promise<CryptoKey> {
-  if (!keyMaterial || keyMaterial.trim().length === 0) {
-    throw new CalendarCryptoError('Encryption key material must be non-empty');
+  if (!keyMaterial || keyMaterial.trim().length < MIN_ENCRYPTION_KEY_LENGTH) {
+    throw new CalendarCryptoError(
+      `Encryption key material must be at least ${MIN_ENCRYPTION_KEY_LENGTH} characters`,
+    );
   }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(keyMaterial));
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM', length: 256 }, false, usages);

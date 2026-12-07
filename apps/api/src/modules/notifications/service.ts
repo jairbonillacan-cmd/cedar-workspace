@@ -11,12 +11,14 @@ import {
   type SyncEntityType,
   type UpdateNotificationPreferencesInput,
   UpdateNotificationPreferencesInputSchema,
+  isSafeWebPushEndpoint,
 } from '@cedar/domain';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type CedarDb, createDb } from '../../db/client';
 import { notifications, pushSubscriptions, user } from '../../db/schema';
 import type { AppEnv } from '../../env';
+import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
 import { sendWebPushNotification } from './web-push';
 
 const MS_PER_DAY = 86_400_000;
@@ -31,6 +33,73 @@ const DEFAULT_MORNING_MINUTE = 0;
 const DEFAULT_VAPID_SUBJECT = 'mailto:notifications@cedar.local';
 const RECONCILE_USER_BATCH_LIMIT = 50;
 const DUE_JOBS_BATCH_LIMIT = 50;
+export const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 15;
+
+const PRODUCTION_WEB_PUSH_HOST_EXACT = new Set(['fcm.googleapis.com', 'android.googleapis.com']);
+const PRODUCTION_WEB_PUSH_HOST_SUFFIXES = [
+  '.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.apple.com',
+  '.push.opera.com',
+] as const;
+
+function isAllowedProductionPushHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.+$/, '');
+  if (PRODUCTION_WEB_PUSH_HOST_EXACT.has(normalized)) {
+    return true;
+  }
+  return PRODUCTION_WEB_PUSH_HOST_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+}
+
+function collectOwnOrigins(
+  apiUrl: string | undefined,
+  webUrl: string | undefined,
+  appEnv: string | undefined,
+): Set<string> {
+  const origins = parseAllowedOrigins(webUrl, appEnv);
+  const trimmedApi = apiUrl?.trim();
+  if (trimmedApi) {
+    try {
+      origins.add(new URL(trimmedApi).origin);
+    } catch {
+      // Ignore malformed API_URL.
+    }
+  }
+  return origins;
+}
+
+function assertAllowedPushEndpoint(
+  endpoint: string,
+  options: { appEnv?: string; apiUrl?: string; webUrl?: string },
+): void {
+  if (!isSafeWebPushEndpoint(endpoint)) {
+    throw new NotificationsError(
+      'VALIDATION_ERROR',
+      400,
+      'Push endpoint must be a valid public HTTPS URL',
+    );
+  }
+  const parsed = new URL(endpoint);
+  const ownOrigins = collectOwnOrigins(options.apiUrl, options.webUrl, options.appEnv);
+  if (ownOrigins.has(parsed.origin)) {
+    throw new NotificationsError(
+      'VALIDATION_ERROR',
+      400,
+      'Push endpoint cannot target the application origin',
+    );
+  }
+  if (
+    options.appEnv !== undefined &&
+    resolveAppEnv(options.appEnv) === 'production' &&
+    !isAllowedProductionPushHost(parsed.hostname)
+  ) {
+    throw new NotificationsError(
+      'VALIDATION_ERROR',
+      400,
+      'Push endpoint host is not a supported Web Push provider',
+    );
+  }
+}
 
 const TIME_OF_DAY_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -58,6 +127,9 @@ export interface NotificationsServiceDeps {
   vapidPublicKey?: string;
   vapidPrivateKey?: string;
   vapidSubject?: string;
+  appEnv?: string;
+  apiUrl?: string;
+  webUrl?: string;
   now?: () => Date;
 }
 
@@ -676,9 +748,11 @@ export async function processDueJobsForUser(
            id, user_id, channel_type, endpoint, p256dh_key, auth_key,
            status, last_used_at, created_at, updated_at
          FROM push_subscriptions
-         WHERE user_id = ? AND channel_type = 'web_push' AND status = 'active'`,
+         WHERE user_id = ? AND channel_type = 'web_push' AND status = 'active'
+         ORDER BY updated_at DESC
+         LIMIT ?`,
       )
-      .bind(userId)
+      .bind(userId, MAX_PUSH_SUBSCRIPTIONS_PER_USER)
       .all<RawPushSubscriptionRow>();
 
     let activeSubs = activeSubsResult.results;
@@ -1081,6 +1155,9 @@ export class NotificationsService {
   private readonly d1: D1Database;
   private readonly db: CedarDb;
   private readonly vapidPublicKey: string | null;
+  private readonly appEnv: string | undefined;
+  private readonly apiUrl: string | undefined;
+  private readonly webUrl: string | undefined;
   private readonly now: () => Date;
 
   constructor(deps: NotificationsServiceDeps) {
@@ -1088,6 +1165,9 @@ export class NotificationsService {
     this.db = createDb(deps.d1);
     const trimmedKey = deps.vapidPublicKey?.trim() ?? '';
     this.vapidPublicKey = trimmedKey.length > 0 ? trimmedKey : null;
+    this.appEnv = deps.appEnv;
+    this.apiUrl = deps.apiUrl;
+    this.webUrl = deps.webUrl;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -1243,6 +1323,36 @@ export class NotificationsService {
       });
     }
     const input = parsed.data;
+    assertAllowedPushEndpoint(input.endpoint, {
+      appEnv: this.appEnv,
+      apiUrl: this.apiUrl,
+      webUrl: this.webUrl,
+    });
+
+    const existingForEndpoint = await this.d1
+      .prepare('SELECT id FROM push_subscriptions WHERE user_id = ? AND endpoint = ? LIMIT 1')
+      .bind(userId, input.endpoint)
+      .first<{ id: string }>();
+
+    if (!existingForEndpoint) {
+      const activeCountRow = await this.d1
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM push_subscriptions
+           WHERE user_id = ? AND status = 'active'`,
+        )
+        .bind(userId)
+        .first<{ count: number }>();
+
+      if (Number(activeCountRow?.count ?? 0) >= MAX_PUSH_SUBSCRIPTIONS_PER_USER) {
+        throw new NotificationsError(
+          'VALIDATION_ERROR',
+          400,
+          `Maximum of ${MAX_PUSH_SUBSCRIPTIONS_PER_USER} active push subscriptions reached`,
+        );
+      }
+    }
+
     const nowIso = this.now().toISOString();
     const subscriptionId = crypto.randomUUID();
 

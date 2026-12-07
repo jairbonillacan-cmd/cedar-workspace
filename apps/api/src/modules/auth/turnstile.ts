@@ -1,24 +1,63 @@
 import type { AppEnv } from '../../env';
-import { resolveAppEnv } from '../../middleware/security';
+import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
 
 export const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const TURNSTILE_DUMMY_ALWAYS_PASS_SECRET = '1x0000000000000000000000000000000AA';
 export const TURNSTILE_DUMMY_ALWAYS_FAIL_SECRET = '2x0000000000000000000000000000000AA';
+export const TURNSTILE_MAX_TOKEN_LENGTH = 2_048;
+const TURNSTILE_FETCH_TIMEOUT_MS = 10_000;
 
 export type TurnstileFetch = (
   input: string | URL | Request,
   init?: RequestInit,
 ) => Promise<Response>;
 
-type TurnstileEnv = Partial<Pick<AppEnv, 'APP_ENV' | 'TURNSTILE_SECRET_KEY'>>;
+type TurnstileEnv = Partial<
+  Pick<AppEnv, 'APP_ENV' | 'TURNSTILE_SECRET_KEY' | 'WEB_URL' | 'API_URL'>
+>;
 
-function isTurnstileSuccessPayload(payload: unknown): boolean {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    'success' in payload &&
-    payload.success === true
-  );
+function extractAllowedTurnstileHostnames(env: TurnstileEnv): Set<string> {
+  const hostnames = new Set<string>();
+  const origins = parseAllowedOrigins(env.WEB_URL, env.APP_ENV);
+  for (const origin of origins) {
+    try {
+      hostnames.add(new URL(origin).hostname.toLowerCase());
+    } catch {
+      // Ignore invalid origin entries.
+    }
+  }
+  const apiUrl = env.API_URL?.trim();
+  if (apiUrl) {
+    try {
+      hostnames.add(new URL(apiUrl).hostname.toLowerCase());
+    } catch {
+      // Ignore invalid API_URL.
+    }
+  }
+  return hostnames;
+}
+
+function isTurnstileSuccessPayload(
+  payload: unknown,
+  allowedHostnames: ReadonlySet<string>,
+  enforceHostname: boolean,
+): boolean {
+  if (typeof payload !== 'object' || payload === null || !('success' in payload)) {
+    return false;
+  }
+  if (payload.success !== true) {
+    return false;
+  }
+  if (enforceHostname && allowedHostnames.size > 0) {
+    const rawHostname =
+      'hostname' in payload && typeof payload.hostname === 'string'
+        ? payload.hostname.trim().toLowerCase()
+        : '';
+    if (rawHostname.length === 0 || !allowedHostnames.has(rawHostname)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -40,7 +79,7 @@ export async function verifyTurnstile(
     return appEnv === 'development';
   }
 
-  if (normalizedToken.length === 0) {
+  if (normalizedToken.length === 0 || normalizedToken.length > TURNSTILE_MAX_TOKEN_LENGTH) {
     return false;
   }
 
@@ -62,12 +101,17 @@ export async function verifyTurnstile(
   }
 
   try {
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(TURNSTILE_FETCH_TIMEOUT_MS)
+        : undefined;
     const response = await fetchImpl(TURNSTILE_SITEVERIFY_URL, {
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
       },
       body: formBody.toString(),
+      ...(signal !== undefined ? { signal } : {}),
     });
 
     if (!response.ok) {
@@ -75,7 +119,11 @@ export async function verifyTurnstile(
     }
 
     const payload: unknown = await response.json();
-    return isTurnstileSuccessPayload(payload);
+    const allowedHostnames = extractAllowedTurnstileHostnames(env);
+    const enforceHostname =
+      appEnv === 'production' ||
+      (appEnv !== 'development' && secretKey !== TURNSTILE_DUMMY_ALWAYS_PASS_SECRET);
+    return isTurnstileSuccessPayload(payload, allowedHostnames, enforceHostname);
   } catch {
     return false;
   }

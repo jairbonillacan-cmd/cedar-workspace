@@ -1,4 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
+import './DateTimePickers.css';
 import { Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
 import {
@@ -769,10 +770,14 @@ export function TimePickerPopover({
   // Unwrap cumulative hand rotation so the dial always rotates via the shortest arc
   const targetAngle = dialMode === 'hour' ? (hour12 % 12) * 30 : minute * 6;
   const handAngleRef = useRef(targetAngle);
+  const dialRectRef = useRef<DOMRect | null>(null);
   const previousAngle = handAngleRef.current;
   const delta = ((((targetAngle - previousAngle) % 360) + 540) % 360) - 180;
   const handAngleDeg = previousAngle + delta;
-  handAngleRef.current = handAngleDeg;
+
+  useEffect(() => {
+    handAngleRef.current = handAngleDeg;
+  }, [handAngleDeg]);
 
   const activeRadius = dialMode === 'hour' ? OUTER_RING_RADIUS : INNER_RING_RADIUS;
   const tipRadius = dialMode === 'hour' ? 18 : 15;
@@ -780,8 +785,9 @@ export function TimePickerPopover({
 
   const pointerMetrics = (
     event: ReactPointerEvent<SVGSVGElement>,
+    cachedBox?: DOMRect | null,
   ): { readonly angleDeg: number; readonly distRatio: number } => {
-    const box = event.currentTarget.getBoundingClientRect();
+    const box = cachedBox ?? event.currentTarget.getBoundingClientRect();
     const cx = box.left + box.width / 2;
     const cy = box.top + box.height / 2;
     const dx = event.clientX - cx;
@@ -816,7 +822,9 @@ export function TimePickerPopover({
       return;
     }
     clearAutoAdvance();
-    const { angleDeg, distRatio } = pointerMetrics(event);
+    const box = event.currentTarget.getBoundingClientRect();
+    dialRectRef.current = box;
+    const { angleDeg, distRatio } = pointerMetrics(event, box);
     // Allow direct tap on the inner ring while in hour mode (and vice versa)
     const nextMode: DialMode = distRatio < 0.62 ? 'minute' : distRatio > 0.72 ? 'hour' : dialMode;
     if (nextMode !== dialMode) {
@@ -844,7 +852,7 @@ export function TimePickerPopover({
         hasDraggedRef.current = true;
       }
     }
-    const { angleDeg } = pointerMetrics(event);
+    const { angleDeg } = pointerMetrics(event, dialRectRef.current);
     applyAngle(angleDeg, dialMode, hasDraggedRef.current);
   };
 
@@ -852,6 +860,7 @@ export function TimePickerPopover({
     if (!isScrubbing) {
       return;
     }
+    dialRectRef.current = null;
     setIsScrubbing(false);
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);

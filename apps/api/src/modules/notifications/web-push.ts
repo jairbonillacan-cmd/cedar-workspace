@@ -1,3 +1,6 @@
+import { isSafeWebPushEndpoint } from '@cedar/domain';
+
+const WEB_PUSH_FETCH_TIMEOUT_MS = 5_000;
 const TEXT_ENCODER = new TextEncoder();
 
 const DEFAULT_TTL_SECONDS = 86_400;
@@ -410,12 +413,12 @@ export async function sendWebPushNotification(
     };
   }
 
-  if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') {
+  if (!isSafeWebPushEndpoint(endpointUrl.toString())) {
     return {
       ok: false,
       gone: false,
       status: 0,
-      error: 'Push endpoint must use HTTP or HTTPS',
+      error: 'Push endpoint must be a public HTTPS URL',
     };
   }
 
@@ -465,9 +468,15 @@ export async function sendWebPushNotification(
 
   const fetchImpl = input.fetch ?? fetch;
   try {
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(WEB_PUSH_FETCH_TIMEOUT_MS)
+        : undefined;
     const response = await fetchImpl(endpointUrl.toString(), {
       method: 'POST',
       headers,
+      redirect: 'error',
+      ...(signal !== undefined ? { signal } : {}),
       ...(body !== undefined ? { body } : {}),
     });
 

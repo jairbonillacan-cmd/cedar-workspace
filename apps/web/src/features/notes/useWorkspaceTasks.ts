@@ -524,6 +524,7 @@ export function readStoredWorkspaceTasks(userId: string): WorkspaceTaskItem[] {
 export function writeStoredWorkspaceTasks(
   userId: string,
   tasks: readonly WorkspaceTaskItem[],
+  sourceId?: symbol,
 ): void {
   if (typeof window === 'undefined') {
     return;
@@ -531,7 +532,9 @@ export function writeStoredWorkspaceTasks(
   const key = buildTasksStorageKey(userId);
   try {
     window.localStorage.setItem(key, JSON.stringify(tasks));
-    window.dispatchEvent(new CustomEvent(TASKS_SYNC_EVENT, { detail: { key } }));
+    window.dispatchEvent(
+      new CustomEvent(TASKS_SYNC_EVENT, { detail: { key, sourceId, items: tasks } }),
+    );
   } catch {
     // Ignore storage write errors in restricted browsing modes.
   }
@@ -554,6 +557,8 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   );
 
   const mountedRef = useRef(true);
+  const instanceIdRef = useRef<symbol>(Symbol('useWorkspaceTasks'));
+  const lastHydratedUserIdRef = useRef(userId);
   const activeUserIdRef = useRef(userId);
   activeUserIdRef.current = userId;
   const isRemoteEnabledRef = useRef(isRemoteEnabled);
@@ -572,6 +577,10 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   }, []);
 
   useEffect(() => {
+    if (lastHydratedUserIdRef.current === userId) {
+      return;
+    }
+    lastHydratedUserIdRef.current = userId;
     taskIdAliasRef.current.clear();
     subtaskIdAliasRef.current.clear();
     deletedTaskIdsRef.current.clear();
@@ -589,9 +598,20 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
     };
     const handleInternalSync = (event: Event) => {
-      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly sourceId?: symbol;
+          readonly items?: readonly WorkspaceTaskItem[];
+        }>
+      ).detail;
+      if (detail?.sourceId === instanceIdRef.current) {
+        return;
+      }
       if (!detail?.key || detail.key === storageKey) {
-        setAllTasks(readStoredWorkspaceTasks(userId));
+        setAllTasks(
+          Array.isArray(detail?.items) ? [...detail.items] : readStoredWorkspaceTasks(userId),
+        );
       }
     };
 
@@ -611,7 +631,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       const current = readStoredWorkspaceTasks(targetUserId);
       const deduped = dedupeTasks(updater(current));
       setAllTasks(deduped);
-      writeStoredWorkspaceTasks(targetUserId, deduped);
+      writeStoredWorkspaceTasks(targetUserId, deduped, instanceIdRef.current);
       return deduped;
     },
     [],

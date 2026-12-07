@@ -72,6 +72,7 @@ export {
   PushSubscriptionInputSchema,
   PushSubscriptionSummarySchema,
   UpdateNotificationPreferencesInputSchema,
+  isSafeWebPushEndpoint,
 } from './notifications';
 export type {
   AccountDeleteResult,
@@ -148,6 +149,7 @@ export {
   PresignAttachmentInputSchema,
   PresignAttachmentResponseSchema,
   UpdateNoteInputSchema,
+  canonicalizeAllowedMimeType,
   getMaxAttachmentBytes,
   isAllowedMimeType,
 } from './notes';

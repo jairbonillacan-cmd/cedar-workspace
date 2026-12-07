@@ -60,8 +60,6 @@ export function Checkbox({
   const [uncontrolledChecked, setUncontrolledChecked] = useState(defaultChecked);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const checkPathRef = useRef<SVGPathElement | null>(null);
-  const dashPathRef = useRef<SVGPathElement | null>(null);
 
   const isChecked = isControlled ? checked : uncontrolledChecked;
   const visualState = indeterminate ? 'indeterminate' : isChecked ? 'checked' : 'unchecked';
@@ -73,20 +71,6 @@ export function Checkbox({
       inputRef.current.indeterminate = indeterminate;
     }
   }, [indeterminate]);
-
-  useEffect(() => {
-    const checkPath = checkPathRef.current;
-    if (checkPath && typeof checkPath.getTotalLength === 'function') {
-      const length = Math.ceil(checkPath.getTotalLength()) + 1;
-      checkPath.style.setProperty('--cedar-check-len', String(length));
-    }
-
-    const dashPath = dashPathRef.current;
-    if (dashPath && typeof dashPath.getTotalLength === 'function') {
-      const length = Math.ceil(dashPath.getTotalLength()) + 1;
-      dashPath.style.setProperty('--cedar-dash-len', String(length));
-    }
-  }, []);
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const nextChecked = event.currentTarget.checked;
@@ -138,8 +122,8 @@ export function Checkbox({
           focusable="false"
         >
           <path
-            ref={checkPathRef}
             d="M2.2 6.3L4.9 9L9.8 3.2"
+            pathLength={1}
             stroke="currentColor"
             strokeWidth="1.75"
             strokeLinecap="round"
@@ -147,8 +131,8 @@ export function Checkbox({
             className="cedar-check-draw cedar-checkbox-mark"
           />
           <path
-            ref={dashPathRef}
             d="M2.75 6H9.25"
+            pathLength={1}
             stroke="currentColor"
             strokeWidth="1.75"
             strokeLinecap="round"

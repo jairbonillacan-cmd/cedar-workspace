@@ -60,9 +60,9 @@
     width: min(22.5rem, calc(100vw - var(--space-6)));
     max-width: calc(100vw - var(--space-6));
     padding: 0;
-    border-radius: var(--radius-card);
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
+    border-radius: var(--radius-modal, 2rem);
+    border: 1px solid var(--border-pane, var(--border-strong));
+    background-color: var(--bg-canvas, var(--bg-surface));
     color: var(--text-primary);
     box-shadow: var(--shadow-modal);
     overflow: hidden;
@@ -487,6 +487,11 @@
 
   /* ── Coarse pointer touch targets (44px min) ──────────────────── */
   @media (pointer: coarse) {
+    .cedar-notifications-trigger {
+      min-width: var(--tap-target-min);
+      min-height: var(--tap-target-min);
+    }
+
     .cedar-notifications__mark-all {
       min-height: var(--tap-target-min);
       padding-inline: var(--space-3);

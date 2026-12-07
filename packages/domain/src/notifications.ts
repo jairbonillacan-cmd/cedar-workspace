@@ -34,9 +34,71 @@ export type NotificationItem = z.infer<typeof NotificationItemSchema>;
 export const PushChannelTypeSchema = z.enum(['web_push', 'expo', 'tauri']);
 export type PushChannelType = z.infer<typeof PushChannelTypeSchema>;
 
+const IPV4_LITERAL_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const BLOCKED_PUSH_HOST_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.home.arpa',
+  '.lan',
+] as const;
+
+/**
+ * Validates that a Web Push subscription endpoint uses HTTPS on the default port (443)
+ * and does not target loopback, IP literals, private/internal domains, or embedded credentials.
+ */
+export function isSafeWebPushEndpoint(rawEndpoint: string): boolean {
+  const trimmed = rawEndpoint.trim();
+  if (trimmed.length === 0 || trimmed.length > 2_048) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return false;
+  }
+  if (parsed.port.length > 0 && parsed.port !== '443') {
+    return false;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (host.length === 0 || !host.includes('.')) {
+    return false;
+  }
+  // Reject IPv6 brackets, colons, IPv4 literals, and integer/hex IP encodings.
+  if (host.includes(':') || host.startsWith('[') || IPV4_LITERAL_REGEX.test(host)) {
+    return false;
+  }
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return false;
+  }
+  if (
+    host === 'localhost' ||
+    host === 'metadata.google.internal' ||
+    BLOCKED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export const PushSubscriptionInputSchema = z.object({
   channelType: PushChannelTypeSchema.optional().default('web_push'),
-  endpoint: z.string().url().max(2_048),
+  endpoint: z
+    .string()
+    .trim()
+    .url()
+    .max(2_048)
+    .refine(isSafeWebPushEndpoint, 'Push endpoint must be a public HTTPS URL'),
   p256dh: z.string().trim().min(16).max(512).nullable().optional(),
   auth: z.string().trim().min(8).max(256).nullable().optional(),
   userAgent: z.string().trim().max(512).nullable().optional(),

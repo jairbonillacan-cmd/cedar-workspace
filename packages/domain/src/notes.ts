@@ -23,6 +23,8 @@ export type AttachmentUploadStatus = z.infer<typeof AttachmentUploadStatusSchema
 export const ATTACHMENT_LIMITS = {
   MAX_VOICE_SECONDS: 300,
   MAX_IMAGES_PER_NOTE: 3,
+  MAX_AUDIO_PER_NOTE: 2,
+  MAX_PDFS_PER_NOTE: 3,
   MAX_IMAGE_DIMENSION_PX: 1600,
   MAX_IMAGE_BYTES: 5 * 1024 * 1024,
   MAX_PDF_BYTES: 10 * 1024 * 1024,
@@ -58,14 +60,36 @@ export function getMaxAttachmentBytes(kind: AttachmentKind): number {
   }
 }
 
-export function isAllowedMimeType(kind: AttachmentKind, mimeType: string): boolean {
+const SAFE_AUDIO_CODEC_PARAM_REGEX = /^codecs=[a-z0-9._,-]{1,48}$/;
+
+export function canonicalizeAllowedMimeType(kind: AttachmentKind, mimeType: string): string | null {
   const normalized = mimeType.trim().toLowerCase().replace(/\s+/g, '');
+  if (normalized.length === 0 || /[\r\n]/.test(normalized)) {
+    return null;
+  }
   const allowedList: readonly string[] = ALLOWED_MIME_TYPES[kind];
   if (allowedList.includes(normalized)) {
-    return true;
+    return normalized;
   }
-  const baseMime = normalized.split(';')[0];
-  return baseMime !== undefined && allowedList.includes(baseMime);
+  if (kind !== 'audio') {
+    return null;
+  }
+  const parts = normalized.split(';');
+  const baseMime = parts[0];
+  if (!baseMime || !allowedList.includes(baseMime)) {
+    return null;
+  }
+  if (parts.length === 1) {
+    return baseMime;
+  }
+  if (parts.length === 2 && SAFE_AUDIO_CODEC_PARAM_REGEX.test(parts[1] ?? '')) {
+    return `${baseMime};${parts[1]}`;
+  }
+  return null;
+}
+
+export function isAllowedMimeType(kind: AttachmentKind, mimeType: string): boolean {
+  return canonicalizeAllowedMimeType(kind, mimeType) !== null;
 }
 
 export const NoteAttachmentSchema = z.object({

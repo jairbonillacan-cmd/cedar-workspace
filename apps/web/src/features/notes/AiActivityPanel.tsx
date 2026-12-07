@@ -276,11 +276,13 @@ export function AiActivityPanel({
     [locale],
   );
 
+  const isInlineOverlay = Boolean(className?.includes('cedar-dock-card--inline'));
+
   return (
     <section
       aria-labelledby={headingId}
       data-testid="ai-activity-panel"
-      className={cn('cedar-ai-activity cedar-dock-reveal', className)}
+      className={cn('cedar-ai-activity', !isInlineOverlay && 'cedar-dock-reveal', className)}
     >
       <div className="cedar-ai-activity__ambient" aria-hidden="true" />
       <header className="cedar-ai-activity__header">

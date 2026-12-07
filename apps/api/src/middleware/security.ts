@@ -235,8 +235,34 @@ export const csrfProtectionMiddleware: MiddlewareHandler<AppContextEnv> = async 
   await next();
 };
 
+export const SPA_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://challenges.cloudflare.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: data:",
+  "font-src 'self' data:",
+  "connect-src 'self' wss: https://challenges.cloudflare.com",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "frame-src 'self' https://challenges.cloudflare.com",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+export const API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
+export const HSTS_HEADER_VALUE = 'max-age=31536000; includeSubDomains';
+export const PERMISSIONS_POLICY_VALUE = 'camera=(), geolocation=(), payment=()';
+
+function isHttpsRequest(requestUrl: string): boolean {
+  return requestUrl.startsWith('https://');
+}
+
 /**
  * Attaches baseline defensive security headers to every non-101 HTTP response.
+ * Preserves stricter response-specific `Content-Security-Policy` headers (e.g. sandboxed attachments).
  */
 export const securityHeadersMiddleware: MiddlewareHandler<AppContextEnv> = async (c, next) => {
   await next();
@@ -248,5 +274,15 @@ export const securityHeadersMiddleware: MiddlewareHandler<AppContextEnv> = async
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('X-Frame-Options', 'DENY');
   c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-  c.header('Permissions-Policy', 'camera=(), geolocation=(), payment=()');
+  c.header('Permissions-Policy', PERMISSIONS_POLICY_VALUE);
+  c.header('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  c.header('Cross-Origin-Resource-Policy', 'same-origin');
+
+  if (!c.res.headers.has('Content-Security-Policy')) {
+    c.header('Content-Security-Policy', API_CONTENT_SECURITY_POLICY);
+  }
+
+  if (isHttpsRequest(c.req.url) || resolveAppEnv(c.env?.APP_ENV) !== 'development') {
+    c.header('Strict-Transport-Security', HSTS_HEADER_VALUE);
+  }
 };

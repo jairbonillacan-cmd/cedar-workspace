@@ -29,9 +29,9 @@
     padding: 0;
     width: min(36rem, calc(100vw - 2rem));
     max-height: min(32rem, calc(100dvh - 4rem));
-    border-radius: 1rem;
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
+    border-radius: var(--radius-modal, 2.25rem);
+    border: 1px solid var(--border-pane, var(--border-strong));
+    background-color: var(--bg-canvas, var(--bg-surface));
     color: var(--text-primary);
     box-shadow: var(--shadow-modal);
     font-family: var(--font-sans);
@@ -51,6 +51,10 @@
     padding-inline: var(--space-4);
     border-bottom: 1px solid var(--border-subtle);
     flex-shrink: 0;
+  }
+
+  .cedar-cmdk__header:has(.cedar-cmdk__input:focus-visible) {
+    box-shadow: inset 0 -2px 0 0 var(--accent);
   }
 
   .cedar-cmdk__search-icon {

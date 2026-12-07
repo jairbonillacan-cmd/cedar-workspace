@@ -59,7 +59,7 @@ import {
 import { useAuth } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
-import { addDaysToDateIso, toLocalDateIso } from '../calendar';
+import { addDaysToDateIso, toLocalDateIso } from '../calendar/useWorkspaceEvents';
 import { AiSelectionBar, type SelectionAnchorRect } from './AiSelectionBar';
 import { NoteCaretFeedback } from './NoteCaretFeedback';
 import {
@@ -88,7 +88,12 @@ import {
   getVoiceRecorderErrorMessage,
   useVoiceRecorder,
 } from './useVoiceRecorder';
-import { useWorkspaceTasks } from './useWorkspaceTasks';
+import {
+  type CreateWorkspaceTaskInput,
+  type WorkspaceTaskItem,
+  readStoredWorkspaceTasks,
+  writeStoredWorkspaceTasks,
+} from './useWorkspaceTasks';
 
 export interface NoteEditorNotice {
   readonly title: string;
@@ -127,6 +132,9 @@ export interface NoteEditorProps {
   readonly onAttachImages: (noteId: string, files: readonly File[] | FileList) => Promise<void>;
   readonly onAttachPdf: (noteId: string, file: File) => Promise<void>;
   readonly onRemoveAttachment: (noteId: string, attachmentId: string) => Promise<void>;
+  readonly onQuickAddTask?: (
+    input: CreateWorkspaceTaskInput,
+  ) => WorkspaceTaskItem | null | undefined;
   readonly onVoiceLimitWarning?: () => void;
   readonly onNotify?: (notice: NoteEditorNotice) => void;
 }
@@ -416,6 +424,7 @@ export function NoteEditor({
   onAttachImages,
   onAttachPdf,
   onRemoveAttachment,
+  onQuickAddTask,
   onVoiceLimitWarning,
   onNotify,
 }: NoteEditorProps): ReactNode {
@@ -423,7 +432,45 @@ export function NoteEditor({
   const { user, isAuthenticated, refreshCredits } = useAuth();
   const apiClient = useApiClient();
   const userId = user?.id ?? 'local';
-  const { addTask } = useWorkspaceTasks(userId);
+  const addTask = useCallback(
+    (input: CreateWorkspaceTaskInput): void => {
+      if (onQuickAddTask) {
+        onQuickAddTask(input);
+        return;
+      }
+      const now = new Date().toISOString();
+      const fallbackTask: WorkspaceTaskItem = {
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title: input.title.trim(),
+        description: input.description?.trim() ? input.description.trim() : null,
+        notes: input.notes?.trim() ? input.notes.trim() : null,
+        noteId: input.noteId ?? null,
+        status: input.status ?? 'pending',
+        priority: input.priority ?? null,
+        dueLabel: input.dueLabel ?? null,
+        dueTime: input.dueTime ?? null,
+        tag: input.tag ?? null,
+        sourceQuote: input.sourceQuote ?? null,
+        archived: false,
+        subtasks: (input.subtaskTitles ?? [])
+          .map((sub) => sub.trim())
+          .filter(Boolean)
+          .map((subTitle, idx) => ({
+            id: `sub-${Date.now()}-${idx}`,
+            title: subTitle,
+            completed: false,
+          })),
+        createdAt: now,
+        updatedAt: now,
+      };
+      const existing = readStoredWorkspaceTasks(userId);
+      writeStoredWorkspaceTasks(userId, [fallbackTask, ...existing]);
+    },
+    [onQuickAddTask, userId],
+  );
   const attachmentsHeadingId = useId();
   const editorRegionId = useId();
 
@@ -464,6 +511,9 @@ export function NoteEditor({
 
   const pendingQuickActionRef = useRef<SelectionQuickActionType | null>(null);
   pendingQuickActionRef.current = pendingQuickAction;
+  const selectionStateRef = useRef(selectionState);
+  selectionStateRef.current = selectionState;
+  const scrollSyncRafRef = useRef<number | null>(null);
   const isRefreshingDecorationsRef = useRef(false);
   const syncSelectionRef = useRef<() => void>(() => undefined);
 
@@ -667,10 +717,14 @@ export function NoteEditor({
     note?.id,
   ]);
 
-  const inlineQuoteMatched =
-    highlightedQuote !== null && editor !== null && !editor.isDestroyed
-      ? hasInlineQuoteMatch(editor.state.doc, highlightedQuote)
-      : false;
+  const editorDoc = editor !== null && !editor.isDestroyed ? editor.state.doc : null;
+  const inlineQuoteMatched = useMemo(
+    () =>
+      highlightedQuote !== null && editorDoc !== null
+        ? hasInlineQuoteMatch(editorDoc, highlightedQuote)
+        : false,
+    [editorDoc, highlightedQuote],
+  );
 
   // Keep aria-label synced when locale changes
   useEffect(() => {
@@ -772,6 +826,32 @@ export function NoteEditor({
       return { text: selectedText, anchorRect };
     });
   }, [editor]);
+
+  const handleCanvasScroll = useCallback(() => {
+    if (selectionStateRef.current === null) {
+      return;
+    }
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      syncEditorSelection();
+      return;
+    }
+    if (scrollSyncRafRef.current !== null) {
+      return;
+    }
+    scrollSyncRafRef.current = window.requestAnimationFrame(() => {
+      scrollSyncRafRef.current = null;
+      syncEditorSelection();
+    });
+  }, [syncEditorSelection]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSyncRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(scrollSyncRafRef.current);
+        scrollSyncRafRef.current = null;
+      }
+    };
+  }, []);
 
   syncSelectionRef.current = syncEditorSelection;
 
@@ -1778,7 +1858,7 @@ export function NoteEditor({
         className="cedar-note-canvas cedar-scroll-contain"
         data-testid="note-canvas"
         onMouseDown={handleCanvasSurfaceClick}
-        onScroll={syncEditorSelection}
+        onScroll={handleCanvasScroll}
       >
         {isInitialLoading ? (
           <div

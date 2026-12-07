@@ -56,6 +56,9 @@ interface RenderedToastEntry {
 }
 
 function getExitDurationMs(): number {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
+    return TOAST_REDUCED_EXIT_MS;
+  }
   if (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&

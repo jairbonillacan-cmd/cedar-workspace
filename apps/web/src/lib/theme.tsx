@@ -292,6 +292,11 @@ export function applyThemeToDocument(
   root.dataset.theme = resolvedTheme;
   upsertMetaTag(doc, 'theme-color', THEME_COLORS[resolvedTheme]);
   upsertMetaTag(doc, 'color-scheme', mode === 'system' ? 'light dark' : resolvedTheme);
+  upsertMetaTag(
+    doc,
+    'apple-mobile-web-app-status-bar-style',
+    resolvedTheme === 'dark' ? 'black-translucent' : 'default',
+  );
 
   if (isSwitching) {
     // Force a synchronous style recalc while transitions are frozen so every surface flips atomically.

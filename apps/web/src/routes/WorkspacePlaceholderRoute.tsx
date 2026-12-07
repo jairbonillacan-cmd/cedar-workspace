@@ -33,6 +33,8 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useId,
@@ -43,7 +45,6 @@ import {
 import { RollingNumber } from '../components/RollingNumber';
 import { LiquidMorphOverlay } from '../components/morph';
 import { morphListItemMotion } from '../components/morph-motion';
-import { CalendarWorkspace } from '../features/calendar';
 import '../features/notes/NotesWorkspace.css';
 import { TaskDetailModal } from '../features/notes/TaskDetailModal';
 import { type TaskDockMode, TaskSideDock } from '../features/notes/TaskSideDock';
@@ -58,7 +59,13 @@ import {
   getTaskStatusPresentation,
   priorityRank,
   useWorkspaceTasks,
-} from '../features/notes/TasksSidePanel';
+} from '../features/notes/useWorkspaceTasks';
+
+const LazyCalendarWorkspace = lazy(() =>
+  import('../features/calendar/CalendarWorkspace').then((module) => ({
+    default: module.CalendarWorkspace,
+  })),
+);
 import { type WorkspaceInMindItem, useInMindItems } from '../features/notes/useInMindItems';
 import {
   type UndoableTaskNotice,
@@ -942,6 +949,7 @@ function TasksRouteView(): ReactNode {
                   id={inMindInputId}
                   type="text"
                   autoComplete="off"
+                  enterKeyHint="done"
                   placeholder={copy.inMindPlaceholder}
                   value={inMindDraft}
                   className="cedar-in-mind-capture__input"
@@ -1155,14 +1163,13 @@ function TasksRouteView(): ReactNode {
           )}
         </div>
 
-        {/* ── Floating 32px Liquid Morph Overlay anchored to the top-right triggers ── */}
+        {/* ── Floating 38px Liquid Morph Overlay anchored to the top-right triggers ── */}
         <LiquidMorphOverlay
           open={activeDock !== null}
           morphKey={activeDock}
           onClose={() => setActiveDock(null)}
           triggerEl={activeDockTriggerEl}
           hostRef={tasksMainRef}
-          targetRadius={32}
         >
           <TaskSideDock
             mode={activeDock}
@@ -1221,7 +1228,11 @@ export default function WorkspacePlaceholderRoute({
   }
 
   if (section === 'calendar') {
-    return <CalendarWorkspace />;
+    return (
+      <Suspense fallback={null}>
+        <LazyCalendarWorkspace />
+      </Suspense>
+    );
   }
 
   return (

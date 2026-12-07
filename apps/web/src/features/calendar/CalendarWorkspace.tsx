@@ -44,7 +44,6 @@ import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { useI18n } from '../../lib/i18n';
 import { type RouterContextValue, useRouter } from '../../lib/router';
 import { CalendarPickerSurface, TimePickerPopover } from '../notes/DateTimePickers';
-import '../notes/NotesWorkspace.css';
 import { type WorkspaceTaskItem, useWorkspaceTasks } from '../notes/useWorkspaceTasks';
 import './CalendarWorkspace.css';
 import {
@@ -808,12 +807,13 @@ export function CalendarWorkspace({
   );
 
   const scheduledTasks = useMemo<readonly ScheduledTaskEntry[]>(() => {
+    const referenceDate = parseLocalDateIso(todayIso) ?? new Date();
     const entries: ScheduledTaskEntry[] = [];
     for (const task of tasks) {
       if (!task.dueLabel || !task.dueTime) {
         continue;
       }
-      const dateIso = resolveTaskDueDateIso(task.dueLabel, now);
+      const dateIso = resolveTaskDueDateIso(task.dueLabel, referenceDate);
       const parsedTime = parseTaskTime(task.dueTime);
       if (!dateIso || !parsedTime) {
         continue;
@@ -829,7 +829,7 @@ export function CalendarWorkspace({
       });
     }
     return entries;
-  }, [now, tasks]);
+  }, [todayIso, tasks]);
 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, WorkspaceCalendarEvent[]>();
@@ -1700,6 +1700,7 @@ export function CalendarWorkspace({
                         ref={titleInputRef}
                         type="text"
                         autoComplete="off"
+                        enterKeyHint="next"
                         aria-label={copy.titlePlaceholder}
                         placeholder={copy.titlePlaceholder}
                         value={draft.title}
@@ -1715,6 +1716,7 @@ export function CalendarWorkspace({
                         <input
                           type="text"
                           autoComplete="off"
+                          enterKeyHint="done"
                           aria-label={copy.locationPlaceholder}
                           placeholder={copy.locationPlaceholder}
                           value={draft.location}

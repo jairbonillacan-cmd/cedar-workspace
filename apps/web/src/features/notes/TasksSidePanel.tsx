@@ -31,7 +31,10 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   type CSSProperties,
   type FormEvent,
+  type MutableRefObject,
   type ReactNode,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -52,12 +55,17 @@ import {
   snapMinuteToQuarter,
   toLocalDateIso,
   useWorkspaceEvents,
-} from '../calendar';
-import { AgentAssistantPanel } from './AgentAssistantPanel';
-import { AiActivityPanel } from './AiActivityPanel';
+} from '../calendar/useWorkspaceEvents';
 import { type AcceptedProposalsBundle, AiProposalTray } from './AiProposalTray';
 import { TaskDetailModal } from './TaskDetailModal';
 import { type TaskDockMode, TaskSideDock } from './TaskSideDock';
+
+const LazyAgentAssistantPanel = lazy(() =>
+  import('./AgentAssistantPanel').then((module) => ({ default: module.AgentAssistantPanel })),
+);
+const LazyAiActivityPanel = lazy(() =>
+  import('./AiActivityPanel').then((module) => ({ default: module.AiActivityPanel })),
+);
 import {
   AI_ACTIVITY_EVENTS,
   type LocalAiActivityEntry,
@@ -79,6 +87,7 @@ import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import { useInMindItems } from './useInMindItems';
 import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
 import {
+  type CreateWorkspaceTaskInput,
   type TasksFilterValue,
   type TasksGroupBy,
   type TasksSortBy,
@@ -209,6 +218,9 @@ export interface TasksSidePanelProps {
   readonly feedbackHandlerRef?: React.MutableRefObject<
     ((instruction: string) => Promise<void>) | null
   >;
+  readonly addTaskHandlerRef?: MutableRefObject<
+    ((input: CreateWorkspaceTaskInput) => WorkspaceTaskItem | null) | null
+  >;
   readonly onAiAnalyzingChange?: (analyzing: boolean) => void;
   readonly onSubmittingCaretFeedbackChange?: (submitting: boolean) => void;
   readonly onLinkedItemsChange?: (items: readonly LinkedSourceQuoteItem[]) => void;
@@ -239,6 +251,7 @@ export function TasksSidePanel({
   focusedTaskSignal = null,
   blurFlushSignal = 0,
   feedbackHandlerRef,
+  addTaskHandlerRef,
   onAiAnalyzingChange,
   onSubmittingCaretFeedbackChange,
   onLinkedItemsChange,
@@ -292,6 +305,18 @@ export function TasksSidePanel({
     restoreTask,
     notify: onNotify,
   });
+
+  useEffect(() => {
+    if (!addTaskHandlerRef) {
+      return;
+    }
+    addTaskHandlerRef.current = addTask;
+    return () => {
+      if (addTaskHandlerRef.current === addTask) {
+        addTaskHandlerRef.current = null;
+      }
+    };
+  }, [addTask, addTaskHandlerRef]);
 
   const [activeDock, setActiveDock] = useState<PanelDockMode>(null);
   const panelRef = useRef<HTMLElement | null>(null);
@@ -2047,91 +2072,92 @@ export function TasksSidePanel({
         </div>
       </div>
 
-      {/* ── True Trigger-to-Modal Floating 32px Liquid Morph Overlay ── */}
+      {/* ── True Trigger-to-Modal Floating 38px Liquid Morph Overlay ── */}
       <LiquidMorphOverlay
         open={activeDock !== null}
         morphKey={activeDock}
         onClose={() => setActiveDock(null)}
         triggerEl={activeDockTriggerEl}
         hostRef={panelRef}
-        targetRadius={32}
       >
-        {activeDock === 'ai-activity' ? (
-          <AiActivityPanel
-            entries={aiActivityEntries}
-            credits={credits}
-            aiSyncMode={aiSyncMode}
-            onAiSyncModeChange={onAiSyncModeChange}
-            locale={locale}
-            onClose={() => setActiveDock(null)}
-            onViewCreditDetails={
-              router
-                ? () => {
-                    setActiveDock(null);
-                    router.push('/settings', { query: { tab: 'credits' } });
-                  }
-                : undefined
-            }
-            onClearLocalHistory={handleClearAiActivity}
-            className="cedar-dock-card--inline"
-          />
-        ) : activeDock === 'agent' ? (
-          <AgentAssistantPanel
-            activeNote={activeNote}
-            tasks={tasks}
-            apiBaseUrl={apiClient.baseUrl}
-            isAuthenticated={isAuthenticated}
-            isOnline={resolvedIsOnline}
-            locale={locale}
-            onExecuteActions={handleExecuteAgentActions}
-            onRecordActivity={(meta) => {
-              appendLocalAiActivity(userId, {
-                noteId: activeNote?.id ?? 'workspace-agent',
-                userId,
-                actionType: 'text_extract',
-                status: 'completed',
-                creditsCharged: meta.creditsCharged,
-                modelId: meta.modelId,
-                inputTokens: meta.inputTokens,
-                outputTokens: meta.outputTokens,
-                itemsCreated: meta.itemsCreated,
-                itemsUpdated: meta.itemsUpdated,
-                summary: meta.summary,
-                mode: meta.source,
-                label: locale === 'en' ? 'Assistant action' : 'Asistente IA',
-              });
-              if (meta.source === 'remote' && meta.creditsCharged > 0) {
-                void refreshCredits().catch(() => undefined);
+        <Suspense fallback={null}>
+          {activeDock === 'ai-activity' ? (
+            <LazyAiActivityPanel
+              entries={aiActivityEntries}
+              credits={credits}
+              aiSyncMode={aiSyncMode}
+              onAiSyncModeChange={onAiSyncModeChange}
+              locale={locale}
+              onClose={() => setActiveDock(null)}
+              onViewCreditDetails={
+                router
+                  ? () => {
+                      setActiveDock(null);
+                      router.push('/settings', { query: { tab: 'credits' } });
+                    }
+                  : undefined
               }
-            }}
-            onClose={() => setActiveDock(null)}
-            className="cedar-dock-card--inline"
-          />
-        ) : (
-          <TaskSideDock
-            mode={activeDock}
-            locale={locale}
-            onClose={() => setActiveDock(null)}
-            onCreateTask={addTask}
-            activeNoteId={activeNote?.id ?? null}
-            activeNoteQuote={noteQuoteCandidate}
-            groupBy={groupBy}
-            onGroupByChange={setGroupBy}
-            sortBy={sortBy}
-            onSortByChange={setSortBy}
-            filterStatus={filterStatus}
-            onFilterStatusChange={setFilterStatus}
-            showCompleted={showCompleted}
-            onShowCompletedChange={setShowCompleted}
-            hasCustomFilters={hasCustomFilters}
-            onResetFilters={resetFilters}
-            counts={counts}
-            archivedTasks={archivedTasks}
-            onRestoreTask={restoreTask}
-            onDeleteTask={deleteTask}
-            className="cedar-dock-card--inline"
-          />
-        )}
+              onClearLocalHistory={handleClearAiActivity}
+              className="cedar-dock-card--inline"
+            />
+          ) : activeDock === 'agent' ? (
+            <LazyAgentAssistantPanel
+              activeNote={activeNote}
+              tasks={tasks}
+              apiBaseUrl={apiClient.baseUrl}
+              isAuthenticated={isAuthenticated}
+              isOnline={resolvedIsOnline}
+              locale={locale}
+              onExecuteActions={handleExecuteAgentActions}
+              onRecordActivity={(meta) => {
+                appendLocalAiActivity(userId, {
+                  noteId: activeNote?.id ?? 'workspace-agent',
+                  userId,
+                  actionType: 'text_extract',
+                  status: 'completed',
+                  creditsCharged: meta.creditsCharged,
+                  modelId: meta.modelId,
+                  inputTokens: meta.inputTokens,
+                  outputTokens: meta.outputTokens,
+                  itemsCreated: meta.itemsCreated,
+                  itemsUpdated: meta.itemsUpdated,
+                  summary: meta.summary,
+                  mode: meta.source,
+                  label: locale === 'en' ? 'Assistant action' : 'Asistente IA',
+                });
+                if (meta.source === 'remote' && meta.creditsCharged > 0) {
+                  void refreshCredits().catch(() => undefined);
+                }
+              }}
+              onClose={() => setActiveDock(null)}
+              className="cedar-dock-card--inline"
+            />
+          ) : (
+            <TaskSideDock
+              mode={activeDock}
+              locale={locale}
+              onClose={() => setActiveDock(null)}
+              onCreateTask={addTask}
+              activeNoteId={activeNote?.id ?? null}
+              activeNoteQuote={noteQuoteCandidate}
+              groupBy={groupBy}
+              onGroupByChange={setGroupBy}
+              sortBy={sortBy}
+              onSortByChange={setSortBy}
+              filterStatus={filterStatus}
+              onFilterStatusChange={setFilterStatus}
+              showCompleted={showCompleted}
+              onShowCompletedChange={setShowCompleted}
+              hasCustomFilters={hasCustomFilters}
+              onResetFilters={resetFilters}
+              counts={counts}
+              archivedTasks={archivedTasks}
+              onRestoreTask={restoreTask}
+              onDeleteTask={deleteTask}
+              className="cedar-dock-card--inline"
+            />
+          )}
+        </Suspense>
       </LiquidMorphOverlay>
 
       {/* ── Draggable, Resizable Floating Task Inspector (auto-unmounts on route change) ── */}

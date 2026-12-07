@@ -368,6 +368,11 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
       body: JSON.stringify({ returnUrl: '/calendar?view=week' }),
     });
     expect(connectRes.status).toBe(200);
+    const oauthNonceSetCookie = connectRes.headers.get('set-cookie') ?? '';
+    expect(oauthNonceSetCookie).toContain('cedar_gcal_oauth_nonce=');
+    expect(oauthNonceSetCookie).toMatch(/HttpOnly/i);
+    expect(oauthNonceSetCookie).toMatch(/SameSite=Lax/i);
+    const oauthNonceCookiePair = oauthNonceSetCookie.split(';')[0]?.trim() ?? '';
     const connectBody = (await connectRes.json()) as StartGoogleConnectResult;
     const authUrl = new URL(connectBody.url);
     expect(authUrl.origin).toBe('https://accounts.google.com');
@@ -443,11 +448,39 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
       return jsonResponse({ error: 'unexpected_url' }, 404);
     });
 
+    // Cross-account / CSRF callback without matching nonce cookie or wrong user must fail closed
+    const csrfMissingCookieRes = await h.request(
+      `/api/calendar/google/callback?code=auth-code-123&state=${encodeURIComponent(connectBody.state)}`,
+      { method: 'GET', userId: 'user-a' },
+    );
+    expect(csrfMissingCookieRes.status).toBe(302);
+    expect(csrfMissingCookieRes.headers.get('location')).toBe(
+      'https://app.cedar.local/calendar?view=week&calendar=error',
+    );
+
+    const csrfWrongUserRes = await h.request(
+      `/api/calendar/google/callback?code=auth-code-123&state=${encodeURIComponent(connectBody.state)}`,
+      {
+        method: 'GET',
+        userId: 'user-b',
+        headers: { cookie: oauthNonceCookiePair },
+      },
+    );
+    expect(csrfWrongUserRes.status).toBe(302);
+    expect(csrfWrongUserRes.headers.get('location')).toBe(
+      'https://app.cedar.local/calendar?view=week&calendar=error',
+    );
+
     const callbackRes = await h.request(
       `/api/calendar/google/callback?code=auth-code-123&state=${encodeURIComponent(connectBody.state)}`,
-      { method: 'GET' },
+      {
+        method: 'GET',
+        userId: 'user-a',
+        headers: { cookie: oauthNonceCookiePair },
+      },
     );
     expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('set-cookie')).toContain('Max-Age=0');
     expect(callbackRes.headers.get('location')).toBe(
       'https://app.cedar.local/calendar?view=week&calendar=connected',
     );

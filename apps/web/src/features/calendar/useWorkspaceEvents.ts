@@ -355,6 +355,7 @@ export function readStoredWorkspaceEvents(userId: string): WorkspaceCalendarEven
 export function writeStoredWorkspaceEvents(
   userId: string,
   events: readonly WorkspaceCalendarEvent[],
+  sourceId?: symbol,
 ): void {
   if (typeof window === 'undefined') {
     return;
@@ -362,7 +363,9 @@ export function writeStoredWorkspaceEvents(
   const key = buildEventsStorageKey(userId);
   try {
     window.localStorage.setItem(key, JSON.stringify(events));
-    window.dispatchEvent(new CustomEvent(EVENTS_SYNC_EVENT, { detail: { key } }));
+    window.dispatchEvent(
+      new CustomEvent(EVENTS_SYNC_EVENT, { detail: { key, sourceId, items: events } }),
+    );
   } catch {
     // Ignore storage write errors in restricted browsing modes.
   }
@@ -385,6 +388,8 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
   );
 
   const mountedRef = useRef(true);
+  const instanceIdRef = useRef<symbol>(Symbol('useWorkspaceEvents'));
+  const lastHydratedUserIdRef = useRef(userId);
   const activeUserIdRef = useRef(userId);
   activeUserIdRef.current = userId;
   const isRemoteEnabledRef = useRef(isRemoteEnabled);
@@ -402,6 +407,10 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
   }, []);
 
   useEffect(() => {
+    if (lastHydratedUserIdRef.current === userId) {
+      return;
+    }
+    lastHydratedUserIdRef.current = userId;
     eventIdAliasRef.current.clear();
     deletedEventIdsRef.current.clear();
     eventVersionsRef.current.clear();
@@ -418,9 +427,20 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       }
     };
     const handleInternalSync = (event: Event) => {
-      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly sourceId?: symbol;
+          readonly items?: readonly WorkspaceCalendarEvent[];
+        }>
+      ).detail;
+      if (detail?.sourceId === instanceIdRef.current) {
+        return;
+      }
       if (!detail?.key || detail.key === storageKey) {
-        setEvents(readStoredWorkspaceEvents(userId));
+        setEvents(
+          Array.isArray(detail?.items) ? [...detail.items] : readStoredWorkspaceEvents(userId),
+        );
       }
     };
 
@@ -441,7 +461,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       const current = readStoredWorkspaceEvents(targetUserId);
       const sorted = dedupeAndSortEvents(updater(current));
       setEvents(sorted);
-      writeStoredWorkspaceEvents(targetUserId, sorted);
+      writeStoredWorkspaceEvents(targetUserId, sorted, instanceIdRef.current);
       return sorted;
     },
     [],

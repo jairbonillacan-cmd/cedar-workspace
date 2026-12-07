@@ -411,10 +411,13 @@ export function buildWranglerDeployConfig(config) {
     assets: {
       directory: '../web/dist',
       binding: 'ASSETS',
+      not_found_handling: 'single-page-application',
       run_worker_first: ['/health', '/api/*', '/v1/*'],
     },
     ...(config.customDomain
       ? {
+          workers_dev: false,
+          preview_urls: false,
           routes: [
             {
               pattern: config.customDomain,
@@ -432,7 +435,7 @@ export function buildWranglerDeployConfig(config) {
       },
       traces: {
         enabled: true,
-        head_sampling_rate: 1,
+        head_sampling_rate: 0.2,
       },
     },
     ai: {

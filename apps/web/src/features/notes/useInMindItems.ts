@@ -196,6 +196,7 @@ export function readStoredInMindItems(userId: string): WorkspaceInMindItem[] {
 export function writeStoredInMindItems(
   userId: string,
   items: readonly WorkspaceInMindItem[],
+  sourceId?: symbol,
 ): void {
   if (typeof window === 'undefined') {
     return;
@@ -203,7 +204,7 @@ export function writeStoredInMindItems(
   const key = buildInMindStorageKey(userId);
   try {
     window.localStorage.setItem(key, JSON.stringify(items));
-    window.dispatchEvent(new CustomEvent(IN_MIND_SYNC_EVENT, { detail: { key } }));
+    window.dispatchEvent(new CustomEvent(IN_MIND_SYNC_EVENT, { detail: { key, sourceId, items } }));
   } catch {
     // Ignore storage write errors in restricted browsing modes.
   }
@@ -225,6 +226,8 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const mountedRef = useRef(true);
+  const instanceIdRef = useRef<symbol>(Symbol('useInMindItems'));
+  const lastHydratedUserIdRef = useRef(userId);
   const activeUserIdRef = useRef(userId);
   activeUserIdRef.current = userId;
   const isRemoteEnabledRef = useRef(isRemoteEnabled);
@@ -241,6 +244,10 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
   }, []);
 
   useEffect(() => {
+    if (lastHydratedUserIdRef.current === userId) {
+      return;
+    }
+    lastHydratedUserIdRef.current = userId;
     itemIdAliasRef.current.clear();
     closedItemIdsRef.current.clear();
     setItems(readStoredInMindItems(userId));
@@ -256,9 +263,18 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       }
     };
     const handleInternalSync = (event: Event) => {
-      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly sourceId?: symbol;
+          readonly items?: readonly WorkspaceInMindItem[];
+        }>
+      ).detail;
+      if (detail?.sourceId === instanceIdRef.current) {
+        return;
+      }
       if (!detail?.key || detail.key === storageKey) {
-        setItems(readStoredInMindItems(userId));
+        setItems(Array.isArray(detail?.items) ? [...detail.items] : readStoredInMindItems(userId));
       }
     };
 
@@ -281,7 +297,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         isOpenInMindStatus(item.status),
       );
       setItems(deduped);
-      writeStoredInMindItems(targetUserId, deduped);
+      writeStoredInMindItems(targetUserId, deduped, instanceIdRef.current);
       return deduped;
     },
     [],

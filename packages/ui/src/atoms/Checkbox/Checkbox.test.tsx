@@ -100,22 +100,26 @@ describe('Checkbox', () => {
     expect(checkPath).not.toBeNull();
   });
 
-  it('calibrates SVG stroke-dasharray length from getTotalLength and supports keyboard focus', () => {
+  it('uses normalized SVG pathLength="1" without calling getTotalLength and supports keyboard focus', () => {
+    const getTotalLengthSpy = vi.fn(() => 11.4);
     const originalGetTotalLength = SVGElement.prototype
       ? (SVGElement.prototype as unknown as { getTotalLength?: () => number }).getTotalLength
       : undefined;
 
     Object.defineProperty(SVGElement.prototype, 'getTotalLength', {
       configurable: true,
-      value: () => 11.4,
+      value: getTotalLengthSpy,
     });
 
     try {
       const { container } = render(<Checkbox label="Confirmar asistencia" />);
       const checkbox = screen.getByRole('checkbox', { name: 'Confirmar asistencia' });
       const checkPath = container.querySelector('svg path.cedar-check-draw') as SVGPathElement;
+      const dashPath = container.querySelector('svg path.cedar-checkbox-dash') as SVGPathElement;
 
-      expect(checkPath.style.getPropertyValue('--cedar-check-len')).toBe('13');
+      expect(checkPath.getAttribute('pathLength')).toBe('1');
+      expect(dashPath.getAttribute('pathLength')).toBe('1');
+      expect(getTotalLengthSpy).not.toHaveBeenCalled();
 
       checkbox.focus();
       expect(document.activeElement).toBe(checkbox);

@@ -11,7 +11,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
 import { appEnv } from '../lib/env';
 import { useI18n } from '../lib/i18n';
@@ -19,12 +19,33 @@ import { type AppRoute, Link } from '../lib/router';
 import { useTheme } from '../lib/theme';
 import { AppearancePopover } from './AppearancePopover';
 import { CedarMark } from './CedarMark';
-import { CommandPalette, useCommandPaletteShortcut } from './CommandPalette';
 import { NotificationsPopover, useNotificationsInbox } from './NotificationsPopover';
 import { OptionsMenu } from './OptionsMenu';
 import { MorphGhost } from './morph';
 import { MORPH_SURFACE_TRANSITION } from './morph-motion';
 import './AppShell.css';
+
+const LazyCommandPalette = lazy(() =>
+  import('./CommandPalette').then((module) => ({ default: module.CommandPalette })),
+);
+
+function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        onToggle();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onToggle]);
+}
 
 interface PrimaryNavItem {
   readonly to: AppRoute;
@@ -132,28 +153,11 @@ export interface AppShellProps {
   readonly className?: string;
 }
 
-export function AppShell({ children, appName, className }: AppShellProps): ReactNode {
-  const resolvedAppName = appName?.trim() || appEnv.appName;
+function SyncStatusControl(): ReactNode {
   const { locale, t } = useI18n();
-  const { navStyle } = useTheme();
   const syncEngine = useSyncEngine();
   const syncSnapshot = useSyncSnapshot();
-  const notificationsInbox = useNotificationsInbox();
-
   const [isRetryingSync, setIsRetryingSync] = useState(false);
-  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-
-  const isEditorial = navStyle === 'editorial';
-  const isCompactRail = navStyle === 'compact';
-
-  const togglePalette = useCallback(() => {
-    setActiveOverlay(null);
-    setPaletteOpen((open) => !open);
-  }, []);
-
-  useCommandPaletteShortcut(togglePalette);
 
   const copy = SHELL_COPY[locale];
 
@@ -177,6 +181,76 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         setIsRetryingSync(false);
       });
   }, [isRetryingSync, syncEngine, syncSnapshot.state]);
+
+  const syncAriaLabel =
+    syncPresentation.pendingCount > 0
+      ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${copy.retrySyncAction}`
+      : `${syncPresentation.label} · ${copy.retrySyncAction}`;
+
+  return (
+    <>
+      <output className="sr-only" aria-live="polite" aria-atomic="true">
+        {syncPresentation.pendingCount > 0
+          ? `${syncPresentation.label} (${syncPresentation.pendingCount})`
+          : syncPresentation.label}
+      </output>
+
+      <button
+        type="button"
+        className="cedar-shell__sync-pill"
+        aria-label={syncAriaLabel}
+        onClick={handleSyncRetry}
+        data-sync-state={syncSnapshot.state}
+        data-sync-tone={syncPresentation.tone}
+      >
+        <span
+          className="cedar-shell__sync-dot"
+          data-sync-tone={syncPresentation.tone}
+          aria-hidden="true"
+        />
+        <span className="cedar-shell__sync-text">{syncPresentation.label}</span>
+        {syncPresentation.pendingCount > 0 ? (
+          <span className="cedar-shell__sync-count cedar-tabular">
+            {syncPresentation.pendingCount}
+          </span>
+        ) : null}
+        {syncPresentation.tone === 'danger' || syncPresentation.tone === 'offline' ? (
+          <RefreshCw size={11} strokeWidth={1.5} aria-hidden="true" />
+        ) : null}
+      </button>
+    </>
+  );
+}
+
+export function AppShell({ children, appName, className }: AppShellProps): ReactNode {
+  const resolvedAppName = appName?.trim() || appEnv.appName;
+  const { locale, t } = useI18n();
+  const { navStyle } = useTheme();
+  const notificationsInbox = useNotificationsInbox();
+
+  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+
+  const isEditorial = navStyle === 'editorial';
+  const isCompactRail = navStyle === 'compact';
+
+  const openPalette = useCallback(() => {
+    setActiveOverlay(null);
+    setPaletteMounted(true);
+    setPaletteOpen(true);
+  }, []);
+
+  const togglePalette = useCallback(() => {
+    setActiveOverlay(null);
+    setPaletteMounted(true);
+    setPaletteOpen((open) => !open);
+  }, []);
+
+  useGlobalCommandPaletteShortcut(togglePalette);
+
+  const copy = SHELL_COPY[locale];
 
   const handleDesktopOptionsChange = useCallback((nextOpen: boolean) => {
     setActiveOverlay((current) => {
@@ -238,11 +312,6 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     });
   }, []);
 
-  const syncAriaLabel =
-    syncPresentation.pendingCount > 0
-      ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${copy.retrySyncAction}`
-      : `${syncPresentation.label} · ${copy.retrySyncAction}`;
-
   const isDesktopOptionsActive =
     activeOverlay === 'desktop-options' || activeOverlay === 'desktop-appearance';
   const isMobileOptionsActive =
@@ -257,12 +326,6 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       <a href="#main-content" className="cedar-shell__skip-link">
         {copy.skipToContent}
       </a>
-
-      <output className="sr-only" aria-live="polite" aria-atomic="true">
-        {syncPresentation.pendingCount > 0
-          ? `${syncPresentation.label} (${syncPresentation.pendingCount})`
-          : syncPresentation.label}
-      </output>
 
       {/* ── Desktop Sidebar / Floating Orb Rail (>= 768px) ─────── */}
       <aside className="cedar-shell__rail" data-nav-style={navStyle}>
@@ -292,10 +355,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                       aria-label={copy.searchLabel}
                       aria-haspopup="dialog"
                       aria-expanded={paletteOpen}
-                      onClick={() => {
-                        setActiveOverlay(null);
-                        setPaletteOpen(true);
-                      }}
+                      onClick={openPalette}
                     >
                       <Search size={16} strokeWidth={1.5} aria-hidden="true" />
                     </button>
@@ -378,10 +438,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                   aria-label={copy.searchLabel}
                   aria-haspopup="dialog"
                   aria-expanded={paletteOpen}
-                  onClick={() => {
-                    setActiveOverlay(null);
-                    setPaletteOpen(true);
-                  }}
+                  onClick={openPalette}
                 >
                   <Search size={17} strokeWidth={1.65} aria-hidden="true" />
                 </button>
@@ -483,29 +540,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       </main>
 
       {/* ── Whisper-quiet bottom-right sync status caption ──────── */}
-      <button
-        type="button"
-        className="cedar-shell__sync-pill"
-        aria-label={syncAriaLabel}
-        onClick={handleSyncRetry}
-        data-sync-state={syncSnapshot.state}
-        data-sync-tone={syncPresentation.tone}
-      >
-        <span
-          className="cedar-shell__sync-dot"
-          data-sync-tone={syncPresentation.tone}
-          aria-hidden="true"
-        />
-        <span className="cedar-shell__sync-text">{syncPresentation.label}</span>
-        {syncPresentation.pendingCount > 0 ? (
-          <span className="cedar-shell__sync-count cedar-tabular">
-            {syncPresentation.pendingCount}
-          </span>
-        ) : null}
-        {syncPresentation.tone === 'danger' || syncPresentation.tone === 'offline' ? (
-          <RefreshCw size={11} strokeWidth={1.5} aria-hidden="true" />
-        ) : null}
-      </button>
+      <SyncStatusControl />
 
       {/* ── Mobile floating bottom pill dock + options button (< 768px) ── */}
       <div className="cedar-shell__mobile-dock-wrap">
@@ -579,7 +614,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
         />
       </div>
 
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      {paletteMounted ? (
+        <Suspense fallback={null}>
+          <LazyCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

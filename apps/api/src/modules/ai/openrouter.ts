@@ -398,6 +398,7 @@ interface OpenRouterRequestPayload {
   };
   reasoning: OpenRouterReasoningConfig;
   temperature: number;
+  max_tokens: number;
   response_format: {
     type: 'json_object';
   };
@@ -781,6 +782,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       },
       reasoning,
       temperature: 0.1,
+      max_tokens: 4_096,
       response_format: {
         type: 'json_object',
       },

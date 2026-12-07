@@ -65,8 +65,29 @@ export function MorphLayer({
 }: MorphLayerProps): ReactNode {
   const layerRef = useRef<HTMLDialogElement | null>(null);
   const [, forceReposition] = useReducer((tick: number) => tick + 1, 0);
+  const [presenceGeneration, bumpPresenceGeneration] = useReducer((tick: number) => tick + 1, 0);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  const wasOpenRef = useRef(open);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return undefined;
+    }
+    if (!wasOpenRef.current || typeof window === 'undefined') {
+      return undefined;
+    }
+    wasOpenRef.current = false;
+    // Safety net: if a nested layoutId/SegmentedTabs transition stalls framer-motion's
+    // MeasureLayout exit completion, force-reset AnimatePresence so <dialog open> never hangs.
+    const timerId = window.setTimeout(() => {
+      if (layerRef.current?.isConnected) {
+        bumpPresenceGeneration();
+      }
+    }, 280);
+    return () => window.clearTimeout(timerId);
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -82,16 +103,19 @@ export function MorphLayer({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
         event.stopPropagation();
         onOpenChangeRef.current(false);
-        anchorRef.current?.querySelector<HTMLElement>('button, [href]')?.focus();
+        window.requestAnimationFrame(() => {
+          anchorRef.current?.querySelector<HTMLElement>('button, [href]')?.focus();
+        });
       }
     };
     const handleResize = () => forceReposition();
 
     document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('resize', handleResize);
 
     // Move focus into the layer once it's mounted (non-modal: no trap).
@@ -103,7 +127,7 @@ export function MorphLayer({
 
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('resize', handleResize);
       window.cancelAnimationFrame(frame);
     };
@@ -139,7 +163,7 @@ export function MorphLayer({
   }
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence key={presenceGeneration}>
       {open ? (
         <dialog
           key="morph-layer"
