@@ -9,6 +9,41 @@
     --ease-spring-soft: cubic-bezier(0.34, 1.28, 0.64, 1);
     --ease-flow: cubic-bezier(0.25, 0.1, 0.25, 1);
     --ease-linear: linear;
+    /*
+     * Physical spring (k=260, c=22, ζ≈0.68) sampled into linear(): ~5% overshoot,
+     * settles in --dur-spring-bounce. Use only behind @supports (linear()) checks.
+     */
+    --ease-spring-bounce: linear(
+      0,
+      0.051,
+      0.172,
+      0.326,
+      0.485,
+      0.633,
+      0.76,
+      0.862,
+      0.939,
+      0.992,
+      1.026,
+      1.045,
+      1.053,
+      1.052,
+      1.047,
+      1.04,
+      1.031,
+      1.023,
+      1.016,
+      1.01,
+      1.005,
+      1.002,
+      0.999,
+      0.998,
+      0.997,
+      0.998,
+      0.999,
+      1
+    );
+    --dur-spring-bounce: 600ms;
 
     /* ── Duration scale (frequency-calibrated) ─────────────────── */
     --dur-none: 0ms;
@@ -50,7 +85,7 @@
 @keyframes cedar-flow-in {
   from {
     opacity: 0;
-    filter: blur(var(--blur-pop));
+    filter: blur(var(--blur-spring));
     transform: translateY(8px) scale(0.99);
   }
   to {
@@ -271,21 +306,27 @@
 
 @layer components {
   /* Signature blur-reveal entrance with non-uniform micro-stagger (--stagger-index) */
+  /*
+   * Fill mode is `backwards`, not `both`: holding `filter: blur(0)` / `transform: none`
+   * after the reveal would leave a permanent containing block that traps
+   * position: fixed descendants (floating inspectors, popovers).
+   * Delay is capped so long lists don't keep trickling in.
+   */
   .cedar-flow-in {
-    animation: cedar-flow-in 280ms var(--ease-smooth-out) both;
-    animation-delay: calc(var(--stagger-index, 0) * 28ms);
+    animation: cedar-flow-in 340ms var(--ease-smooth-out) backwards;
+    animation-delay: calc(min(var(--stagger-index, 0), 14) * 28ms);
   }
 
   /* Route view blur-glide choreography */
   .cedar-route-stage {
     width: 100%;
     min-height: 100%;
-    animation: cedar-route-reveal 280ms var(--ease-smooth-out) both;
+    animation: cedar-route-reveal 320ms var(--ease-smooth-out) backwards;
   }
 
   /* Docked inline side-panel swap reveal */
   .cedar-dock-reveal {
-    animation: cedar-dock-panel-in 260ms var(--ease-smooth-out) both;
+    animation: cedar-dock-panel-in 260ms var(--ease-smooth-out) backwards;
   }
 
   /* Signature blur + spring scale pop entrance (subtle enter scale) */

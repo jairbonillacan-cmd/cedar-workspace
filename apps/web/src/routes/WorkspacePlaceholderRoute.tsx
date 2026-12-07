@@ -1,16 +1,10 @@
 import {
-  Badge,
-  Button,
   Checkbox,
-  Chip,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   IconButton,
-  Input,
-  type SegmentedTabOption,
-  SegmentedTabs,
   cn,
 } from '@cedar/ui';
 import {
@@ -31,12 +25,14 @@ import {
 import {
   type CSSProperties,
   type DragEvent,
-  type FormEvent,
   type ReactNode,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { CalendarWorkspace } from '../features/calendar';
 import '../features/notes/NotesWorkspace.css';
 import { TaskDetailModal } from '../features/notes/TaskDetailModal';
 import { type TaskDockMode, TaskSideDock } from '../features/notes/TaskSideDock';
@@ -54,59 +50,24 @@ import {
 } from '../features/notes/TasksSidePanel';
 import { useAuth } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
+import { type RouterContextValue, useRouter } from '../lib/router';
 
 export interface WorkspacePlaceholderRouteProps {
   readonly section: 'notes' | 'tasks' | 'calendar';
 }
 
 type TasksViewMode = 'list' | 'board';
-type CalendarViewMode = 'day' | 'week' | 'agenda';
-
-interface LocalCalendarBlock {
-  readonly id: string;
-  readonly title: string;
-  readonly hour: number;
-}
 
 interface StaggerStyle extends CSSProperties {
   '--stagger-index'?: number;
 }
 
-const CALENDAR_HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] as const;
-
-function formatHourLabel(hour: number): string {
-  return `${String(hour).padStart(2, '0')}:00`;
-}
-
-function getWeekDays(locale: 'es' | 'en'): readonly {
-  readonly key: string;
-  readonly label: string;
-  readonly dayNumber: number;
-  readonly isToday: boolean;
-}[] {
-  const now = new Date();
-  const dayOfWeek = now.getDay();
-  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday);
-  const formatter = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-    weekday: 'short',
-  });
-
-  return Array.from({ length: 7 }, (_, idx) => {
-    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + idx);
-    const rawName = formatter.format(d).replace(/\.$/, '');
-    const label = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-    const isToday =
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate();
-    return {
-      key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`,
-      label,
-      dayNumber: d.getDate(),
-      isToday,
-    };
-  });
+function useOptionalRouter(): RouterContextValue | null {
+  try {
+    return useRouter();
+  } catch {
+    return null;
+  }
 }
 
 type BoardGroupMode = 'status' | 'priority' | 'tag';
@@ -143,6 +104,10 @@ function TasksRouteView(): ReactNode {
     deleteTask,
   } = useWorkspaceTasks(userId);
 
+  const router = useOptionalRouter();
+  const queryTaskId = router?.query.get('task')?.trim() || null;
+  const handledTaskQueryRef = useRef<URLSearchParams | null>(null);
+
   const [viewMode, setViewMode] = useState<TasksViewMode>('list');
   const [boardGroupMode, setBoardGroupMode] = useState<BoardGroupMode>('status');
   const [activeDock, setActiveDock] = useState<TaskDockMode>(null);
@@ -151,6 +116,16 @@ function TasksRouteView(): ReactNode {
   const [sortBy, setSortBy] = useState<TasksSortBy>('recent');
   const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
   const [showCompleted, setShowCompleted] = useState(true);
+
+  useEffect(() => {
+    if (!router || !queryTaskId || handledTaskQueryRef.current === router.query) {
+      return;
+    }
+    if (tasks.some((item) => item.id === queryTaskId)) {
+      handledTaskQueryRef.current = router.query;
+      setSelectedTaskId(queryTaskId);
+    }
+  }, [queryTaskId, router, tasks]);
 
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
@@ -427,6 +402,7 @@ function TasksRouteView(): ReactNode {
         key={task.id}
         draggable
         style={staggerStyle}
+        data-task-morph-id={task.id}
         className={cn(
           viewMode === 'board' ? 'cedar-task-card cedar-flow-in' : 'cedar-task-row cedar-flow-in',
           isDone && (viewMode === 'board' ? 'cedar-task-card--done' : 'cedar-task-row--done'),
@@ -789,219 +765,6 @@ function TasksRouteView(): ReactNode {
   );
 }
 
-function CalendarRouteView(): ReactNode {
-  const { t, locale } = useI18n();
-  const [viewMode, setViewMode] = useState<CalendarViewMode>('week');
-  const [creatorOpen, setCreatorOpen] = useState(false);
-  const [blockTitle, setBlockTitle] = useState('');
-  const [blockHour, setBlockHour] = useState<number>(10);
-  const [blocks, setBlocks] = useState<LocalCalendarBlock[]>([]);
-
-  const weekDays = useMemo(() => getWeekDays(locale), [locale]);
-  const todayEntry = useMemo(() => weekDays.find((day) => day.isToday) ?? weekDays[0], [weekDays]);
-  const currentMonthLabel = useMemo(() => {
-    const raw = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      month: 'long',
-      year: 'numeric',
-    }).format(new Date());
-    const cleaned = raw.replace(/\s+de\s+/i, ' ');
-    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  }, [locale]);
-
-  const copy = useMemo(
-    () =>
-      locale === 'en'
-        ? {
-            viewSwitchLabel: 'Calendar view',
-            day: 'Day',
-            week: 'Week',
-            agenda: 'Agenda',
-            newBlock: 'New time block',
-            titlePlaceholder: 'Time block title',
-            addBlock: 'Add block',
-          }
-        : {
-            viewSwitchLabel: 'Vista de calendario',
-            day: 'Día',
-            week: 'Semana',
-            agenda: 'Agenda',
-            newBlock: 'Nuevo bloque',
-            titlePlaceholder: 'Título del bloque de tiempo',
-            addBlock: 'Añadir bloque',
-          },
-    [locale],
-  );
-
-  const viewOptions = useMemo<readonly SegmentedTabOption<CalendarViewMode>[]>(
-    () => [
-      { value: 'day', label: copy.day },
-      { value: 'week', label: copy.week },
-      { value: 'agenda', label: copy.agenda },
-    ],
-    [copy.agenda, copy.day, copy.week],
-  );
-
-  const handleAddBlock = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const clean = blockTitle.trim();
-    if (!clean) {
-      return;
-    }
-    setBlocks((prev) => [...prev, { id: `block-${Date.now()}`, title: clean, hour: blockHour }]);
-    setBlockTitle('');
-    setCreatorOpen(false);
-  };
-
-  const visibleDays = viewMode === 'day' && todayEntry ? [todayEntry] : weekDays;
-
-  return (
-    <section
-      className="cedar-route-view"
-      aria-label={t('nav.calendar')}
-      data-testid="calendar-route"
-    >
-      <header className="cedar-route-view__header">
-        <div className="cedar-route-view__heading-group">
-          <h1 className="cedar-tasks-topbar__title">{t('nav.calendar')}</h1>
-          <span className="cedar-route-view__subtitle cedar-tabular">{currentMonthLabel}</span>
-        </div>
-
-        <div className="cedar-route-view__controls">
-          <SegmentedTabs
-            aria-label={copy.viewSwitchLabel}
-            size="sm"
-            options={viewOptions}
-            value={viewMode}
-            onValueChange={setViewMode}
-            layoutId="cedar-calendar-route-view"
-          />
-
-          <button
-            type="button"
-            aria-label={copy.newBlock}
-            aria-expanded={creatorOpen}
-            className="cedar-tasks-panel__add-btn cedar-pressable"
-            onClick={() => setCreatorOpen((open) => !open)}
-          >
-            <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      {creatorOpen ? (
-        <form className="cedar-task-creator cedar-flow-in" onSubmit={handleAddBlock}>
-          <Input
-            size="sm"
-            variant="floating"
-            autoFocus
-            autoComplete="off"
-            aria-label={copy.titlePlaceholder}
-            placeholder={copy.titlePlaceholder}
-            value={blockTitle}
-            onChange={(event) => setBlockTitle(event.currentTarget.value)}
-          />
-          <div className="cedar-task-creator__chips">
-            {[9, 10, 12, 15, 17].map((hour) => (
-              <Chip
-                key={hour}
-                size="sm"
-                tone="subtle"
-                mono
-                active={blockHour === hour}
-                icon={<Clock size={12} strokeWidth={1.5} />}
-                onClick={() => setBlockHour(hour)}
-              >
-                {formatHourLabel(hour)}
-              </Chip>
-            ))}
-          </div>
-          <div className="cedar-task-creator__footer">
-            <Button variant="ghost" size="sm" onClick={() => setCreatorOpen(false)}>
-              {t('common.cancel')}
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={!blockTitle.trim()}>
-              {copy.addBlock}
-            </Button>
-          </div>
-        </form>
-      ) : null}
-
-      <div className="cedar-calendar-surface cedar-flow-in" data-testid="calendar-surface">
-        {viewMode === 'agenda' ? (
-          <div className="cedar-calendar-agenda">
-            {blocks.length > 0 ? (
-              blocks.map((block) => (
-                <div key={block.id} className="cedar-task-row">
-                  <div className="cedar-task-row__main">
-                    <span>{block.title}</span>
-                    <Badge size="sm" tone="accent" mono>
-                      {formatHourLabel(block.hour)}
-                    </Badge>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="cedar-quiet-empty">
-                <Calendar size={18} strokeWidth={1.5} aria-hidden="true" />
-                <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
-                <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="cedar-calendar-days" data-view={viewMode}>
-              <span aria-hidden="true" />
-              {visibleDays.map((day) => (
-                <div key={day.key} className="cedar-calendar-day-cell">
-                  <span className="cedar-calendar-day-name">{day.label}</span>
-                  <span
-                    className="cedar-calendar-day-num cedar-tabular"
-                    data-today={day.isToday ? 'true' : undefined}
-                  >
-                    {day.dayNumber}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="cedar-calendar-grid">
-              {CALENDAR_HOURS.map((hour) => {
-                const hourBlocks = blocks.filter((b) => b.hour === hour);
-                return (
-                  <div key={hour} className="cedar-calendar-hour-row">
-                    <span className="cedar-calendar-hour-label cedar-tabular">
-                      {formatHourLabel(hour)}
-                    </span>
-                    <div className="cedar-calendar-hour-slot">
-                      {hour === 11 ? (
-                        <div className="cedar-calendar-now-line" aria-hidden="true" />
-                      ) : null}
-                      {hourBlocks.map((block) => (
-                        <span key={block.id} className="cedar-calendar-event-pill">
-                          <Clock size={12} strokeWidth={1.5} aria-hidden="true" />
-                          <span>{block.title}</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {blocks.length === 0 ? (
-              <div className="cedar-quiet-empty">
-                <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
-                <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
-              </div>
-            ) : null}
-          </>
-        )}
-      </div>
-    </section>
-  );
-}
-
 export default function WorkspacePlaceholderRoute({
   section,
 }: WorkspacePlaceholderRouteProps): ReactNode {
@@ -1012,7 +775,7 @@ export default function WorkspacePlaceholderRoute({
   }
 
   if (section === 'calendar') {
-    return <CalendarRouteView />;
+    return <CalendarWorkspace />;
   }
 
   return (

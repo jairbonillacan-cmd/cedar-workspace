@@ -1,18 +1,12 @@
-import type { Note } from '@cedar/domain';
-import {
-  Button,
-  Checkbox,
-  CreditMeter,
-  IconButton,
-  Input,
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-  cn,
-} from '@cedar/ui';
+import type {
+  AiExtractionOutput,
+  ApiErrorCode,
+  Note,
+  ProposedEvent,
+  ProposedInMind,
+  ProposedTask,
+} from '@cedar/domain';
+import { Button, Checkbox, IconButton, Input, cn } from '@cedar/ui';
 import {
   Archive,
   Calendar,
@@ -23,22 +17,49 @@ import {
   ListFilter,
   Plus,
   Quote,
+  RefreshCw,
   Sparkles,
   Tag,
   Trash2,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   type CSSProperties,
   type FormEvent,
   type ReactNode,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { MorphGhost } from '../../components/morph';
+import { MORPH_SURFACE_TRANSITION } from '../../components/morph-motion';
 import { useAuth } from '../../lib/auth-context';
+import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
+import { type RouterContextValue, useRouter } from '../../lib/router';
+import {
+  addDaysToDateIso,
+  clampDurationMinutes,
+  clampHour,
+  snapMinuteToQuarter,
+  toLocalDateIso,
+  useWorkspaceEvents,
+} from '../calendar';
+import { AiActivityPanel } from './AiActivityPanel';
+import { type AcceptedProposalsBundle, AiProposalTray } from './AiProposalTray';
 import { TaskDetailModal } from './TaskDetailModal';
 import { type TaskDockMode, TaskSideDock } from './TaskSideDock';
+import {
+  AI_ACTIVITY_EVENTS,
+  type LocalAiActivityEntry,
+  appendLocalAiActivity,
+  buildAiActivityStorageKey,
+  extractProposalsForNote,
+  isAiQuotaError,
+  readLocalAiActivity,
+} from './aiLocalExtractor';
 import {
   type TasksFilterValue,
   type TasksGroupBy,
@@ -94,9 +115,79 @@ function extractNoteQuoteCandidate(note: Note | null): string | null {
   return firstLine.length > 96 ? `${firstLine.slice(0, 93)}…` : firstLine;
 }
 
+const AI_EXTRACT_DEBOUNCE_MS = 450;
+
+type PanelDockMode = TaskDockMode | 'ai-activity';
+
+function useOptionalRouter(): RouterContextValue | null {
+  try {
+    return useRouter();
+  } catch {
+    return null;
+  }
+}
+
+function formatProposedTaskDue(
+  dueAt: string | null | undefined,
+  locale: 'es' | 'en',
+): { readonly dueLabel: string | null; readonly dueTime: string | null } {
+  if (!dueAt) {
+    return { dueLabel: null, dueTime: null };
+  }
+  const date = new Date(dueAt);
+  if (Number.isNaN(date.getTime())) {
+    return { dueLabel: null, dueTime: null };
+  }
+
+  const now = new Date();
+  const dateIso = toLocalDateIso(date);
+  const todayIso = toLocalDateIso(now);
+  const tomorrowIso = addDaysToDateIso(todayIso, 1);
+
+  let dueLabel: string;
+  if (dateIso === todayIso) {
+    dueLabel = locale === 'en' ? 'Today' : 'Hoy';
+  } else if (dateIso === tomorrowIso) {
+    dueLabel = locale === 'en' ? 'Tomorrow' : 'Mañana';
+  } else {
+    dueLabel = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
+      day: 'numeric',
+      month: 'short',
+    })
+      .format(date)
+      .replace(/\.$/, '');
+  }
+
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const dueTime =
+    hours === 0 && minutes === 0
+      ? null
+      : `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+
+  return { dueLabel, dueTime };
+}
+
+type ExtractableNoteSnapshot = Pick<Note, 'id' | 'title' | 'body' | 'transcript' | 'aiEnabled'>;
+
+function hasNoteExtractableContent(note: Pick<Note, 'title' | 'body' | 'transcript'>): boolean {
+  return (
+    (note.title?.trim().length ?? 0) > 0 ||
+    note.body.trim().length > 0 ||
+    (note.transcript?.trim().length ?? 0) > 0
+  );
+}
+
+export interface TasksPanelNotice {
+  readonly title: string;
+  readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
+}
+
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
+  readonly isOnline?: boolean;
   readonly onHoverSourceQuote?: (quote: string | null) => void;
+  readonly onNotify?: (notice: TasksPanelNotice) => void;
   readonly className?: string;
 }
 
@@ -112,12 +203,21 @@ interface TaskGroupBucket {
 
 export function TasksSidePanel({
   activeNote,
+  isOnline,
   onHoverSourceQuote,
+  onNotify,
   className,
 }: TasksSidePanelProps): ReactNode {
   const { t, locale } = useI18n();
-  const { user, credits } = useAuth();
+  const { user, credits, isAuthenticated, refreshCredits } = useAuth();
+  const apiClient = useApiClient();
+  const router = useOptionalRouter();
   const userId = user?.id ?? 'local';
+  const resolvedIsOnline =
+    isOnline ??
+    (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+      ? navigator.onLine
+      : true);
 
   const {
     tasks,
@@ -132,8 +232,11 @@ export function TasksSidePanel({
     addSubtask,
     deleteTask,
   } = useWorkspaceTasks(userId);
+  const { addEvent } = useWorkspaceEvents(userId);
 
-  const [activeDock, setActiveDock] = useState<TaskDockMode>(null);
+  const [activeDock, setActiveDock] = useState<PanelDockMode>(null);
+  // The dock (create / filters / archived / ai-activity) grows out of the header button that opened it.
+  const dockMorphId = (mode: Exclude<PanelDockMode, null>): string => `cedar-task-dock-${mode}`;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
   const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
@@ -143,6 +246,393 @@ export function TasksSidePanel({
   const [collapsedTaskIds, setCollapsedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [addingSubtaskForId, setAddingSubtaskForId] = useState<string | null>(null);
   const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+
+  // Live non-chat AI proposal state & local activity log
+  const [extraction, setExtraction] = useState<AiExtractionOutput | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [quotaError, setQuotaError] = useState<ApiErrorCode | null>(null);
+  const [trayResolvedAll, setTrayResolvedAll] = useState(false);
+  const [aiActivityEntries, setAiActivityEntries] = useState<LocalAiActivityEntry[]>(() =>
+    readLocalAiActivity(userId),
+  );
+
+  const mountedRef = useRef(true);
+  const extractionSeqRef = useRef(0);
+  const prevTriggerRef = useRef<{ readonly noteId: string | null; readonly aiEnabled: boolean }>({
+    noteId: null,
+    aiEnabled: false,
+  });
+
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
+  const isAuthenticatedRef = useRef(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+  const isOnlineRef = useRef(resolvedIsOnline);
+  isOnlineRef.current = resolvedIsOnline;
+  const apiBaseUrlRef = useRef(apiClient.baseUrl);
+  apiBaseUrlRef.current = apiClient.baseUrl;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Keep local AI activity log synchronized across NoteEditor quick actions & browser tabs
+  useEffect(() => {
+    setAiActivityEntries(readLocalAiActivity(userId));
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const storageKey = buildAiActivityStorageKey(userId);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === storageKey) {
+        setAiActivityEntries(readLocalAiActivity(userId));
+      }
+    };
+    const handleSyncEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      if (!detail?.key || detail.key === storageKey) {
+        setAiActivityEntries(readLocalAiActivity(userId));
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(AI_ACTIVITY_EVENTS.SYNC_EVENT, handleSyncEvent);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(AI_ACTIVITY_EVENTS.SYNC_EVENT, handleSyncEvent);
+    };
+  }, [userId]);
+
+  const runExtractionForNote = useCallback(
+    async (
+      note: ExtractableNoteSnapshot,
+      options?: { readonly forceReanalyze?: boolean },
+    ): Promise<void> => {
+      const seq = ++extractionSeqRef.current;
+
+      if (!note.aiEnabled || !hasNoteExtractableContent(note)) {
+        if (mountedRef.current && extractionSeqRef.current === seq) {
+          setExtraction(null);
+          setIsAnalyzing(false);
+          setQuotaError(null);
+          setTrayResolvedAll(false);
+        }
+        return;
+      }
+
+      if (mountedRef.current && extractionSeqRef.current === seq) {
+        setIsAnalyzing(true);
+        setQuotaError(null);
+        setTrayResolvedAll(false);
+      }
+
+      try {
+        const result = await extractProposalsForNote({
+          note,
+          existingTasks: tasksRef.current,
+          apiBaseUrl: apiBaseUrlRef.current,
+          isAuthenticated: isAuthenticatedRef.current,
+          isOnline: isOnlineRef.current,
+          locale: localeRef.current,
+          forceReanalyze: options?.forceReanalyze,
+        });
+
+        if (!mountedRef.current || extractionSeqRef.current !== seq) {
+          return;
+        }
+
+        setExtraction(result.output);
+        setQuotaError(null);
+        setIsAnalyzing(false);
+
+        const actionableCount =
+          result.output.tasks.filter((item) => item.reconciliationAction !== 'noop').length +
+          result.output.events.filter((item) => item.reconciliationAction !== 'noop').length +
+          result.output.inMindItems.filter((item) => item.reconciliationAction !== 'noop').length;
+
+        if (result.source === 'remote' || actionableCount > 0 || options?.forceReanalyze) {
+          appendLocalAiActivity(userIdRef.current, {
+            noteId: note.id,
+            userId: userIdRef.current,
+            actionType: result.actionType,
+            status: 'completed',
+            creditsCharged: result.creditsCharged,
+            modelId: result.modelId,
+            itemsCreated: actionableCount,
+            summary: result.output.summary,
+            mode: result.source,
+          });
+        }
+
+        if (result.source === 'remote' && result.creditsCharged > 0) {
+          void refreshCredits().catch(() => undefined);
+        }
+      } catch (error) {
+        if (!mountedRef.current || extractionSeqRef.current !== seq) {
+          return;
+        }
+        setIsAnalyzing(false);
+        if (isAiQuotaError(error)) {
+          setQuotaError('INSUFFICIENT_CREDITS');
+          appendLocalAiActivity(userIdRef.current, {
+            noteId: note.id,
+            userId: userIdRef.current,
+            actionType: 'text_extract',
+            status: 'failed',
+            creditsCharged: 0,
+            modelId: null,
+            itemsCreated: 0,
+            summary: null,
+            errorCode: 'INSUFFICIENT_CREDITS',
+            mode: 'remote',
+          });
+        }
+      }
+    },
+    [refreshCredits],
+  );
+
+  // Trigger AI proposal extraction when aiEnabled turns ON or debounced ~450ms as note content changes
+  const activeNoteId = activeNote?.id ?? null;
+  const activeNoteAiEnabled = activeNote?.aiEnabled ?? false;
+  const activeNoteAiStatus = activeNote?.aiStatus ?? 'none';
+  const activeNoteAiErrorCode = activeNote?.aiErrorCode ?? null;
+  const activeNoteTitle = activeNote?.title ?? null;
+  const activeNoteBody = activeNote?.body ?? '';
+  const activeNoteTranscript = activeNote?.transcript ?? null;
+
+  useEffect(() => {
+    const prev = prevTriggerRef.current;
+    prevTriggerRef.current = { noteId: activeNoteId, aiEnabled: activeNoteAiEnabled };
+
+    if (!activeNoteId || !activeNoteAiEnabled) {
+      extractionSeqRef.current += 1;
+      setExtraction(null);
+      setIsAnalyzing(false);
+      setQuotaError(null);
+      setTrayResolvedAll(false);
+      return undefined;
+    }
+
+    if (
+      activeNoteAiStatus === 'quota_blocked' ||
+      activeNoteAiErrorCode === 'INSUFFICIENT_CREDITS'
+    ) {
+      extractionSeqRef.current += 1;
+      setExtraction(null);
+      setIsAnalyzing(false);
+      setQuotaError('INSUFFICIENT_CREDITS');
+      return undefined;
+    }
+
+    const snapshot: ExtractableNoteSnapshot = {
+      id: activeNoteId,
+      title: activeNoteTitle,
+      body: activeNoteBody,
+      transcript: activeNoteTranscript,
+      aiEnabled: activeNoteAiEnabled,
+    };
+
+    if (!hasNoteExtractableContent(snapshot)) {
+      extractionSeqRef.current += 1;
+      setExtraction(null);
+      setIsAnalyzing(false);
+      setQuotaError(null);
+      return undefined;
+    }
+
+    const switchedNoteOrEnabled = prev.noteId !== activeNoteId || !prev.aiEnabled;
+    if (switchedNoteOrEnabled) {
+      void runExtractionForNote(snapshot);
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runExtractionForNote(snapshot);
+    }, AI_EXTRACT_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeNoteAiEnabled,
+    activeNoteAiErrorCode,
+    activeNoteAiStatus,
+    activeNoteBody,
+    activeNoteId,
+    activeNoteTitle,
+    activeNoteTranscript,
+    runExtractionForNote,
+  ]);
+
+  const handleReanalyze = useCallback(() => {
+    if (!activeNote) {
+      return;
+    }
+    void runExtractionForNote(activeNote, { forceReanalyze: true });
+  }, [activeNote, runExtractionForNote]);
+
+  const handleClearAiActivity = useCallback(() => {
+    const storageKey = buildAiActivityStorageKey(userId);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(storageKey);
+        window.dispatchEvent(
+          new CustomEvent(AI_ACTIVITY_EVENTS.SYNC_EVENT, { detail: { key: storageKey } }),
+        );
+      }
+    } catch {
+      // Ignore restricted storage mode errors.
+    }
+    setAiActivityEntries([]);
+  }, [userId]);
+
+  const handleAcceptProposedTask = useCallback(
+    (proposal: ProposedTask) => {
+      const { dueLabel, dueTime } = formatProposedTaskDue(proposal.dueAt, locale);
+      const primaryTag = extraction?.tags[0]?.name ?? null;
+      addTask({
+        title: proposal.title,
+        description: proposal.description ?? null,
+        noteId: activeNote?.id ?? null,
+        priority: proposal.priority ?? null,
+        tag: primaryTag,
+        dueLabel,
+        dueTime,
+        sourceQuote: proposal.sourceQuote,
+        subtaskTitles: proposal.subtasks ?? [],
+      });
+      onNotify?.({
+        tone: 'success',
+        title:
+          locale === 'en' ? `Task added: ${proposal.title}` : `Tarea añadida: ${proposal.title}`,
+      });
+    },
+    [activeNote?.id, addTask, extraction?.tags, locale, onNotify],
+  );
+
+  const handleAcceptProposedEvent = useCallback(
+    (proposal: ProposedEvent) => {
+      const startDate = new Date(proposal.startAt);
+      const endDate = new Date(proposal.endAt);
+      const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+      const rawDuration =
+        !proposal.allDay && !Number.isNaN(endDate.getTime())
+          ? Math.round((endDate.getTime() - safeStart.getTime()) / 60_000)
+          : 60;
+
+      addEvent({
+        title: proposal.title,
+        dateIso: toLocalDateIso(safeStart),
+        startHour: proposal.allDay ? 9 : clampHour(safeStart.getHours()),
+        startMinute: proposal.allDay ? 0 : snapMinuteToQuarter(safeStart.getMinutes()),
+        durationMinutes: clampDurationMinutes(rawDuration > 0 ? rawDuration : 60),
+        location: proposal.location ?? null,
+        notes: proposal.description ?? proposal.sourceQuote ?? null,
+        colorTone: 'accent',
+      });
+      onNotify?.({
+        tone: 'success',
+        title:
+          locale === 'en'
+            ? `Event added to calendar: ${proposal.title}`
+            : `Evento añadido al calendario: ${proposal.title}`,
+      });
+    },
+    [addEvent, locale, onNotify],
+  );
+
+  const handleAcceptProposedInMind = useCallback(
+    (proposal: ProposedInMind) => {
+      addTask({
+        title: proposal.title,
+        description: proposal.context ?? null,
+        noteId: activeNote?.id ?? null,
+        priority: 'low',
+        tag: locale === 'en' ? 'In mind' : 'En mente',
+        sourceQuote: proposal.sourceQuote,
+      });
+      onNotify?.({
+        tone: 'neutral',
+        title:
+          locale === 'en'
+            ? `Saved in mind: ${proposal.title}`
+            : `Guardado en mente: ${proposal.title}`,
+      });
+    },
+    [activeNote?.id, addTask, locale, onNotify],
+  );
+
+  const handleAcceptAllProposals = useCallback(
+    (bundle: AcceptedProposalsBundle) => {
+      const primaryTag = bundle.tags[0]?.name ?? extraction?.tags[0]?.name ?? null;
+      for (const proposal of bundle.tasks) {
+        const { dueLabel, dueTime } = formatProposedTaskDue(proposal.dueAt, locale);
+        addTask({
+          title: proposal.title,
+          description: proposal.description ?? null,
+          noteId: activeNote?.id ?? null,
+          priority: proposal.priority ?? null,
+          tag: primaryTag,
+          dueLabel,
+          dueTime,
+          sourceQuote: proposal.sourceQuote,
+          subtaskTitles: proposal.subtasks ?? [],
+        });
+      }
+      for (const proposal of bundle.events) {
+        const startDate = new Date(proposal.startAt);
+        const endDate = new Date(proposal.endAt);
+        const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+        const rawDuration =
+          !proposal.allDay && !Number.isNaN(endDate.getTime())
+            ? Math.round((endDate.getTime() - safeStart.getTime()) / 60_000)
+            : 60;
+        addEvent({
+          title: proposal.title,
+          dateIso: toLocalDateIso(safeStart),
+          startHour: proposal.allDay ? 9 : clampHour(safeStart.getHours()),
+          startMinute: proposal.allDay ? 0 : snapMinuteToQuarter(safeStart.getMinutes()),
+          durationMinutes: clampDurationMinutes(rawDuration > 0 ? rawDuration : 60),
+          location: proposal.location ?? null,
+          notes: proposal.description ?? proposal.sourceQuote ?? null,
+          colorTone: 'accent',
+        });
+      }
+      for (const proposal of bundle.inMindItems) {
+        addTask({
+          title: proposal.title,
+          description: proposal.context ?? null,
+          noteId: activeNote?.id ?? null,
+          priority: 'low',
+          tag: locale === 'en' ? 'In mind' : 'En mente',
+          sourceQuote: proposal.sourceQuote,
+        });
+      }
+      setTrayResolvedAll(true);
+      const totalAccepted = bundle.tasks.length + bundle.events.length + bundle.inMindItems.length;
+      if (totalAccepted > 0) {
+        onNotify?.({
+          tone: 'success',
+          title:
+            locale === 'en'
+              ? `${totalAccepted} ${totalAccepted === 1 ? 'proposal' : 'proposals'} accepted`
+              : `${totalAccepted} ${totalAccepted === 1 ? 'propuesta aceptada' : 'propuestas aceptadas'}`,
+        });
+      }
+    },
+    [activeNote?.id, addEvent, addTask, extraction?.tags, locale, onNotify],
+  );
+
+  const handleDismissAllProposals = useCallback(() => {
+    setTrayResolvedAll(true);
+  }, []);
 
   const noteQuoteCandidate = useMemo(() => extractNoteQuoteCandidate(activeNote), [activeNote]);
 
@@ -186,9 +676,7 @@ export function TasksSidePanel({
             emptyFiltered: 'No tasks match these filters',
             clearFilter: 'Reset filters',
             aiReady: 'Plan with AI active for this note',
-            aiOff: 'Enable Plan with AI in the note toolbar to extract tasks automatically',
-            creditsHeading: 'AI activity and credits',
-            noCreditsInfo: 'Sign in to view your monthly AI credit balance',
+            reanalyze: 'Re-analyze',
             cycleStatus: 'Change status',
             noTagGroup: 'General',
             noPriorityGroup: 'No priority',
@@ -206,10 +694,7 @@ export function TasksSidePanel({
             emptyFiltered: 'No hay tareas con estos filtros',
             clearFilter: 'Restablecer',
             aiReady: 'Planear con IA activo en esta nota',
-            aiOff:
-              'Activa Planear con IA en la barra de la nota para extraer tareas automáticamente',
-            creditsHeading: 'Actividad IA y créditos',
-            noCreditsInfo: 'Inicia sesión para consultar tu balance mensual de créditos',
+            reanalyze: 'Re-analizar',
             cycleStatus: 'Cambiar estado',
             noTagGroup: 'General',
             noPriorityGroup: 'Sin prioridad',
@@ -365,6 +850,7 @@ export function TasksSidePanel({
       <li
         key={task.id}
         style={staggerStyle}
+        data-task-morph-id={task.id}
         data-task-status={task.status}
         data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
         className={cn('cedar-task-row cedar-flow-in', isDone && 'cedar-task-row--done')}
@@ -560,171 +1046,237 @@ export function TasksSidePanel({
       aria-label={t('nav.tasks')}
       data-testid="tasks-side-panel"
     >
-      {activeDock !== null ? (
-        <TaskSideDock
-          mode={activeDock}
-          locale={locale}
-          onClose={() => setActiveDock(null)}
-          onCreateTask={addTask}
-          activeNoteId={activeNote?.id ?? null}
-          activeNoteQuote={noteQuoteCandidate}
-          groupBy={groupBy}
-          onGroupByChange={setGroupBy}
-          sortBy={sortBy}
-          onSortByChange={setSortBy}
-          filterStatus={filterStatus}
-          onFilterStatusChange={setFilterStatus}
-          showCompleted={showCompleted}
-          onShowCompletedChange={setShowCompleted}
-          hasCustomFilters={hasCustomFilters}
-          onResetFilters={resetFilters}
-          counts={counts}
-          archivedTasks={archivedTasks}
-          onRestoreTask={restoreTask}
-          onDeleteTask={deleteTask}
-          className="cedar-dock-card--inline"
-        />
-      ) : (
-        <>
-          <header className="cedar-tasks-panel__header">
-            <div className="cedar-tasks-panel__heading-group">
-              <h2 className="cedar-tasks-panel__title">{t('nav.tasks')}</h2>
-              {counts.open > 0 ? (
-                <span className="cedar-tasks-panel__count cedar-tabular" aria-label={copy.pending}>
-                  {counts.open}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="cedar-tasks-panel__actions">
-              <button
-                type="button"
-                aria-label={copy.archivedLabel}
-                aria-expanded={false}
-                className="cedar-tasks-panel__icon-action cedar-pressable"
-                onClick={() => setActiveDock('archived')}
-              >
-                <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                aria-label={copy.filterTasks}
-                aria-expanded={false}
-                data-active={hasCustomFilters ? 'true' : undefined}
-                className="cedar-tasks-panel__icon-action cedar-pressable"
-                onClick={() => setActiveDock('filters')}
-              >
-                <ListFilter size={16} strokeWidth={1.55} aria-hidden="true" />
-                {hasCustomFilters ? (
-                  <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
-                ) : null}
-              </button>
-
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={t('ai.activityTitle')}
-                    className={cn(
-                      'cedar-tasks-panel__ai-btn cedar-pressable',
-                      activeNote?.aiEnabled && 'cedar-tasks-panel__ai-btn--active',
-                    )}
+      <AnimatePresence mode="popLayout" initial={false}>
+        {activeDock !== null ? (
+          <motion.div
+            key={`dock-${activeDock}`}
+            layoutId={dockMorphId(activeDock)}
+            className="cedar-dock-morph"
+            style={{ borderRadius: 18 }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={MORPH_SURFACE_TRANSITION}
+          >
+            {/* layout child is scale-corrected, so the card is revealed rather than squashed */}
+            <motion.div layout className="cedar-dock-morph__content">
+              {activeDock === 'ai-activity' ? (
+                <AiActivityPanel
+                  entries={aiActivityEntries}
+                  credits={credits}
+                  locale={locale}
+                  onClose={() => setActiveDock(null)}
+                  onViewCreditDetails={
+                    router
+                      ? () => {
+                          setActiveDock(null);
+                          router.push('/settings', { query: { tab: 'credits' } });
+                        }
+                      : undefined
+                  }
+                  onClearLocalHistory={handleClearAiActivity}
+                  className="cedar-dock-card--inline"
+                />
+              ) : (
+                <TaskSideDock
+                  mode={activeDock}
+                  locale={locale}
+                  onClose={() => setActiveDock(null)}
+                  onCreateTask={addTask}
+                  activeNoteId={activeNote?.id ?? null}
+                  activeNoteQuote={noteQuoteCandidate}
+                  groupBy={groupBy}
+                  onGroupByChange={setGroupBy}
+                  sortBy={sortBy}
+                  onSortByChange={setSortBy}
+                  filterStatus={filterStatus}
+                  onFilterStatusChange={setFilterStatus}
+                  showCompleted={showCompleted}
+                  onShowCompletedChange={setShowCompleted}
+                  hasCustomFilters={hasCustomFilters}
+                  onResetFilters={resetFilters}
+                  counts={counts}
+                  archivedTasks={archivedTasks}
+                  onRestoreTask={restoreTask}
+                  onDeleteTask={deleteTask}
+                  className="cedar-dock-card--inline"
+                />
+              )}
+            </motion.div>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="task-list"
+            className="cedar-tasks-panel__view"
+            initial={{ opacity: 0, filter: 'blur(6px)' }}
+            animate={{ opacity: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.14 } }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <header className="cedar-tasks-panel__header">
+              <div className="cedar-tasks-panel__heading-group">
+                <h2 className="cedar-tasks-panel__title">{t('nav.tasks')}</h2>
+                {counts.open > 0 ? (
+                  <span
+                    className="cedar-tasks-panel__count cedar-tabular"
+                    aria-label={copy.pending}
                   >
-                    <Sparkles size={15} strokeWidth={1.5} aria-hidden="true" />
-                    {credits !== null ? (
-                      <span className="cedar-tasks-panel__ai-credits cedar-tabular">
-                        {credits.totalRemaining}
-                      </span>
-                    ) : null}
-                  </button>
-                </PopoverTrigger>
+                    {counts.open}
+                  </span>
+                ) : null}
+              </div>
 
-                <PopoverContent align="end" width="md">
-                  <PopoverHeader>
-                    <PopoverTitle>{copy.creditsHeading}</PopoverTitle>
-                    <PopoverDescription>
-                      {activeNote?.aiEnabled ? copy.aiReady : copy.aiOff}
-                    </PopoverDescription>
-                  </PopoverHeader>
-
-                  {credits !== null ? (
-                    <CreditMeter
-                      variant="compact"
-                      remaining={credits.totalRemaining}
-                      monthlyAllowance={credits.monthlyAllowance}
-                      topupBalance={credits.topupBalance}
-                      planCode={credits.planCode}
-                      locale={locale}
-                    />
-                  ) : (
-                    <p className="cedar-tasks-panel__popover-note">{copy.noCreditsInfo}</p>
-                  )}
-                </PopoverContent>
-              </Popover>
-
-              <button
-                type="button"
-                aria-label={copy.newTask}
-                aria-expanded={false}
-                className="cedar-tasks-panel__add-btn cedar-pressable"
-                onClick={() => setActiveDock('create')}
-              >
-                <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-            </div>
-          </header>
-
-          <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
-            {tasks.length === 0 ? (
-              <div className="cedar-quiet-empty cedar-flow-in">
-                <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
-                <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
+              <div className="cedar-tasks-panel__actions">
                 <button
                   type="button"
-                  className="cedar-quiet-empty__cta cedar-pressable"
+                  aria-label={copy.archivedLabel}
+                  aria-expanded={false}
+                  className="cedar-tasks-panel__icon-action cedar-pressable"
+                  onClick={() => setActiveDock('archived')}
+                >
+                  <MorphGhost layoutId={dockMorphId('archived')} radius={8} />
+                  <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  aria-label={copy.filterTasks}
+                  aria-expanded={false}
+                  data-active={hasCustomFilters ? 'true' : undefined}
+                  className="cedar-tasks-panel__icon-action cedar-pressable"
+                  onClick={() => setActiveDock('filters')}
+                >
+                  <MorphGhost layoutId={dockMorphId('filters')} radius={8} />
+                  <ListFilter size={16} strokeWidth={1.55} aria-hidden="true" />
+                  {hasCustomFilters ? (
+                    <span className="cedar-tasks-panel__filter-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  aria-label={t('ai.activityTitle')}
+                  aria-expanded={false}
+                  className={cn(
+                    'cedar-tasks-panel__ai-btn cedar-pressable',
+                    activeNote?.aiEnabled && 'cedar-tasks-panel__ai-btn--active',
+                  )}
+                  onClick={() => setActiveDock('ai-activity')}
+                >
+                  <MorphGhost layoutId={dockMorphId('ai-activity')} radius={12} />
+                  <Sparkles size={15} strokeWidth={1.5} aria-hidden="true" />
+                  {credits !== null ? (
+                    <span className="cedar-tasks-panel__ai-credits cedar-tabular">
+                      {credits.totalRemaining}
+                    </span>
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  aria-label={copy.newTask}
+                  aria-expanded={false}
+                  className="cedar-tasks-panel__add-btn cedar-pressable"
                   onClick={() => setActiveDock('create')}
                 >
-                  <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
-                  <span>{copy.createFirstTask}</span>
+                  <MorphGhost layoutId={dockMorphId('create')} radius={16} />
+                  <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
                 </button>
               </div>
-            ) : visibleTasks.length === 0 ? (
-              <div className="cedar-quiet-empty cedar-flow-in">
-                <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
-                <button
-                  type="button"
-                  className="cedar-quiet-empty__cta cedar-pressable"
-                  onClick={resetFilters}
-                >
-                  {copy.clearFilter}
-                </button>
-              </div>
-            ) : (
-              <div className="cedar-tasks-panel__groups">
-                {groupedTasks.map((group) => (
-                  <div key={group.key} className="cedar-tasks-panel__group">
-                    {group.label ? (
-                      <div className="cedar-tasks-panel__group-heading">
-                        <span>{group.label}</span>
-                        <span className="cedar-tabular">{group.items.length}</span>
-                      </div>
-                    ) : null}
-                    <ul
-                      className="cedar-tasks-list"
-                      aria-label={
-                        group.label ? `${t('nav.tasks')} — ${group.label}` : t('nav.tasks')
-                      }
-                    >
-                      {group.items.map((task, idx) => renderTaskRow(task, idx))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </>
-      )}
+            </header>
+
+            <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
+              {activeNote?.aiEnabled ? (
+                <>
+                  <AiProposalTray
+                    extraction={extraction}
+                    isAnalyzing={isAnalyzing}
+                    thinkingState={isAnalyzing ? 'thinking' : 'idle'}
+                    quotaError={quotaError}
+                    aiEnabled={activeNote.aiEnabled}
+                    locale={locale}
+                    onAcceptTask={handleAcceptProposedTask}
+                    onAcceptEvent={handleAcceptProposedEvent}
+                    onAcceptInMind={handleAcceptProposedInMind}
+                    onAcceptAll={handleAcceptAllProposals}
+                    onDismissAll={handleDismissAllProposals}
+                    onReanalyze={handleReanalyze}
+                    onHoverSourceQuote={onHoverSourceQuote}
+                  />
+
+                  {!isAnalyzing &&
+                  quotaError !== 'INSUFFICIENT_CREDITS' &&
+                  hasNoteExtractableContent(activeNote) &&
+                  (trayResolvedAll ||
+                    (extraction !== null &&
+                      extraction.tasks.length === 0 &&
+                      extraction.events.length === 0 &&
+                      extraction.inMindItems.length === 0)) ? (
+                    <div className="cedar-tasks-panel__ai-reanalyze-row">
+                      <span className="cedar-tasks-panel__ai-reanalyze-label">{copy.aiReady}</span>
+                      <button
+                        type="button"
+                        className="cedar-tasks-panel__ai-reanalyze-btn cedar-pressable"
+                        onClick={handleReanalyze}
+                      >
+                        <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{copy.reanalyze}</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+
+              {tasks.length === 0 ? (
+                <div className="cedar-quiet-empty cedar-flow-in">
+                  <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
+                  <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
+                  <button
+                    type="button"
+                    className="cedar-quiet-empty__cta cedar-pressable"
+                    onClick={() => setActiveDock('create')}
+                  >
+                    <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
+                    <span>{copy.createFirstTask}</span>
+                  </button>
+                </div>
+              ) : visibleTasks.length === 0 ? (
+                <div className="cedar-quiet-empty cedar-flow-in">
+                  <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
+                  <button
+                    type="button"
+                    className="cedar-quiet-empty__cta cedar-pressable"
+                    onClick={resetFilters}
+                  >
+                    {copy.clearFilter}
+                  </button>
+                </div>
+              ) : (
+                <div className="cedar-tasks-panel__groups">
+                  {groupedTasks.map((group) => (
+                    <div key={group.key} className="cedar-tasks-panel__group">
+                      {group.label ? (
+                        <div className="cedar-tasks-panel__group-heading">
+                          <span>{group.label}</span>
+                          <span className="cedar-tabular">{group.items.length}</span>
+                        </div>
+                      ) : null}
+                      <ul
+                        className="cedar-tasks-list"
+                        aria-label={
+                          group.label ? `${t('nav.tasks')} — ${group.label}` : t('nav.tasks')
+                        }
+                      >
+                        {group.items.map((task, idx) => renderTaskRow(task, idx))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ── Draggable, Resizable Floating Task Inspector (auto-unmounts on route change) ── */}
       <TaskDetailModal

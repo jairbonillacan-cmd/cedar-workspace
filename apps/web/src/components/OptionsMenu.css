@@ -1,8 +1,17 @@
 @layer components {
+  /* Morphing glass surface (geometry + border-radius are driven by motion) */
   .cedar-options-menu {
     width: min(14.5rem, calc(100vw - var(--space-8)));
     padding: var(--space-3) var(--space-2);
-    border-radius: 1.125rem;
+    background-color: var(--bg-glass-inverted, rgba(46, 46, 52, 0.86));
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    color: var(--text-on-glass-inverted, #ffffff);
+    border: 1px solid var(--border-glass-inverted, rgba(255, 255, 255, 0.14));
+    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.28));
+  }
+
+  .cedar-options-menu__body {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;

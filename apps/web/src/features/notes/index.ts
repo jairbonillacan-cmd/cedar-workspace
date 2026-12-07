@@ -45,7 +45,41 @@ export { NoteList } from './NoteList';
 export type { NoteListProps } from './NoteList';
 
 export { NoteEditor } from './NoteEditor';
-export type { NoteEditorProps } from './NoteEditor';
+export type { NoteEditorNotice, NoteEditorProps } from './NoteEditor';
+
+export { AiProposalTray } from './AiProposalTray';
+export type {
+  AcceptedProposalsBundle,
+  AiProposalTrayProps,
+  ProposalKind,
+} from './AiProposalTray';
+
+export { AiSelectionBar } from './AiSelectionBar';
+export type { AiSelectionBarProps, SelectionAnchorRect } from './AiSelectionBar';
+
+export { AiActivityPanel } from './AiActivityPanel';
+export type { AiActivityDisplayEntry, AiActivityPanelProps } from './AiActivityPanel';
+
+export {
+  AI_ACTIVITY_EVENTS,
+  AiQuotaError,
+  appendLocalAiActivity,
+  buildAiActivityStorageKey,
+  extractLocalHeuristic,
+  extractProposalsForNote,
+  isAiQuotaError,
+  readLocalAiActivity,
+  runSelectionQuickAction,
+} from './aiLocalExtractor';
+export type {
+  AppendLocalAiActivityInput,
+  ExtractProposalsInput,
+  ExtractProposalsResult,
+  LocalAiActivityEntry,
+  RunSelectionQuickActionInput,
+  SelectionQuickActionResult,
+  SelectionQuickActionType,
+} from './aiLocalExtractor';
 
 export {
   TasksSidePanel,
@@ -57,6 +91,7 @@ export {
 export type {
   CreateWorkspaceTaskInput,
   TasksFilterValue,
+  TasksPanelNotice,
   TasksSidePanelProps,
   UseWorkspaceTasksResult,
   WorkspaceTaskItem,

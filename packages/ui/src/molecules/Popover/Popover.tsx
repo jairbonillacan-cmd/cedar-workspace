@@ -34,14 +34,18 @@ export function PopoverContent({
   compact = false,
   showArrow = false,
   container,
+  forceMount,
   children,
   ref,
   ...props
 }: PopoverContentProps) {
+  // forceMount must reach the Portal too, otherwise it unmounts on close and
+  // JS-driven exit animations (AnimatePresence) never get to run.
   return (
-    <PopoverPrimitive.Portal container={container}>
+    <PopoverPrimitive.Portal container={container} forceMount={forceMount}>
       <PopoverPrimitive.Content
         ref={ref}
+        forceMount={forceMount}
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}

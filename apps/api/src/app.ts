@@ -13,14 +13,18 @@ import {
   csrfProtectionMiddleware,
   securityHeadersMiddleware,
 } from './middleware/security';
+import { type AiServiceDeps, createAiRoutes } from './modules/ai';
 import {
   type CreateAttachmentsRoutesOptions,
   createAttachmentsRoutes,
 } from './modules/attachments';
 import { type AuthRoutesOptions, createAuthRoutes, requireAuth } from './modules/auth';
+import { type CreateCalendarRoutesOptions, createCalendarRoutes } from './modules/calendar';
 import { createCreditsRoutes } from './modules/credits';
 import { type CreateNotesRoutesOptions, createNotesRoutes } from './modules/notes';
+import { createSearchRoutes } from './modules/search';
 import { createSyncRoutes } from './modules/sync';
+import { type CreateTasksRoutesOptions, createTasksRoutes } from './modules/tasks';
 
 export const API_SERVICE_NAME = 'cedar-api';
 
@@ -30,6 +34,9 @@ export interface CreateAppOptions {
   auth?: AuthRoutesOptions;
   notes?: CreateNotesRoutesOptions;
   attachments?: CreateAttachmentsRoutesOptions;
+  ai?: AiServiceDeps;
+  tasks?: CreateTasksRoutesOptions;
+  calendar?: CreateCalendarRoutesOptions;
   now?: () => Date;
 }
 
@@ -119,6 +126,14 @@ export function createApp(options: CreateAppOptions = {}) {
     return csrfProtectionMiddleware(c, next);
   });
 
+  const aiDeps: AiServiceDeps | undefined =
+    options.ai || options.now
+      ? {
+          ...options.ai,
+          now: options.ai?.now ?? options.now,
+        }
+      : undefined;
+
   app.route('/v1/credits', createCreditsRoutes());
   app.route('/v1/notes', createNotesRoutes({ now: options.notes?.now ?? options.now }));
   app.route(
@@ -129,6 +144,10 @@ export function createApp(options: CreateAppOptions = {}) {
     }),
   );
   app.route('/v1/sync', createSyncRoutes());
+  app.route('/v1/ai', createAiRoutes(aiDeps));
+  app.route('/v1/tasks', createTasksRoutes({ now: options.tasks?.now ?? options.now }));
+  app.route('/v1/calendar', createCalendarRoutes({ now: options.calendar?.now ?? options.now }));
+  app.route('/v1/search', createSearchRoutes());
 
   app.notFound((c) => {
     return buildErrorResponse(c, 404, 'NOT_FOUND', 'Route not found');

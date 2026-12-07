@@ -1,11 +1,19 @@
 import type { SupportedLocale } from '@cedar/i18n';
-import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
+import { cn } from '@cedar/ui';
 import { Gauge, LogIn, LogOut, Moon, Palette, Settings, Sun } from 'lucide-react';
+import { motion } from 'motion/react';
 import { type ReactNode, useCallback, useRef } from 'react';
 import { useAuth } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
 import { useTheme } from '../lib/theme';
+import { MorphLayer } from './morph';
+import {
+  morphStaggerChild,
+  morphStaggerProps,
+  morphSurfaceMotion,
+  withToggleTrigger,
+} from './morph-motion';
 import './OptionsMenu.css';
 
 interface OptionsMenuCopy {
@@ -49,10 +57,12 @@ export interface OptionsMenuProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly trigger: ReactNode;
-  readonly side?: 'top' | 'right' | 'bottom' | 'left';
-  readonly align?: 'start' | 'center' | 'end';
+  readonly side?: 'top' | 'bottom';
+  readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
   readonly onOpenAppearance: () => void;
+  /** Shared layoutId with the trigger's <MorphGhost>, so the menu grows out of it. */
+  readonly morphId?: string;
   readonly className?: string;
 }
 
@@ -60,10 +70,11 @@ export function OptionsMenu({
   open,
   onOpenChange,
   trigger,
-  side = 'right',
+  side = 'top',
   align = 'end',
   sideOffset = 14,
   onOpenAppearance,
+  morphId,
   className,
 }: OptionsMenuProps): ReactNode {
   const { locale, t } = useI18n();
@@ -72,7 +83,7 @@ export function OptionsMenu({
   const { user, credits, isAuthenticated, signOut } = useAuth();
 
   const copy = OPTIONS_MENU_COPY[locale];
-  const suppressCloseAutoFocusRef = useRef(false);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
 
   const handleOpenSettings = useCallback(() => {
     onOpenChange(false);
@@ -80,7 +91,6 @@ export function OptionsMenu({
   }, [onOpenChange, push]);
 
   const handleOpenAppearance = useCallback(() => {
-    suppressCloseAutoFocusRef.current = true;
     onOpenChange(false);
     onOpenAppearance();
   }, [onOpenAppearance, onOpenChange]);
@@ -115,123 +125,182 @@ export function OptionsMenu({
   const themeAriaLabel = resolvedTheme === 'dark' ? copy.switchToLightAria : copy.switchToDarkAria;
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+    <>
+      <span ref={anchorRef} className="cedar-morph-anchor">
+        {withToggleTrigger(trigger, open, onOpenChange, 'menu')}
+      </span>
 
-      <PopoverContent
-        variant="glass-inverted"
+      <MorphLayer
+        open={open}
+        onOpenChange={onOpenChange}
+        anchorRef={anchorRef}
         side={side}
         align={align}
-        sideOffset={sideOffset}
-        width="auto"
-        className={cn('cedar-options-menu', className)}
-        aria-label={copy.title}
-        onCloseAutoFocus={(event) => {
-          if (suppressCloseAutoFocusRef.current) {
-            suppressCloseAutoFocusRef.current = false;
-            event.preventDefault();
-          }
-        }}
+        offset={sideOffset}
+        label={copy.title}
+        variant="glass-inverted"
       >
-        <header className="cedar-options-menu__header">
-          <p className="cedar-options-menu__title">{copy.title}</p>
-          {user !== null ? (
-            <p className="cedar-options-menu__account" title={user.email}>
-              {user.email}
-            </p>
-          ) : null}
-        </header>
+        <motion.div
+          layoutId={morphId}
+          className={cn('cedar-morph-surface cedar-options-menu', className)}
+          style={{ borderRadius: 18 }}
+          {...morphSurfaceMotion}
+        >
+          <motion.div layout="position" className="cedar-options-menu__body" {...morphStaggerProps}>
+            <motion.header className="cedar-options-menu__header" variants={morphStaggerChild}>
+              <p className="cedar-options-menu__title">{copy.title}</p>
+              {user !== null ? (
+                <p className="cedar-options-menu__account" title={user.email}>
+                  {user.email}
+                </p>
+              ) : null}
+            </motion.header>
 
-        <div className="cedar-options-menu__list" role="menu" aria-label={copy.title}>
-          <button
-            type="button"
-            role="menuitem"
-            className="cedar-options-menu__item cedar-pressable"
-            onClick={handleOpenSettings}
-          >
-            <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Settings size={15} strokeWidth={1.5} />
-            </span>
-            <span className="cedar-options-menu__label">{copy.settings}</span>
-          </button>
+            <OptionsMenuItems
+              copy={copy}
+              isSignedIn={user !== null}
+              signOutLabel={t('auth.signOut')}
+              signInLabel={t('auth.signIn')}
+              formattedCreditBadge={formattedCreditBadge}
+              isDark={resolvedTheme === 'dark'}
+              nextThemeLabel={nextThemeLabel}
+              themeAriaLabel={themeAriaLabel}
+              onOpenSettings={handleOpenSettings}
+              onOpenAppearance={handleOpenAppearance}
+              onOpenCredits={handleOpenCredits}
+              onToggleTheme={handleToggleTheme}
+              onSignOut={handleSignOut}
+              onSignIn={handleSignIn}
+            />
+          </motion.div>
+        </motion.div>
+      </MorphLayer>
+    </>
+  );
+}
 
-          <button
-            type="button"
-            role="menuitem"
-            className="cedar-options-menu__item cedar-pressable"
-            onClick={handleOpenAppearance}
-          >
-            <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Palette size={15} strokeWidth={1.5} />
-            </span>
-            <span className="cedar-options-menu__label">{copy.appearance}</span>
-          </button>
+interface OptionsMenuItemsProps {
+  readonly copy: OptionsMenuCopy;
+  readonly isSignedIn: boolean;
+  readonly signOutLabel: string;
+  readonly signInLabel: string;
+  readonly formattedCreditBadge: string | null;
+  readonly isDark: boolean;
+  readonly nextThemeLabel: string;
+  readonly themeAriaLabel: string;
+  readonly onOpenSettings: () => void;
+  readonly onOpenAppearance: () => void;
+  readonly onOpenCredits: () => void;
+  readonly onToggleTheme: () => void;
+  readonly onSignOut: () => void;
+  readonly onSignIn: () => void;
+}
 
-          <button
-            type="button"
-            role="menuitem"
-            className="cedar-options-menu__item cedar-pressable"
-            onClick={handleOpenCredits}
-          >
-            <span className="cedar-options-menu__icon" aria-hidden="true">
-              <Gauge size={15} strokeWidth={1.5} />
-            </span>
-            <span className="cedar-options-menu__label">{copy.usageAndCredits}</span>
-            {formattedCreditBadge !== null ? (
-              <span className="cedar-options-menu__badge cedar-tabular">
-                {formattedCreditBadge}
-              </span>
-            ) : null}
-          </button>
+function OptionsMenuItems({
+  copy,
+  isSignedIn,
+  signOutLabel,
+  signInLabel,
+  formattedCreditBadge,
+  isDark,
+  nextThemeLabel,
+  themeAriaLabel,
+  onOpenSettings,
+  onOpenAppearance,
+  onOpenCredits,
+  onToggleTheme,
+  onSignOut,
+  onSignIn,
+}: OptionsMenuItemsProps): ReactNode {
+  return (
+    <div className="cedar-options-menu__list" role="menu" aria-label={copy.title}>
+      <motion.button
+        variants={morphStaggerChild}
+        type="button"
+        role="menuitem"
+        className="cedar-options-menu__item cedar-pressable"
+        onClick={onOpenSettings}
+      >
+        <span className="cedar-options-menu__icon" aria-hidden="true">
+          <Settings size={15} strokeWidth={1.5} />
+        </span>
+        <span className="cedar-options-menu__label">{copy.settings}</span>
+      </motion.button>
 
-          <button
-            type="button"
-            role="menuitem"
-            aria-label={themeAriaLabel}
-            className="cedar-options-menu__item cedar-pressable"
-            onClick={handleToggleTheme}
-          >
-            <span className="cedar-options-menu__icon" aria-hidden="true">
-              {resolvedTheme === 'dark' ? (
-                <Sun size={15} strokeWidth={1.5} />
-              ) : (
-                <Moon size={15} strokeWidth={1.5} />
-              )}
-            </span>
-            <span className="cedar-options-menu__label">{copy.toggleTheme}</span>
-            <span className="cedar-options-menu__pill">{nextThemeLabel}</span>
-          </button>
+      <motion.button
+        variants={morphStaggerChild}
+        type="button"
+        role="menuitem"
+        className="cedar-options-menu__item cedar-pressable"
+        onClick={onOpenAppearance}
+      >
+        <span className="cedar-options-menu__icon" aria-hidden="true">
+          <Palette size={15} strokeWidth={1.5} />
+        </span>
+        <span className="cedar-options-menu__label">{copy.appearance}</span>
+      </motion.button>
 
-          <hr className="cedar-options-menu__divider" />
+      <motion.button
+        variants={morphStaggerChild}
+        type="button"
+        role="menuitem"
+        className="cedar-options-menu__item cedar-pressable"
+        onClick={onOpenCredits}
+      >
+        <span className="cedar-options-menu__icon" aria-hidden="true">
+          <Gauge size={15} strokeWidth={1.5} />
+        </span>
+        <span className="cedar-options-menu__label">{copy.usageAndCredits}</span>
+        {formattedCreditBadge !== null ? (
+          <span className="cedar-options-menu__badge cedar-tabular">{formattedCreditBadge}</span>
+        ) : null}
+      </motion.button>
 
-          {user !== null ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="cedar-options-menu__item cedar-options-menu__item--danger cedar-pressable"
-              onClick={handleSignOut}
-            >
-              <span className="cedar-options-menu__icon" aria-hidden="true">
-                <LogOut size={15} strokeWidth={1.5} />
-              </span>
-              <span className="cedar-options-menu__label">{t('auth.signOut')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              role="menuitem"
-              className="cedar-options-menu__item cedar-pressable"
-              onClick={handleSignIn}
-            >
-              <span className="cedar-options-menu__icon" aria-hidden="true">
-                <LogIn size={15} strokeWidth={1.5} />
-              </span>
-              <span className="cedar-options-menu__label">{t('auth.signIn')}</span>
-            </button>
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+      <motion.button
+        variants={morphStaggerChild}
+        type="button"
+        role="menuitem"
+        aria-label={themeAriaLabel}
+        className="cedar-options-menu__item cedar-pressable"
+        onClick={onToggleTheme}
+      >
+        <span className="cedar-options-menu__icon" aria-hidden="true">
+          {isDark ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
+        </span>
+        <span className="cedar-options-menu__label">{copy.toggleTheme}</span>
+        <span className="cedar-options-menu__pill">{nextThemeLabel}</span>
+      </motion.button>
+
+      <motion.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
+
+      {isSignedIn ? (
+        <motion.button
+          variants={morphStaggerChild}
+          type="button"
+          role="menuitem"
+          className="cedar-options-menu__item cedar-options-menu__item--danger cedar-pressable"
+          onClick={onSignOut}
+        >
+          <span className="cedar-options-menu__icon" aria-hidden="true">
+            <LogOut size={15} strokeWidth={1.5} />
+          </span>
+          <span className="cedar-options-menu__label">{signOutLabel}</span>
+        </motion.button>
+      ) : (
+        <motion.button
+          variants={morphStaggerChild}
+          type="button"
+          role="menuitem"
+          className="cedar-options-menu__item cedar-pressable"
+          onClick={onSignIn}
+        >
+          <span className="cedar-options-menu__icon" aria-hidden="true">
+            <LogIn size={15} strokeWidth={1.5} />
+          </span>
+          <span className="cedar-options-menu__label">{signInLabel}</span>
+        </motion.button>
+      )}
+    </div>
   );
 }
 

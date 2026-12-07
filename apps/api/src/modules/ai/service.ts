@@ -1,0 +1,1473 @@
+import {
+  ATTACHMENT_LIMITS,
+  type AiActivityEntry,
+  AiActivityEntrySchema,
+  type AiActivityStatus,
+  type AiExtractionOutput,
+  AiExtractionOutputSchema,
+  type ApiErrorCode,
+  CREDIT_WEIGHTS,
+  type CreditActionType,
+  type FreeBusySlot,
+  IdSchema,
+  type Locale,
+  LocaleSchema,
+  type ProposedEvent,
+  type ProposedInMind,
+  type ProposedTag,
+  type ProposedTask,
+  TagSlugSchema,
+  normalizeTagSlug,
+} from '@cedar/domain';
+import { and, asc, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { z } from 'zod';
+import { createDb } from '../../db/client';
+import {
+  aiExtractions,
+  calendarEvents,
+  inMindItems,
+  noteAttachments,
+  noteTags,
+  notes,
+  tags,
+  tasks,
+  user as userTable,
+} from '../../db/schema';
+import type { AppEnv } from '../../env';
+import { createCreditsService } from '../credits';
+import {
+  type AttachmentPromptContext,
+  DEFAULT_FALLBACK_MODEL,
+  DEFAULT_PRIMARY_MODEL,
+  type ExistingEventContext,
+  type ExistingInMindContext,
+  type ExistingTaskContext,
+  type ExtractionProvider,
+  type ExtractionProviderResult,
+  type ExtractionRequestContext,
+  LOCAL_HEURISTIC_MODEL_ID,
+  OpenRouterExtractionProvider,
+  type QuickActionOutput,
+  QuickActionOutputSchema,
+  type QuickActionProviderResult,
+  type QuickActionRequestContext,
+  type QuickActionType,
+  QuickActionTypeSchema,
+  heuristicExtractFromText,
+  heuristicQuickActionFromText,
+} from './openrouter';
+
+const DEFAULT_ACTIVITY_LIMIT = 20;
+const MAX_ACTIVITY_LIMIT = 100;
+const FREE_BUSY_HORIZON_DAYS = 7;
+const BASE64_CHUNK_SIZE = 8_192;
+
+export const ExtractNoteInputSchema = z.object({
+  noteId: IdSchema,
+  timezone: z.string().trim().min(1).max(64).optional(),
+  locale: LocaleSchema.optional(),
+  forceReanalyze: z.boolean().optional(),
+});
+export type ExtractNoteInput = z.infer<typeof ExtractNoteInputSchema>;
+
+export const QuickActionInputSchema = z.object({
+  action: QuickActionTypeSchema,
+  text: z.string().trim().min(1).max(20_000),
+  noteId: IdSchema.optional(),
+  locale: LocaleSchema.optional(),
+});
+export type QuickActionInput = z.infer<typeof QuickActionInputSchema>;
+
+export interface ListAiActivityOptions {
+  noteId?: string;
+  limit?: number;
+}
+
+export interface AiServiceDeps {
+  provider?: ExtractionProvider;
+  fetch?: typeof globalThis.fetch;
+  now?: () => Date;
+  openRouterEndpointUrl?: string;
+}
+
+export interface ExtractNoteWithAiResult {
+  extraction: AiActivityEntry;
+  output: AiExtractionOutput;
+  creditsRemaining: number;
+  actionType: CreditActionType;
+}
+
+export interface RunQuickActionResult {
+  action: QuickActionType;
+  output: QuickActionOutput;
+  modelId: string;
+  creditsCharged: number;
+  creditsRemaining: number;
+  extraction: AiActivityEntry | null;
+}
+
+export class AiServiceError extends Error {
+  readonly code: ApiErrorCode;
+  readonly status: ContentfulStatusCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: ApiErrorCode,
+    status: ContentfulStatusCode,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'AiServiceError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+interface RawAiExtractionRow {
+  id: string;
+  note_id: string;
+  user_id: string;
+  action_type: CreditActionType;
+  status: AiActivityStatus;
+  credits_charged: number;
+  model_id: string | null;
+  items_created: number;
+  items_updated: number;
+  items_dismissed: number;
+  summary: string | null;
+  error_code: ApiErrorCode | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export function calculateExtractionCredits(params: {
+  isReconcile: boolean;
+  imageCount: number;
+  digitalPdfCount: number;
+}): { requiredCredits: number; actionType: CreditActionType } {
+  const baseCredits = params.isReconcile ? CREDIT_WEIGHTS.RECONCILE : CREDIT_WEIGHTS.TEXT_EXTRACT;
+  const imageCount = Math.max(0, Math.trunc(params.imageCount));
+  const pdfCount = Math.max(0, Math.trunc(params.digitalPdfCount));
+  const requiredCredits =
+    baseCredits + imageCount * CREDIT_WEIGHTS.IMAGE_VISION + pdfCount * CREDIT_WEIGHTS.PDF_DIGITAL;
+
+  let actionType: CreditActionType = params.isReconcile ? 'reconcile' : 'text_extract';
+  if (imageCount > 0) {
+    actionType = 'image_vision';
+  } else if (pdfCount > 0) {
+    actionType = 'pdf_digital';
+  }
+
+  return { requiredCredits, actionType };
+}
+
+function normalizeMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenJaccardSimilarity(a: string, b: string): number {
+  const setA = new Set(a.split(' ').filter((token) => token.length > 1));
+  const setB = new Set(b.split(' ').filter((token) => token.length > 1));
+  if (setA.size === 0 || setB.size === 0) {
+    return 0;
+  }
+  let intersection = 0;
+  for (const token of setA) {
+    if (setB.has(token)) {
+      intersection += 1;
+    }
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function findMatchingTask(
+  proposed: ProposedTask,
+  existingTasks: readonly ExistingTaskContext[],
+): ExistingTaskContext | null {
+  const proposedTitleKey = normalizeMatchText(proposed.title);
+  const proposedQuoteKey = normalizeMatchText(proposed.sourceQuote);
+
+  for (const existing of existingTasks) {
+    const existingTitleKey = normalizeMatchText(existing.title);
+    if (proposedTitleKey.length > 0 && existingTitleKey === proposedTitleKey) {
+      return existing;
+    }
+    if (
+      existing.sourceQuote !== null &&
+      proposedQuoteKey.length > 0 &&
+      normalizeMatchText(existing.sourceQuote) === proposedQuoteKey
+    ) {
+      return existing;
+    }
+    if (
+      proposedTitleKey.length >= 6 &&
+      existingTitleKey.length >= 6 &&
+      tokenJaccardSimilarity(proposedTitleKey, existingTitleKey) >= 0.85
+    ) {
+      return existing;
+    }
+  }
+
+  return null;
+}
+
+function findMatchingEvent(
+  proposed: ProposedEvent,
+  existingEvents: readonly ExistingEventContext[],
+): ExistingEventContext | null {
+  const proposedTitleKey = normalizeMatchText(proposed.title);
+  const proposedStartMs = new Date(proposed.startAt).getTime();
+
+  for (const existing of existingEvents) {
+    const existingTitleKey = normalizeMatchText(existing.title);
+    const existingStartMs = new Date(existing.startAt).getTime();
+    const closeInTime =
+      !Number.isNaN(proposedStartMs) &&
+      !Number.isNaN(existingStartMs) &&
+      Math.abs(proposedStartMs - existingStartMs) <= 15 * 60 * 1000;
+
+    if (
+      (proposedTitleKey.length > 0 && existingTitleKey === proposedTitleKey) ||
+      (closeInTime && tokenJaccardSimilarity(proposedTitleKey, existingTitleKey) >= 0.7)
+    ) {
+      return existing;
+    }
+  }
+
+  return null;
+}
+
+function findMatchingInMind(
+  proposed: ProposedInMind,
+  existingItems: readonly ExistingInMindContext[],
+): ExistingInMindContext | null {
+  const proposedTitleKey = normalizeMatchText(proposed.title);
+  for (const existing of existingItems) {
+    const existingTitleKey = normalizeMatchText(existing.title);
+    if (
+      (proposedTitleKey.length > 0 && existingTitleKey === proposedTitleKey) ||
+      tokenJaccardSimilarity(proposedTitleKey, existingTitleKey) >= 0.85
+    ) {
+      return existing;
+    }
+  }
+  return null;
+}
+
+function detectEventConflict(
+  event: ProposedEvent,
+  freeBusySlots: readonly FreeBusySlot[],
+): { conflictDetected: boolean; suggestedAlternativeSlot: FreeBusySlot | null } {
+  const eventStartMs = new Date(event.startAt).getTime();
+  const eventEndMs = new Date(event.endAt).getTime();
+  if (Number.isNaN(eventStartMs) || Number.isNaN(eventEndMs) || eventEndMs <= eventStartMs) {
+    return {
+      conflictDetected: event.conflictDetected,
+      suggestedAlternativeSlot: event.suggestedAlternativeSlot ?? null,
+    };
+  }
+
+  const durationMs = eventEndMs - eventStartMs;
+  const sortedSlots = [...freeBusySlots]
+    .map((slot) => ({
+      slot,
+      startMs: new Date(slot.startAt).getTime(),
+      endMs: new Date(slot.endAt).getTime(),
+    }))
+    .filter((entry) => !Number.isNaN(entry.startMs) && !Number.isNaN(entry.endMs))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const overlaps = (startMs: number, endMs: number) =>
+    sortedSlots.find((entry) => startMs < entry.endMs && endMs > entry.startMs);
+
+  const conflicting = overlaps(eventStartMs, eventEndMs);
+  if (!conflicting) {
+    return {
+      conflictDetected: event.conflictDetected,
+      suggestedAlternativeSlot: event.suggestedAlternativeSlot ?? null,
+    };
+  }
+
+  if (event.suggestedAlternativeSlot) {
+    return {
+      conflictDetected: true,
+      suggestedAlternativeSlot: event.suggestedAlternativeSlot,
+    };
+  }
+
+  let candidateStart = conflicting.endMs;
+  for (let attempts = 0; attempts < sortedSlots.length + 1; attempts += 1) {
+    const candidateEnd = candidateStart + durationMs;
+    const blocking = overlaps(candidateStart, candidateEnd);
+    if (!blocking) {
+      return {
+        conflictDetected: true,
+        suggestedAlternativeSlot: {
+          startAt: new Date(candidateStart).toISOString(),
+          endAt: new Date(candidateEnd).toISOString(),
+          source: 'internal',
+        },
+      };
+    }
+    candidateStart = blocking.endMs;
+  }
+
+  return { conflictDetected: true, suggestedAlternativeSlot: null };
+}
+
+/**
+ * Reconciles AI-extracted proposals deterministically against existing user-owned
+ * entities for the note, preventing duplicate creations, stripping invalid
+ * cross-entity IDs, preserving `sourceQuote`, and enforcing calendar conflict checks.
+ */
+export function reconcileExtractionOutput(
+  rawOutput: AiExtractionOutput,
+  context: {
+    existingTasks: readonly ExistingTaskContext[];
+    existingEvents: readonly ExistingEventContext[];
+    existingInMindItems: readonly ExistingInMindContext[];
+    existingTagSlugs: readonly string[];
+    freeBusySlots: readonly FreeBusySlot[];
+  },
+): AiExtractionOutput {
+  const existingTaskMap = new Map(context.existingTasks.map((t) => [t.id, t]));
+  const existingEventMap = new Map(context.existingEvents.map((e) => [e.id, e]));
+  const existingInMindMap = new Map(context.existingInMindItems.map((m) => [m.id, m]));
+  const existingTagSet = new Set(context.existingTagSlugs.map((slug) => normalizeTagSlug(slug)));
+
+  const reconciledTasks: ProposedTask[] = [];
+  const seenTaskKeys = new Set<string>();
+
+  for (const task of rawOutput.tasks) {
+    const dedupKey = normalizeMatchText(task.title);
+    if (dedupKey.length === 0 || seenTaskKeys.has(dedupKey)) {
+      continue;
+    }
+    seenTaskKeys.add(dedupKey);
+
+    const validatedTarget =
+      task.targetEntityId !== undefined && existingTaskMap.has(task.targetEntityId)
+        ? existingTaskMap.get(task.targetEntityId)
+        : undefined;
+
+    if (validatedTarget) {
+      reconciledTasks.push({
+        ...task,
+        targetEntityId: validatedTarget.id,
+      });
+      continue;
+    }
+
+    const matched = findMatchingTask(task, context.existingTasks);
+    if (matched) {
+      const priorityChanged = task.priority !== matched.priority;
+      const dueChanged =
+        task.dueAt !== undefined && task.dueAt !== null && task.dueAt !== matched.dueAt;
+      const nextAction = priorityChanged || dueChanged ? 'update' : 'noop';
+      reconciledTasks.push({
+        ...task,
+        reconciliationAction: nextAction,
+        targetEntityId: matched.id,
+      });
+      continue;
+    }
+
+    const { targetEntityId: _ignoredId, ...withoutTarget } = task;
+    reconciledTasks.push({
+      ...withoutTarget,
+      reconciliationAction: task.reconciliationAction === 'noop' ? 'noop' : 'create',
+    });
+  }
+
+  const reconciledEvents: ProposedEvent[] = [];
+  const seenEventKeys = new Set<string>();
+
+  for (const event of rawOutput.events) {
+    const dedupKey = `${normalizeMatchText(event.title)}|${event.startAt}`;
+    if (seenEventKeys.has(dedupKey)) {
+      continue;
+    }
+    seenEventKeys.add(dedupKey);
+
+    const conflict = detectEventConflict(event, context.freeBusySlots);
+    const enrichedEvent: ProposedEvent = {
+      ...event,
+      conflictDetected: conflict.conflictDetected,
+      suggestedAlternativeSlot: conflict.suggestedAlternativeSlot,
+    };
+
+    const validatedTarget =
+      enrichedEvent.targetEntityId !== undefined &&
+      existingEventMap.has(enrichedEvent.targetEntityId)
+        ? existingEventMap.get(enrichedEvent.targetEntityId)
+        : undefined;
+
+    if (validatedTarget) {
+      reconciledEvents.push({
+        ...enrichedEvent,
+        targetEntityId: validatedTarget.id,
+      });
+      continue;
+    }
+
+    const matched = findMatchingEvent(enrichedEvent, context.existingEvents);
+    if (matched) {
+      const timeChanged =
+        matched.startAt !== enrichedEvent.startAt || matched.endAt !== enrichedEvent.endAt;
+      reconciledEvents.push({
+        ...enrichedEvent,
+        reconciliationAction: timeChanged ? 'update' : 'noop',
+        targetEntityId: matched.id,
+      });
+      continue;
+    }
+
+    const { targetEntityId: _ignoredId, ...withoutTarget } = enrichedEvent;
+    reconciledEvents.push({
+      ...withoutTarget,
+      reconciliationAction: enrichedEvent.reconciliationAction === 'noop' ? 'noop' : 'create',
+    });
+  }
+
+  const reconciledInMind: ProposedInMind[] = [];
+  const seenInMindKeys = new Set<string>();
+
+  for (const item of rawOutput.inMindItems) {
+    const dedupKey = normalizeMatchText(item.title);
+    if (dedupKey.length === 0 || seenInMindKeys.has(dedupKey)) {
+      continue;
+    }
+    seenInMindKeys.add(dedupKey);
+
+    const validatedTarget =
+      item.targetEntityId !== undefined && existingInMindMap.has(item.targetEntityId)
+        ? existingInMindMap.get(item.targetEntityId)
+        : undefined;
+
+    if (validatedTarget) {
+      reconciledInMind.push({
+        ...item,
+        targetEntityId: validatedTarget.id,
+      });
+      continue;
+    }
+
+    const matched = findMatchingInMind(item, context.existingInMindItems);
+    if (matched) {
+      reconciledInMind.push({
+        ...item,
+        reconciliationAction: 'noop',
+        targetEntityId: matched.id,
+      });
+      continue;
+    }
+
+    const { targetEntityId: _ignoredId, ...withoutTarget } = item;
+    reconciledInMind.push({
+      ...withoutTarget,
+      reconciliationAction: item.reconciliationAction === 'noop' ? 'noop' : 'create',
+    });
+  }
+
+  const reconciledTags: ProposedTag[] = [];
+  const seenTagSlugs = new Set<string>();
+
+  for (const tag of rawOutput.tags) {
+    const normalizedSlug = normalizeTagSlug(tag.slug || tag.name);
+    if (
+      normalizedSlug.length === 0 ||
+      seenTagSlugs.has(normalizedSlug) ||
+      !TagSlugSchema.safeParse(normalizedSlug).success
+    ) {
+      continue;
+    }
+    seenTagSlugs.add(normalizedSlug);
+
+    const { targetEntityId: _ignoredId, ...withoutTarget } = tag;
+    reconciledTags.push({
+      ...withoutTarget,
+      slug: normalizedSlug,
+      reconciliationAction: existingTagSet.has(normalizedSlug) ? 'noop' : 'create',
+    });
+  }
+
+  return AiExtractionOutputSchema.parse({
+    ...rawOutput,
+    tasks: reconciledTasks,
+    events: reconciledEvents,
+    inMindItems: reconciledInMind,
+    tags: reconciledTags,
+  });
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_SIZE) {
+    const chunk = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE);
+    let chunkStr = '';
+    for (const byte of chunk) {
+      chunkStr += String.fromCharCode(byte);
+    }
+    binary += chunkStr;
+  }
+  return btoa(binary);
+}
+
+async function tryLoadImageDataUrl(
+  bucket: R2Bucket | undefined,
+  r2Key: string,
+  mimeType: string,
+  sizeBytes: number,
+): Promise<string | undefined> {
+  if (!bucket || sizeBytes <= 0 || sizeBytes > ATTACHMENT_LIMITS.MAX_IMAGE_BYTES) {
+    return undefined;
+  }
+  try {
+    const object = await bucket.get(r2Key);
+    if (!object) {
+      return undefined;
+    }
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > ATTACHMENT_LIMITS.MAX_IMAGE_BYTES) {
+      return undefined;
+    }
+    return `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveConfiguredModels(env: AppEnv): { primaryModel: string; fallbackModel: string } {
+  return {
+    primaryModel: env.AI_PRIMARY_MODEL?.trim() || DEFAULT_PRIMARY_MODEL,
+    fallbackModel: env.AI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL,
+  };
+}
+
+function createLocalDevHeuristicProvider(getNow: () => Date): ExtractionProvider {
+  return {
+    async extract(context: ExtractionRequestContext): Promise<ExtractionProviderResult> {
+      const output = heuristicExtractFromText(context.body, {
+        title: context.title,
+        transcript: context.transcript,
+        existingTasks: context.existingTasks,
+        existingTagSlugs: context.existingTagSlugs,
+        locale: context.locale,
+        now: getNow(),
+      });
+      return {
+        output,
+        modelId: LOCAL_HEURISTIC_MODEL_ID,
+        inputTokens: null,
+        outputTokens: null,
+        estimatedCostUsd: 0,
+        repaired: false,
+      };
+    },
+
+    async runQuickAction(context: QuickActionRequestContext): Promise<QuickActionProviderResult> {
+      const output = heuristicQuickActionFromText(context);
+      return {
+        output,
+        modelId: LOCAL_HEURISTIC_MODEL_ID,
+        inputTokens: null,
+        outputTokens: null,
+        estimatedCostUsd: 0,
+        repaired: false,
+      };
+    },
+  };
+}
+
+function resolveProvider(
+  env: AppEnv,
+  deps: AiServiceDeps | undefined,
+  getNow: () => Date,
+): { provider: ExtractionProvider; initialModelId: string } {
+  const { primaryModel, fallbackModel } = resolveConfiguredModels(env);
+
+  if (deps?.provider) {
+    return { provider: deps.provider, initialModelId: primaryModel };
+  }
+
+  const apiKey = env.OPENROUTER_API_KEY?.trim() ?? '';
+  if (apiKey.length > 0) {
+    return {
+      provider: new OpenRouterExtractionProvider({
+        apiKey,
+        primaryModel,
+        fallbackModel,
+        endpointUrl: deps?.openRouterEndpointUrl,
+        referer: env.WEB_URL,
+        fetch: deps?.fetch,
+      }),
+      initialModelId: primaryModel,
+    };
+  }
+
+  if (env.APP_ENV === 'production') {
+    throw new AiServiceError(
+      'INTERNAL_ERROR',
+      500,
+      'AI extraction provider is not configured in production',
+    );
+  }
+
+  // Local dev fallback ONLY when OPENROUTER_API_KEY is absent
+  return {
+    provider: createLocalDevHeuristicProvider(getNow),
+    initialModelId: LOCAL_HEURISTIC_MODEL_ID,
+  };
+}
+
+function mapAiExtractionRow(row: RawAiExtractionRow): AiActivityEntry {
+  const modelId =
+    row.model_id !== null && row.model_id.trim().length > 0 ? row.model_id.trim() : null;
+  const summary = row.summary !== null ? row.summary.slice(0, 500) : null;
+
+  return AiActivityEntrySchema.parse({
+    id: row.id,
+    noteId: row.note_id,
+    userId: row.user_id,
+    actionType: row.action_type,
+    status: row.status,
+    creditsCharged: Number(row.credits_charged),
+    modelId,
+    itemsCreated: Number(row.items_created),
+    itemsUpdated: Number(row.items_updated),
+    itemsDismissed: Number(row.items_dismissed),
+    summary,
+    errorCode: row.error_code ?? null,
+    createdAt: row.created_at,
+    completedAt: row.completed_at ?? null,
+  });
+}
+
+function countReconciliationTotals(output: AiExtractionOutput): {
+  itemsCreated: number;
+  itemsUpdated: number;
+} {
+  const allItems = [...output.tasks, ...output.events, ...output.inMindItems, ...output.tags];
+  let itemsCreated = 0;
+  let itemsUpdated = 0;
+  for (const item of allItems) {
+    if (item.reconciliationAction === 'create') {
+      itemsCreated += 1;
+    } else if (item.reconciliationAction === 'update') {
+      itemsUpdated += 1;
+    }
+  }
+  return { itemsCreated, itemsUpdated };
+}
+
+export async function extractNoteWithAi(
+  env: AppEnv,
+  userId: string,
+  rawInput: ExtractNoteInput,
+  deps?: AiServiceDeps,
+): Promise<ExtractNoteWithAiResult> {
+  const parsed = ExtractNoteInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new AiServiceError('VALIDATION_ERROR', 400, 'Invalid AI extraction request payload', {
+      issues: parsed.error.flatten().fieldErrors,
+    });
+  }
+  const input = parsed.data;
+  const getNow = deps?.now ?? (() => new Date());
+  const now = getNow();
+  const nowIso = now.toISOString();
+  const db = createDb(env.DB);
+
+  // 1. Load user's note strictly scoped by userId
+  const [noteRow] = await db
+    .select()
+    .from(notes)
+    .where(and(eq(notes.id, input.noteId), eq(notes.userId, userId), isNull(notes.deletedAt)))
+    .limit(1);
+
+  if (!noteRow) {
+    throw new AiServiceError('NOT_FOUND', 404, 'Note not found');
+  }
+
+  // 2. Load user prefs, linked existing items, attachments, tags, prior extractions, and 7-day free/busy
+  const horizonIso = new Date(
+    now.getTime() + FREE_BUSY_HORIZON_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  const [
+    userRows,
+    existingTaskRows,
+    existingEventRows,
+    existingInMindRows,
+    attachmentRows,
+    noteTagRows,
+    userTagRows,
+    priorCompletedRows,
+    upcomingBusyRows,
+  ] = await Promise.all([
+    db
+      .select({ locale: userTable.locale, timezone: userTable.timezone })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .limit(1),
+    db
+      .select({
+        id: tasks.id,
+        title: tasks.title,
+        status: tasks.status,
+        priority: tasks.priority,
+        dueAt: tasks.dueAt,
+        sourceQuote: tasks.sourceQuote,
+      })
+      .from(tasks)
+      .where(
+        and(eq(tasks.userId, userId), eq(tasks.sourceNoteId, noteRow.id), isNull(tasks.deletedAt)),
+      )
+      .orderBy(asc(tasks.createdAt)),
+    db
+      .select({
+        id: calendarEvents.id,
+        title: calendarEvents.title,
+        startAt: calendarEvents.startAt,
+        endAt: calendarEvents.endAt,
+        sourceQuote: calendarEvents.sourceQuote,
+      })
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          eq(calendarEvents.sourceNoteId, noteRow.id),
+          isNull(calendarEvents.deletedAt),
+        ),
+      )
+      .orderBy(asc(calendarEvents.startAt)),
+    db
+      .select({
+        id: inMindItems.id,
+        title: inMindItems.title,
+        status: inMindItems.status,
+        sourceQuote: inMindItems.sourceQuote,
+      })
+      .from(inMindItems)
+      .where(
+        and(
+          eq(inMindItems.userId, userId),
+          eq(inMindItems.sourceNoteId, noteRow.id),
+          isNull(inMindItems.deletedAt),
+        ),
+      )
+      .orderBy(asc(inMindItems.createdAt)),
+    db
+      .select()
+      .from(noteAttachments)
+      .where(
+        and(
+          eq(noteAttachments.userId, userId),
+          eq(noteAttachments.noteId, noteRow.id),
+          isNull(noteAttachments.deletedAt),
+          inArray(noteAttachments.uploadStatus, ['uploaded', 'processed']),
+        ),
+      )
+      .orderBy(asc(noteAttachments.createdAt)),
+    db
+      .select({ slug: tags.slug })
+      .from(noteTags)
+      .innerJoin(tags, eq(tags.id, noteTags.tagId))
+      .where(
+        and(
+          eq(noteTags.userId, userId),
+          eq(tags.userId, userId),
+          eq(noteTags.noteId, noteRow.id),
+          isNull(tags.deletedAt),
+        ),
+      )
+      .orderBy(asc(tags.slug)),
+    db
+      .select({ slug: tags.slug })
+      .from(tags)
+      .where(and(eq(tags.userId, userId), isNull(tags.deletedAt)))
+      .orderBy(asc(tags.slug))
+      .limit(30),
+    db
+      .select({ id: aiExtractions.id })
+      .from(aiExtractions)
+      .where(
+        and(
+          eq(aiExtractions.userId, userId),
+          eq(aiExtractions.noteId, noteRow.id),
+          eq(aiExtractions.status, 'completed'),
+        ),
+      )
+      .limit(1),
+    db
+      .select({
+        startAt: calendarEvents.startAt,
+        endAt: calendarEvents.endAt,
+        providerId: calendarEvents.providerId,
+      })
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          isNull(calendarEvents.deletedAt),
+          inArray(calendarEvents.status, ['confirmed', 'proposed']),
+          gt(calendarEvents.endAt, nowIso),
+          lt(calendarEvents.startAt, horizonIso),
+        ),
+      )
+      .orderBy(asc(calendarEvents.startAt))
+      .limit(100),
+  ]);
+
+  const userRow = userRows[0];
+  const locale: Locale = input.locale ?? userRow?.locale ?? 'es';
+  const timezone = input.timezone ?? userRow?.timezone ?? 'UTC';
+
+  const imageAttachments = attachmentRows.filter((att) => att.kind === 'image');
+  const digitalPdfAttachments = attachmentRows.filter((att) => att.kind === 'pdf');
+  const isReconcile =
+    Boolean(input.forceReanalyze) ||
+    existingTaskRows.length > 0 ||
+    existingEventRows.length > 0 ||
+    existingInMindRows.length > 0 ||
+    priorCompletedRows.length > 0;
+
+  const { requiredCredits, actionType } = calculateExtractionCredits({
+    isReconcile,
+    imageCount: imageAttachments.length,
+    digitalPdfCount: digitalPdfAttachments.length,
+  });
+
+  const { provider, initialModelId } = resolveProvider(env, deps, getNow);
+
+  // 3. Reserve credits atomically before calling any AI provider
+  const creditsService = createCreditsService(env.DB);
+  const reservation = await creditsService.reserveCredits({
+    userId,
+    actionType,
+    requiredCredits,
+    noteId: noteRow.id,
+    modelId: initialModelId,
+    now,
+  });
+
+  if (!reservation.ok) {
+    // Mark note quota_blocked without touching note body/title/transcript
+    await env.DB.prepare(
+      `UPDATE notes
+       SET ai_status = 'quota_blocked',
+           ai_error_code = 'INSUFFICIENT_CREDITS',
+           updated_at = ?
+       WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+    )
+      .bind(nowIso, noteRow.id, userId)
+      .run();
+
+    throw new AiServiceError(
+      'INSUFFICIENT_CREDITS',
+      402,
+      'Insufficient credits to analyze this note',
+      {
+        requiredCredits,
+        remainingCredits: reservation.remainingCredits,
+        monthlyRemaining: reservation.monthlyRemaining,
+        topupBalance: reservation.topupBalance,
+      },
+    );
+  }
+
+  // 4. Wrap the entire post-reservation lifecycle through settleCredits so any
+  // D1, R2, provider, validation, or settlement failure guarantees a credit refund.
+  const extractionId = crypto.randomUUID();
+  let extractionRowInserted = false;
+  let settled = false;
+
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ai_extractions (
+           id, note_id, user_id, action_type, status, credits_charged,
+           model_id, items_created, items_updated, items_dismissed,
+           ledger_id, created_at
+         ) VALUES (?, ?, ?, ?, 'processing', ?, ?, 0, 0, 0, ?, ?)`,
+      ).bind(
+        extractionId,
+        noteRow.id,
+        userId,
+        actionType,
+        requiredCredits,
+        initialModelId,
+        reservation.ledgerId,
+        nowIso,
+      ),
+      env.DB.prepare(
+        `UPDATE notes
+         SET ai_status = 'processing',
+             ai_error_code = NULL,
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      ).bind(nowIso, noteRow.id, userId),
+    ]);
+    extractionRowInserted = true;
+
+    // 5. Build prompt attachments (optionally loading bounded image data URLs from R2)
+    const promptAttachments: AttachmentPromptContext[] = await Promise.all(
+      attachmentRows.map(async (att) => {
+        const imageDataUrl =
+          att.kind === 'image'
+            ? await tryLoadImageDataUrl(env.MEDIA_BUCKET, att.r2Key, att.mimeType, att.sizeBytes)
+            : undefined;
+        return {
+          id: att.id,
+          kind: att.kind,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          pageCount: att.pageCount,
+          extractedText: att.extractedText,
+          ...(imageDataUrl !== undefined ? { imageDataUrl } : {}),
+        };
+      }),
+    );
+
+    const freeBusySlots: FreeBusySlot[] = upcomingBusyRows
+      .filter((row) => new Date(row.endAt).getTime() > new Date(row.startAt).getTime())
+      .map((row) => ({
+        startAt: row.startAt,
+        endAt: row.endAt,
+        source: row.providerId !== null ? ('external' as const) : ('internal' as const),
+      }));
+
+    const existingTagSlugs = noteTagRows.map((row) => row.slug);
+    const extractionContext: ExtractionRequestContext = {
+      noteId: noteRow.id,
+      title: noteRow.title,
+      body: noteRow.body,
+      transcript: noteRow.transcript,
+      existingTagSlugs,
+      frequentUserTagSlugs: userTagRows.map((row) => row.slug),
+      existingTasks: existingTaskRows,
+      existingEvents: existingEventRows,
+      existingInMindItems: existingInMindRows,
+      attachments: promptAttachments,
+      freeBusySlots,
+      currentDateTimeIso: nowIso,
+      timezone,
+      locale,
+    };
+
+    // 6. Execute provider extraction + deterministic reconciliation
+    const providerResult: ExtractionProviderResult = await provider.extract(extractionContext);
+    const reconciledOutput: AiExtractionOutput = reconcileExtractionOutput(providerResult.output, {
+      existingTasks: existingTaskRows,
+      existingEvents: existingEventRows,
+      existingInMindItems: existingInMindRows,
+      existingTagSlugs,
+      freeBusySlots,
+    });
+
+    // 7. Persist completed extraction, update note summary/status (preserving body/title), settle credits
+    const completedIso = getNow().toISOString();
+    const { itemsCreated, itemsUpdated } = countReconciliationTotals(reconciledOutput);
+    const clampedSummary =
+      reconciledOutput.summary !== null ? reconciledOutput.summary.slice(0, 500) : null;
+    const rawOutputJson = JSON.stringify(reconciledOutput);
+
+    const extraction = AiActivityEntrySchema.parse({
+      id: extractionId,
+      noteId: noteRow.id,
+      userId,
+      actionType,
+      status: 'completed',
+      creditsCharged: requiredCredits,
+      modelId: providerResult.modelId,
+      itemsCreated,
+      itemsUpdated,
+      itemsDismissed: 0,
+      summary: clampedSummary,
+      errorCode: null,
+      createdAt: nowIso,
+      completedAt: completedIso,
+    });
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE ai_extractions
+         SET status = 'completed',
+             model_id = ?,
+             input_tokens = ?,
+             output_tokens = ?,
+             items_created = ?,
+             items_updated = ?,
+             summary = ?,
+             raw_output_json = ?,
+             error_code = NULL,
+             completed_at = ?
+         WHERE id = ? AND user_id = ?`,
+      ).bind(
+        providerResult.modelId,
+        providerResult.inputTokens,
+        providerResult.outputTokens,
+        itemsCreated,
+        itemsUpdated,
+        clampedSummary,
+        rawOutputJson,
+        completedIso,
+        extractionId,
+        userId,
+      ),
+      env.DB.prepare(
+        `UPDATE notes
+         SET ai_status = 'ready',
+             ai_error_code = NULL,
+             summary = COALESCE(?, summary),
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      ).bind(reconciledOutput.summary, completedIso, noteRow.id, userId),
+    ]);
+
+    const settleResult = await creditsService.settleCredits({
+      userId,
+      ledgerId: reservation.ledgerId,
+      inputTokens: providerResult.inputTokens,
+      outputTokens: providerResult.outputTokens,
+      modelId: providerResult.modelId,
+      estimatedCostUsd: providerResult.estimatedCostUsd,
+    });
+    if (!settleResult.ok) {
+      throw new Error(`Failed to settle credits (${settleResult.code})`);
+    }
+    settled = true;
+
+    return {
+      extraction,
+      output: reconciledOutput,
+      creditsRemaining: reservation.remainingCredits,
+      actionType,
+    };
+  } catch (error) {
+    const failedAt = getNow();
+    const failedIso = failedAt.toISOString();
+
+    let refunded = false;
+    let refundedRemaining: number | undefined;
+    if (!settled) {
+      try {
+        const refundResult = await creditsService.refundCredits({
+          userId,
+          ledgerId: reservation.ledgerId,
+          reason: 'ai_extraction_failed',
+          now: failedAt,
+        });
+        refunded = refundResult.ok;
+        if (refundResult.ok) {
+          refundedRemaining = refundResult.remainingCredits;
+        }
+      } catch (refundError) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'ai.extract.refund_failed',
+            extractionId,
+            noteId: noteRow.id,
+            userId,
+            errorName: refundError instanceof Error ? refundError.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    // Best-effort status rollback (never masks the credit refund outcome)
+    try {
+      const rollbackStatements: D1PreparedStatement[] = [];
+      if (extractionRowInserted) {
+        rollbackStatements.push(
+          env.DB.prepare(
+            `UPDATE ai_extractions
+             SET status = 'refunded',
+                 credits_charged = 0,
+                 error_code = 'INTERNAL_ERROR',
+                 completed_at = ?
+             WHERE id = ? AND user_id = ?`,
+          ).bind(failedIso, extractionId, userId),
+        );
+      }
+      rollbackStatements.push(
+        env.DB.prepare(
+          `UPDATE notes
+           SET ai_status = 'failed',
+               ai_error_code = 'INTERNAL_ERROR',
+               updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+        ).bind(failedIso, noteRow.id, userId),
+      );
+      await env.DB.batch(rollbackStatements);
+    } catch (rollbackError) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'ai.extract.rollback_failed',
+          extractionId,
+          noteId: noteRow.id,
+          userId,
+          errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
+        }),
+      );
+    }
+
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        event: 'ai.extract.failed_and_refunded',
+        extractionId,
+        noteId: noteRow.id,
+        userId,
+        refunded,
+        errorName: error instanceof Error ? error.name : 'Error',
+      }),
+    );
+
+    throw new AiServiceError(
+      'INTERNAL_ERROR',
+      502,
+      'AI extraction failed; reserved credits have been refunded',
+      {
+        extractionId,
+        refunded,
+        ...(refundedRemaining !== undefined ? { creditsRemaining: refundedRemaining } : {}),
+      },
+    );
+  }
+}
+
+export async function runQuickAction(
+  env: AppEnv,
+  userId: string,
+  rawInput: QuickActionInput,
+  deps?: AiServiceDeps,
+): Promise<RunQuickActionResult> {
+  const parsed = QuickActionInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new AiServiceError('VALIDATION_ERROR', 400, 'Invalid AI quick-action request payload', {
+      issues: parsed.error.flatten().fieldErrors,
+    });
+  }
+  const input = parsed.data;
+  const getNow = deps?.now ?? (() => new Date());
+  const now = getNow();
+  const nowIso = now.toISOString();
+  const db = createDb(env.DB);
+
+  // If noteId is provided, verify ownership strictly before reserving credits
+  if (input.noteId !== undefined) {
+    const [noteRow] = await db
+      .select({ id: notes.id })
+      .from(notes)
+      .where(and(eq(notes.id, input.noteId), eq(notes.userId, userId), isNull(notes.deletedAt)))
+      .limit(1);
+
+    if (!noteRow) {
+      throw new AiServiceError('NOT_FOUND', 404, 'Note not found');
+    }
+  }
+
+  const [userRow] = await db
+    .select({ locale: userTable.locale, timezone: userTable.timezone })
+    .from(userTable)
+    .where(eq(userTable.id, userId))
+    .limit(1);
+
+  const locale: Locale = input.locale ?? userRow?.locale ?? 'es';
+  const timezone = userRow?.timezone ?? 'UTC';
+  const { provider, initialModelId } = resolveProvider(env, deps, getNow);
+
+  const creditsService = createCreditsService(env.DB);
+  const reservation = await creditsService.reserveCredits({
+    userId,
+    actionType: 'text_extract',
+    requiredCredits: CREDIT_WEIGHTS.TEXT_EXTRACT,
+    noteId: input.noteId ?? null,
+    modelId: initialModelId,
+    now,
+  });
+
+  if (!reservation.ok) {
+    if (input.noteId !== undefined) {
+      await env.DB.prepare(
+        `UPDATE notes
+         SET ai_status = 'quota_blocked',
+             ai_error_code = 'INSUFFICIENT_CREDITS',
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      )
+        .bind(nowIso, input.noteId, userId)
+        .run();
+    }
+
+    throw new AiServiceError(
+      'INSUFFICIENT_CREDITS',
+      402,
+      'Insufficient credits for AI quick action',
+      {
+        requiredCredits: CREDIT_WEIGHTS.TEXT_EXTRACT,
+        remainingCredits: reservation.remainingCredits,
+        monthlyRemaining: reservation.monthlyRemaining,
+        topupBalance: reservation.topupBalance,
+      },
+    );
+  }
+
+  const extractionId = input.noteId !== undefined ? crypto.randomUUID() : null;
+  let extractionRowInserted = false;
+  let settled = false;
+
+  try {
+    if (extractionId !== null && input.noteId !== undefined) {
+      await env.DB.prepare(
+        `INSERT INTO ai_extractions (
+           id, note_id, user_id, action_type, status, credits_charged,
+           model_id, items_created, items_updated, items_dismissed,
+           ledger_id, created_at
+         ) VALUES (?, ?, ?, 'text_extract', 'processing', ?, ?, 0, 0, 0, ?, ?)`,
+      )
+        .bind(
+          extractionId,
+          input.noteId,
+          userId,
+          CREDIT_WEIGHTS.TEXT_EXTRACT,
+          initialModelId,
+          reservation.ledgerId,
+          nowIso,
+        )
+        .run();
+      extractionRowInserted = true;
+    }
+
+    const providerResult: QuickActionProviderResult = await provider.runQuickAction({
+      action: input.action,
+      text: input.text,
+      locale,
+      currentDateTimeIso: nowIso,
+      timezone,
+    });
+    const validatedOutput: QuickActionOutput = QuickActionOutputSchema.parse(providerResult.output);
+
+    const completedIso = getNow().toISOString();
+    const itemsCreated =
+      validatedOutput.action === 'make_task'
+        ? validatedOutput.task !== null
+          ? 1
+          : 0
+        : validatedOutput.action === 'extract_subtasks'
+          ? validatedOutput.subtasks.length
+          : 0;
+    const clampedSummary =
+      validatedOutput.summary !== null ? validatedOutput.summary.slice(0, 500) : null;
+
+    let extraction: AiActivityEntry | null = null;
+    if (extractionId !== null && input.noteId !== undefined) {
+      extraction = AiActivityEntrySchema.parse({
+        id: extractionId,
+        noteId: input.noteId,
+        userId,
+        actionType: 'text_extract',
+        status: 'completed',
+        creditsCharged: CREDIT_WEIGHTS.TEXT_EXTRACT,
+        modelId: providerResult.modelId,
+        itemsCreated,
+        itemsUpdated: 0,
+        itemsDismissed: 0,
+        summary: clampedSummary,
+        errorCode: null,
+        createdAt: nowIso,
+        completedAt: completedIso,
+      });
+
+      await env.DB.prepare(
+        `UPDATE ai_extractions
+         SET status = 'completed',
+             model_id = ?,
+             input_tokens = ?,
+             output_tokens = ?,
+             items_created = ?,
+             summary = ?,
+             raw_output_json = ?,
+             error_code = NULL,
+             completed_at = ?
+         WHERE id = ? AND user_id = ?`,
+      )
+        .bind(
+          providerResult.modelId,
+          providerResult.inputTokens,
+          providerResult.outputTokens,
+          itemsCreated,
+          clampedSummary,
+          JSON.stringify(validatedOutput),
+          completedIso,
+          extractionId,
+          userId,
+        )
+        .run();
+    }
+
+    const settleResult = await creditsService.settleCredits({
+      userId,
+      ledgerId: reservation.ledgerId,
+      inputTokens: providerResult.inputTokens,
+      outputTokens: providerResult.outputTokens,
+      modelId: providerResult.modelId,
+      estimatedCostUsd: providerResult.estimatedCostUsd,
+    });
+    if (!settleResult.ok) {
+      throw new Error(`Failed to settle quick-action credits (${settleResult.code})`);
+    }
+    settled = true;
+
+    return {
+      action: input.action,
+      output: validatedOutput,
+      modelId: providerResult.modelId,
+      creditsCharged: CREDIT_WEIGHTS.TEXT_EXTRACT,
+      creditsRemaining: reservation.remainingCredits,
+      extraction,
+    };
+  } catch (error) {
+    const failedAt = getNow();
+    const failedIso = failedAt.toISOString();
+
+    let refunded = false;
+    let refundedRemaining: number | undefined;
+    if (!settled) {
+      try {
+        const refundResult = await creditsService.refundCredits({
+          userId,
+          ledgerId: reservation.ledgerId,
+          reason: 'ai_quick_action_failed',
+          now: failedAt,
+        });
+        refunded = refundResult.ok;
+        if (refundResult.ok) {
+          refundedRemaining = refundResult.remainingCredits;
+        }
+      } catch (refundError) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'ai.quick_action.refund_failed',
+            action: input.action,
+            noteId: input.noteId ?? null,
+            userId,
+            errorName: refundError instanceof Error ? refundError.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    if (extractionRowInserted && extractionId !== null) {
+      try {
+        await env.DB.prepare(
+          `UPDATE ai_extractions
+           SET status = 'refunded',
+               credits_charged = 0,
+               error_code = 'INTERNAL_ERROR',
+               completed_at = ?
+           WHERE id = ? AND user_id = ?`,
+        )
+          .bind(failedIso, extractionId, userId)
+          .run();
+      } catch (rollbackError) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'ai.quick_action.rollback_failed',
+            action: input.action,
+            noteId: input.noteId ?? null,
+            userId,
+            errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        event: 'ai.quick_action.failed_and_refunded',
+        action: input.action,
+        noteId: input.noteId ?? null,
+        userId,
+        refunded,
+        errorName: error instanceof Error ? error.name : 'Error',
+      }),
+    );
+
+    throw new AiServiceError(
+      'INTERNAL_ERROR',
+      502,
+      'AI quick action failed; reserved credits have been refunded',
+      {
+        refunded,
+        ...(refundedRemaining !== undefined ? { creditsRemaining: refundedRemaining } : {}),
+      },
+    );
+  }
+}
+
+export async function listAiActivity(
+  env: AppEnv,
+  userId: string,
+  options: ListAiActivityOptions = {},
+): Promise<AiActivityEntry[]> {
+  const rawLimit = options.limit ?? DEFAULT_ACTIVITY_LIMIT;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_ACTIVITY_LIMIT) {
+    throw new AiServiceError(
+      'VALIDATION_ERROR',
+      400,
+      `limit must be an integer between 1 and ${MAX_ACTIVITY_LIMIT}`,
+    );
+  }
+
+  const trimmedNoteId = options.noteId?.trim();
+  const noteId = trimmedNoteId && trimmedNoteId.length > 0 ? trimmedNoteId : undefined;
+  if (noteId !== undefined && !IdSchema.safeParse(noteId).success) {
+    throw new AiServiceError('VALIDATION_ERROR', 400, 'Invalid noteId query parameter');
+  }
+
+  const queryResult =
+    noteId !== undefined
+      ? await env.DB.prepare(
+          `SELECT
+             id, note_id, user_id, action_type, status, credits_charged,
+             model_id, items_created, items_updated, items_dismissed,
+             summary, error_code, created_at, completed_at
+           FROM ai_extractions
+           WHERE user_id = ? AND note_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+          .bind(userId, noteId, rawLimit)
+          .all<RawAiExtractionRow>()
+      : await env.DB.prepare(
+          `SELECT
+             id, note_id, user_id, action_type, status, credits_charged,
+             model_id, items_created, items_updated, items_dismissed,
+             summary, error_code, created_at, completed_at
+           FROM ai_extractions
+           WHERE user_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+          .bind(userId, rawLimit)
+          .all<RawAiExtractionRow>();
+
+  return queryResult.results.map(mapAiExtractionRow);
+}

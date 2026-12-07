@@ -1,10 +1,20 @@
+import { MotionConfig } from 'motion/react';
 import { type ReactNode, Suspense, lazy, useEffect } from 'react';
 import { AppShell } from './components/AppShell';
 import { AuthProvider, useAuth } from './lib/auth-context';
 import { ClientsProvider } from './lib/clients';
 import { I18nProvider, useI18n } from './lib/i18n';
 import { RouterProvider, useRouter } from './lib/router';
-import { ThemeProvider } from './lib/theme';
+import { ThemeProvider, useTheme } from './lib/theme';
+
+/**
+ * Motion follows the OS reduced-motion setting, and the in-app
+ * "Reducir animaciones" toggle forces it on regardless of the OS.
+ */
+function MotionPreferences({ children }: { readonly children: ReactNode }): ReactNode {
+  const { reduceMotion } = useTheme();
+  return <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>{children}</MotionConfig>;
+}
 
 const AuthScreen = lazy(() =>
   import('./features/auth/AuthScreen').then((module) => ({ default: module.AuthScreen })),
@@ -104,15 +114,17 @@ export interface AppProps {
 export function App({ initialUrl }: AppProps): ReactNode {
   return (
     <ThemeProvider>
-      <I18nProvider>
-        <ClientsProvider>
-          <AuthProvider>
-            <RouterProvider initialUrl={initialUrl}>
-              <ActiveRouteView />
-            </RouterProvider>
-          </AuthProvider>
-        </ClientsProvider>
-      </I18nProvider>
+      <MotionPreferences>
+        <I18nProvider>
+          <ClientsProvider>
+            <AuthProvider>
+              <RouterProvider initialUrl={initialUrl}>
+                <ActiveRouteView />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </MotionPreferences>
     </ThemeProvider>
   );
 }

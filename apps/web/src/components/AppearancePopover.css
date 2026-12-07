@@ -4,12 +4,15 @@
     padding: var(--space-4);
     border-radius: 1.25rem;
     border: 1px solid var(--border-strong);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
     background-color: var(--bg-surface);
     color: var(--text-primary);
     box-shadow: var(--shadow-modal);
+  }
+
+  .cedar-appearance__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
   }
 
   .cedar-appearance__header {

@@ -1,0 +1,43 @@
+@layer components {
+  /* Anchored layer for morphing surfaces; position is set inline from the anchor's box. */
+  /* Non-modal <dialog open>: reset UA centering so the inline anchor position wins */
+  .cedar-morph-layer {
+    position: fixed;
+    inset: auto;
+    z-index: var(--z-popover, 50);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    inline-size: auto;
+    block-size: auto;
+    max-inline-size: calc(100vw - 1rem);
+    overflow: visible;
+  }
+
+  .cedar-morph-anchor {
+    display: inline-flex;
+  }
+
+  /* Clip children while the surface springs between trigger and panel size. */
+  .cedar-morph-surface {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  /* Invisible footprint of a trigger; parent must be position: relative. */
+  .cedar-morph-ghost {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    .cedar-morph-surface {
+      border: 1px solid CanvasText;
+    }
+  }
+}

@@ -57,7 +57,17 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useAuth } from '../../lib/auth-context';
+import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
+import { addDaysToDateIso, toLocalDateIso } from '../calendar';
+import { AiSelectionBar, type SelectionAnchorRect } from './AiSelectionBar';
+import {
+  type SelectionQuickActionType,
+  appendLocalAiActivity,
+  isAiQuotaError,
+  runSelectionQuickAction,
+} from './aiLocalExtractor';
 import {
   composeInitialNoteMarkdown,
   deriveNoteTitle,
@@ -71,6 +81,12 @@ import {
   getVoiceRecorderErrorMessage,
   useVoiceRecorder,
 } from './useVoiceRecorder';
+import { useWorkspaceTasks } from './useWorkspaceTasks';
+
+export interface NoteEditorNotice {
+  readonly title: string;
+  readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
+}
 
 export interface NoteEditorProps {
   readonly note: Note | null;
@@ -96,6 +112,7 @@ export interface NoteEditorProps {
   readonly onAttachPdf: (noteId: string, file: File) => Promise<void>;
   readonly onRemoveAttachment: (noteId: string, attachmentId: string) => Promise<void>;
   readonly onVoiceLimitWarning?: () => void;
+  readonly onNotify?: (notice: NoteEditorNotice) => void;
 }
 
 type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
@@ -278,6 +295,74 @@ function safePauseAudio(audioEl: HTMLAudioElement | null, resetTime = false): vo
   }
 }
 
+function formatQuickTaskDue(
+  dueAt: string | null | undefined,
+  locale: 'es' | 'en',
+): { readonly dueLabel: string | null; readonly dueTime: string | null } {
+  if (!dueAt) {
+    return { dueLabel: null, dueTime: null };
+  }
+  const date = new Date(dueAt);
+  if (Number.isNaN(date.getTime())) {
+    return { dueLabel: null, dueTime: null };
+  }
+  const now = new Date();
+  const dateIso = toLocalDateIso(date);
+  const todayIso = toLocalDateIso(now);
+  const tomorrowIso = addDaysToDateIso(todayIso, 1);
+
+  let dueLabel: string;
+  if (dateIso === todayIso) {
+    dueLabel = locale === 'en' ? 'Today' : 'Hoy';
+  } else if (dateIso === tomorrowIso) {
+    dueLabel = locale === 'en' ? 'Tomorrow' : 'Mañana';
+  } else {
+    dueLabel = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
+      day: 'numeric',
+      month: 'short',
+    })
+      .format(date)
+      .replace(/\.$/, '');
+  }
+
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const dueTime =
+    hours === 0 && minutes === 0
+      ? null
+      : `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+
+  return { dueLabel, dueTime };
+}
+
+function computeDomSelectionRect(editorDom: HTMLElement): SelectionAnchorRect | null {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+    return null;
+  }
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+    return null;
+  }
+  try {
+    const range = selection.getRangeAt(0);
+    if (!editorDom.contains(range.commonAncestorContainer)) {
+      return null;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      return {
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+  } catch {
+    // Ignore Range geometry errors in non-layout test environments.
+  }
+  return null;
+}
+
 export function NoteEditor({
   note,
   attachments,
@@ -298,8 +383,13 @@ export function NoteEditor({
   onAttachPdf,
   onRemoveAttachment,
   onVoiceLimitWarning,
+  onNotify,
 }: NoteEditorProps): ReactNode {
   const { t, locale } = useI18n();
+  const { user, isAuthenticated, refreshCredits } = useAuth();
+  const apiClient = useApiClient();
+  const userId = user?.id ?? 'local';
+  const { addTask } = useWorkspaceTasks(userId);
   const attachmentsHeadingId = useId();
   const editorRegionId = useId();
 
@@ -315,6 +405,18 @@ export function NoteEditor({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [playbackSeconds, setPlaybackSeconds] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<WorkspaceAttachment | null>(null);
+  const [selectionState, setSelectionState] = useState<{
+    readonly text: string;
+    readonly anchorRect: SelectionAnchorRect | null;
+  } | null>(null);
+  const [pendingQuickAction, setPendingQuickAction] = useState<SelectionQuickActionType | null>(
+    null,
+  );
+  const [selectionStatusMessage, setSelectionStatusMessage] = useState<string | null>(null);
+
+  const pendingQuickActionRef = useRef<SelectionQuickActionType | null>(null);
+  pendingQuickActionRef.current = pendingQuickAction;
+  const syncSelectionRef = useRef<() => void>(() => undefined);
 
   const lastHandledFocusRef = useRef(0);
   const warningNotifiedRef = useRef(false);
@@ -350,6 +452,7 @@ export function NoteEditor({
             quotaBannerText: 'No credits available — your note was saved',
             noCreditsChip: 'No credits',
             aiStripLabel: 'Plan with AI enabled',
+            aiStripActiveDesc: 'Suggestions appear in the right panel as you edit or re-analyze.',
             attachmentsHeading: 'Attachments',
             transcriptHeading: 'Transcript',
             openExternalLabel: 'Open document',
@@ -378,6 +481,8 @@ export function NoteEditor({
             quotaBannerText: 'Sin créditos disponibles — tu nota se guardó',
             noCreditsChip: 'Sin créditos',
             aiStripLabel: 'Planear con IA activo',
+            aiStripActiveDesc:
+              'Las sugerencias aparecen en el panel derecho al editar o re-analizar.',
             attachmentsHeading: 'Adjuntos',
             transcriptHeading: 'Transcripción',
             openExternalLabel: 'Abrir documento',
@@ -446,6 +551,9 @@ export function NoteEditor({
         const nextMarkdown = editorJsonToMarkdown(instance.getJSON());
         commitMarkdownRef.current(nextMarkdown);
       },
+      onSelectionUpdate() {
+        syncSelectionRef.current();
+      },
       onBlur() {
         if (noteIdRef.current) {
           void onFlushNoteSaveRef.current(noteIdRef.current);
@@ -462,6 +570,109 @@ export function NoteEditor({
     }
     editor.view.dom.setAttribute('aria-label', t('notes.bodyPlaceholder'));
   }, [editor, t]);
+
+  // Track non-empty text selections inside TipTap to position the floating AiSelectionBar
+  const syncEditorSelection = useCallback(() => {
+    if (!editor || editor.isDestroyed || pendingQuickActionRef.current !== null) {
+      return;
+    }
+
+    const editorDom = editor.view.dom as HTMLElement;
+    const { from, to, empty } = editor.state.selection;
+    let selectedText = '';
+    let anchorRect: SelectionAnchorRect | null = null;
+
+    if (!empty && to > from) {
+      selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
+      anchorRect = computeDomSelectionRect(editorDom);
+      if (!anchorRect) {
+        try {
+          const startCoords = editor.view.coordsAtPos(from);
+          const endCoords = editor.view.coordsAtPos(to);
+          const left = Math.min(startCoords.left, endCoords.left);
+          const right = Math.max(startCoords.right, endCoords.right);
+          const top = Math.min(startCoords.top, endCoords.top);
+          const bottom = Math.max(startCoords.bottom, endCoords.bottom);
+          if (Number.isFinite(top) && Number.isFinite(left) && (right > left || bottom > top)) {
+            anchorRect = {
+              top,
+              left,
+              width: Math.max(24, right - left),
+              height: Math.max(20, bottom - top),
+            };
+          }
+        } catch {
+          // Ignore coordsAtPos failures when layout boxes are unavailable.
+        }
+      }
+    } else if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+      const domSel = window.getSelection();
+      if (domSel && !domSel.isCollapsed && domSel.rangeCount > 0) {
+        try {
+          const range = domSel.getRangeAt(0);
+          if (editorDom.contains(range.commonAncestorContainer)) {
+            selectedText = domSel.toString().trim();
+            anchorRect = computeDomSelectionRect(editorDom);
+          }
+        } catch {
+          // Ignore range access errors.
+        }
+      }
+    }
+
+    if (selectedText.length === 0) {
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('[data-testid="ai-selection-bar"]')
+      ) {
+        return;
+      }
+      setSelectionState((prev) => (prev === null ? prev : null));
+      return;
+    }
+
+    if (!anchorRect) {
+      const fallbackRect = editorDom.getBoundingClientRect();
+      if (fallbackRect.width > 0 || fallbackRect.height > 0) {
+        anchorRect = {
+          top: fallbackRect.top + 32,
+          left: fallbackRect.left + fallbackRect.width / 2,
+          width: 0,
+          height: 24,
+        };
+      }
+    }
+
+    setSelectionState((prev) => {
+      if (
+        prev &&
+        prev.text === selectedText &&
+        prev.anchorRect?.top === anchorRect?.top &&
+        prev.anchorRect?.left === anchorRect?.left &&
+        prev.anchorRect?.width === anchorRect?.width &&
+        prev.anchorRect?.height === anchorRect?.height
+      ) {
+        return prev;
+      }
+      return { text: selectedText, anchorRect };
+    });
+  }, [editor]);
+
+  syncSelectionRef.current = syncEditorSelection;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !editor || editor.isDestroyed) {
+      return undefined;
+    }
+    const handleSelectionChange = () => {
+      syncEditorSelection();
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [editor, syncEditorSelection]);
 
   // Hydrate TipTap content when switching notes or receiving external/remote sync updates
   const composedNoteMarkdown = useMemo(
@@ -614,6 +825,8 @@ export function NoteEditor({
         setPlaybackSeconds(0);
         setActiveAudioId(null);
         setPreviewAttachment(null);
+        setSelectionState(null);
+        setSelectionStatusMessage(null);
         if (voiceStatus === 'recording' || voiceStatus === 'paused') {
           discardVoice();
         }
@@ -857,6 +1070,193 @@ export function NoteEditor({
       }
     },
     [ensureNoteId, onAttachImages],
+  );
+
+  const handleSelectionQuickAction = useCallback(
+    async (action: SelectionQuickActionType, selectedText: string) => {
+      const cleanSelection = selectedText.trim();
+      if (cleanSelection.length === 0 || pendingQuickActionRef.current !== null) {
+        return;
+      }
+
+      setPendingQuickAction(action);
+      try {
+        const targetNoteId = noteIdRef.current ?? ensureNoteId();
+        const result = await runSelectionQuickAction({
+          action,
+          selectedText: cleanSelection,
+          noteId: targetNoteId,
+          locale,
+          apiBaseUrl: apiClient.baseUrl,
+          isAuthenticated,
+          isOnline,
+        });
+
+        if (action === 'make_task') {
+          const taskDraft = result.task;
+          const title = taskDraft?.title?.trim() || cleanSelection.slice(0, 140);
+          const { dueLabel, dueTime } = formatQuickTaskDue(taskDraft?.dueAt, locale);
+          addTask({
+            title,
+            description: taskDraft?.description ?? null,
+            noteId: targetNoteId,
+            priority: taskDraft?.priority ?? null,
+            dueLabel,
+            dueTime,
+            sourceQuote: result.sourceQuote,
+            subtaskTitles: taskDraft?.subtasks ?? [],
+          });
+          appendLocalAiActivity(userId, {
+            noteId: targetNoteId,
+            userId,
+            actionType: 'text_extract',
+            status: 'completed',
+            creditsCharged: result.creditsCharged,
+            modelId: result.modelId,
+            itemsCreated: 1,
+            itemsAccepted: 1,
+            summary: title,
+            mode: result.source,
+            quickAction: 'make_task',
+          });
+          const message = locale === 'en' ? `Task created: ${title}` : `Tarea creada: ${title}`;
+          setSelectionStatusMessage(message);
+          onNotify?.({ tone: 'success', title: message });
+        } else if (action === 'extract_subtasks') {
+          const taskDraft = result.task;
+          const subtasks =
+            result.subtasks && result.subtasks.length > 0
+              ? result.subtasks
+              : (taskDraft?.subtasks ?? []);
+          const title = taskDraft?.title?.trim() || cleanSelection.slice(0, 140);
+          const { dueLabel, dueTime } = formatQuickTaskDue(taskDraft?.dueAt, locale);
+          addTask({
+            title,
+            description: taskDraft?.description ?? null,
+            noteId: targetNoteId,
+            priority: taskDraft?.priority ?? null,
+            dueLabel,
+            dueTime,
+            sourceQuote: result.sourceQuote,
+            subtaskTitles: subtasks,
+          });
+          appendLocalAiActivity(userId, {
+            noteId: targetNoteId,
+            userId,
+            actionType: 'text_extract',
+            status: 'completed',
+            creditsCharged: result.creditsCharged,
+            modelId: result.modelId,
+            itemsCreated: 1 + subtasks.length,
+            itemsAccepted: 1,
+            summary:
+              locale === 'en'
+                ? `${title} (${subtasks.length} subtasks)`
+                : `${title} (${subtasks.length} subtareas)`,
+            mode: result.source,
+            quickAction: 'extract_subtasks',
+          });
+          const message =
+            locale === 'en'
+              ? `Task created with ${subtasks.length} subtasks`
+              : `Tarea creada con ${subtasks.length} subtareas`;
+          setSelectionStatusMessage(message);
+          onNotify?.({ tone: 'success', title: message });
+        } else if (action === 'summarize') {
+          const summaryText = (result.summary ?? result.text ?? '').trim();
+          if (summaryText.length > 0) {
+            const prefix = locale === 'en' ? 'Summary' : 'Resumen';
+            const summaryBlockquote = `> ${prefix}: ${summaryText}`;
+            const currentMarkdown =
+              editor && !editor.isDestroyed
+                ? editorJsonToMarkdown(editor.getJSON())
+                : composeInitialNoteMarkdown(note);
+            const nextMarkdown =
+              currentMarkdown.trim().length > 0
+                ? `${currentMarkdown.trimEnd()}\n\n${summaryBlockquote}`
+                : summaryBlockquote;
+
+            if (editor && !editor.isDestroyed) {
+              lastEmittedRef.current = { noteId: targetNoteId, markdown: nextMarkdown };
+              editor.commands.setContent(markdownToEditorHtml(nextMarkdown), {
+                emitUpdate: false,
+              });
+            }
+
+            onUpdateNote(
+              targetNoteId,
+              {
+                title: deriveNoteTitle(nextMarkdown),
+                body: nextMarkdown,
+              },
+              { immediate: true },
+            );
+
+            appendLocalAiActivity(userId, {
+              noteId: targetNoteId,
+              userId,
+              actionType: 'text_extract',
+              status: 'completed',
+              creditsCharged: result.creditsCharged,
+              modelId: result.modelId,
+              itemsCreated: 1,
+              itemsAccepted: 1,
+              summary: summaryText,
+              mode: result.source,
+              quickAction: 'summarize',
+            });
+
+            const message = locale === 'en' ? 'Summary added to note' : 'Resumen añadido a la nota';
+            setSelectionStatusMessage(message);
+            onNotify?.({ tone: 'success', title: message });
+          }
+        }
+
+        if (result.source === 'remote' && result.creditsCharged > 0) {
+          void refreshCredits().catch(() => undefined);
+        }
+
+        setSelectionState(null);
+      } catch (error) {
+        if (isAiQuotaError(error)) {
+          appendLocalAiActivity(userId, {
+            noteId: noteIdRef.current ?? 'local',
+            userId,
+            actionType: 'text_extract',
+            status: 'failed',
+            creditsCharged: 0,
+            modelId: null,
+            itemsCreated: 0,
+            summary: null,
+            errorCode: 'INSUFFICIENT_CREDITS',
+            mode: 'remote',
+            quickAction: action,
+          });
+          const message =
+            locale === 'en'
+              ? 'No AI credits available — your note was saved'
+              : 'Sin créditos de IA disponibles — tu nota se guardó';
+          setSelectionStatusMessage(message);
+          onNotify?.({ tone: 'warning', title: message });
+        }
+      } finally {
+        setPendingQuickAction(null);
+      }
+    },
+    [
+      addTask,
+      apiClient.baseUrl,
+      editor,
+      ensureNoteId,
+      isAuthenticated,
+      isOnline,
+      locale,
+      note,
+      onNotify,
+      onUpdateNote,
+      refreshCredits,
+      userId,
+    ],
   );
 
   const handleToggleAi = useCallback(() => {
@@ -1227,6 +1627,7 @@ export function NoteEditor({
         className="cedar-note-canvas cedar-scroll-contain"
         data-testid="note-canvas"
         onMouseDown={handleCanvasSurfaceClick}
+        onScroll={syncEditorSelection}
       >
         {isInitialLoading ? (
           <div
@@ -1407,7 +1808,7 @@ export function NoteEditor({
                         {copy.aiStripLabel}
                       </span>
                       <span className="cedar-notes-editor__ai-strip-desc">
-                        {t('ai.proposalsEmpty')}
+                        {copy.aiStripActiveDesc}
                       </span>
                     </div>
                   </div>
@@ -1417,6 +1818,17 @@ export function NoteEditor({
           </div>
         )}
       </div>
+
+      <AiSelectionBar
+        selectedText={selectionState?.text ?? ''}
+        anchorRect={selectionState?.anchorRect ?? null}
+        visible={selectionState !== null}
+        locale={locale}
+        pendingAction={pendingQuickAction}
+        statusAnnouncement={selectionStatusMessage}
+        onSelectAction={(action, text) => void handleSelectionQuickAction(action, text)}
+        onDismiss={() => setSelectionState(null)}
+      />
 
       <ModalDialog
         open={previewAttachment !== null}

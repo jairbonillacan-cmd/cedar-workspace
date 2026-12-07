@@ -1,11 +1,16 @@
 import type {
+  AiActivityEntry,
+  AiExtractionOutput,
+  CalendarEvent,
   ConfirmAttachmentInput,
   CreateNoteInput,
+  CreateTaskInput,
   CreditSummary,
   Note,
   NoteAttachment,
   PresignAttachmentInput,
   PresignAttachmentResponse,
+  Subtask,
   SyncPullResponse,
   SyncPushRequest,
   SyncPushResponse,
@@ -23,7 +28,18 @@ import {
   isStorageQuotaExceededError,
   isUnauthorizedError,
 } from '../src/index';
-import type { FetchLike } from '../src/index';
+import type {
+  AiExtractNoteResponse,
+  AiQuickActionResponse,
+  ApiTask,
+  CreateCalendarEventInput,
+  FetchLike,
+  FreeBusyResponse,
+  SearchQueryResponse,
+  UpdateCalendarEventInput,
+  UpdateSubtaskInput,
+  UpdateTaskPatch,
+} from '../src/index';
 
 const BASE_URL = 'https://api.cedar.local';
 const NOW = '2026-12-06T12:00:00.000Z';
@@ -81,6 +97,164 @@ function makeAttachmentFixture(overrides: Partial<NoteAttachment> = {}): NoteAtt
     extractedText: null,
     createdAt: NOW,
     updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+function makeSubtaskFixture(overrides: Partial<Subtask> = {}): Subtask {
+  return {
+    id: 'sub-1',
+    taskId: 'task-1',
+    userId: 'user-1',
+    title: 'Prepare checklist',
+    completed: false,
+    sortOrder: 0,
+    version: 1,
+    syncSeq: 20,
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeTaskFixture(overrides: Partial<ApiTask> = {}): ApiTask {
+  return {
+    id: 'task-1',
+    userId: 'user-1',
+    title: 'Schedule dentist appointment',
+    description: 'Call clinic before Friday noon',
+    status: 'todo',
+    priority: 'high',
+    dueAt: '2026-12-10T15:00:00.000Z',
+    scheduledStartAt: null,
+    scheduledEndAt: null,
+    estimatedMinutes: 20,
+    sourceNoteId: 'note-1',
+    sourceQuote: 'schedule dentist appointment',
+    embeddedNote: null,
+    sortOrder: 0,
+    completedAt: null,
+    subtasks: [makeSubtaskFixture()],
+    archived: false,
+    version: 1,
+    syncSeq: 21,
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeCalendarEventFixture(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
+  return {
+    id: 'evt-1',
+    userId: 'user-1',
+    title: 'Weekly review',
+    description: 'Review active notes and tasks',
+    startAt: '2026-12-08T15:00:00.000Z',
+    endAt: '2026-12-08T16:00:00.000Z',
+    allDay: false,
+    timezone: 'UTC',
+    location: 'Room 4B',
+    status: 'confirmed',
+    syncStatus: 'local_only',
+    providerId: null,
+    externalCalendarId: null,
+    externalEventId: null,
+    externalEtag: null,
+    recurrenceRule: null,
+    sourceNoteId: 'note-1',
+    sourceQuote: 'Weekly review on Tuesday at 15:00',
+    reminderMinutesBefore: 15,
+    version: 1,
+    syncSeq: 30,
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeAiActivityFixture(overrides: Partial<AiActivityEntry> = {}): AiActivityEntry {
+  return {
+    id: 'ext-1',
+    noteId: 'note-1',
+    userId: 'user-1',
+    actionType: 'text_extract',
+    status: 'completed',
+    creditsCharged: 1,
+    modelId: 'deepseek/deepseek-v4.1-flash',
+    itemsCreated: 2,
+    itemsUpdated: 0,
+    itemsDismissed: 0,
+    summary: 'Extracted 1 task and 1 event',
+    errorCode: null,
+    createdAt: NOW,
+    completedAt: NOW,
+    ...overrides,
+  };
+}
+
+function makeAiExtractionOutputFixture(
+  overrides: Partial<AiExtractionOutput> = {},
+): AiExtractionOutput {
+  return {
+    suggestedTitle: 'Weekly errands & checkup',
+    summary: 'Groceries and a dentist appointment next week.',
+    extractedTextFromMedia: null,
+    detectedLanguage: 'en',
+    tags: [
+      {
+        type: 'tag',
+        name: 'Personal',
+        slug: 'personal',
+        sourceQuote: 'Buy groceries',
+        confidence: 0.92,
+        reconciliationAction: 'create',
+      },
+    ],
+    tasks: [
+      {
+        type: 'task',
+        title: 'Buy groceries',
+        description: null,
+        priority: 'medium',
+        dueAt: '2026-12-09T18:00:00.000Z',
+        estimatedMinutes: 30,
+        subtasks: ['Milk', 'Bread'],
+        sourceQuote: 'Buy groceries',
+        confidence: 0.95,
+        reconciliationAction: 'create',
+      },
+    ],
+    events: [
+      {
+        type: 'event',
+        title: 'Dentist appointment',
+        description: null,
+        startAt: '2026-12-10T15:00:00.000Z',
+        endAt: '2026-12-10T16:00:00.000Z',
+        allDay: false,
+        location: null,
+        conflictDetected: false,
+        suggestedAlternativeSlot: null,
+        sourceQuote: 'schedule dentist appointment',
+        confidence: 0.9,
+        reconciliationAction: 'create',
+      },
+    ],
+    inMindItems: [
+      {
+        type: 'in_mind',
+        title: 'Compare dental insurance options',
+        context: 'Check before year-end renewal',
+        suggestedNudgeDays: 5,
+        sourceQuote: 'dentist appointment',
+        confidence: 0.78,
+        reconciliationAction: 'create',
+      },
+    ],
     ...overrides,
   };
 }
@@ -822,5 +996,493 @@ describe('Typed Cedar API endpoints and Zod validation', () => {
     expect(client.attachments.getContentUrl('att/encoded')).toBe(
       `${BASE_URL}/v1/attachments/att%2Fencoded/content`,
     );
+  });
+});
+
+describe('AI, Tasks, Calendar, and Search API namespaces', () => {
+  it('supports ai.extractNote, ai.runQuickAction, and ai.listActivity with query encoding', async () => {
+    const extractResponse: AiExtractNoteResponse = {
+      extraction: makeAiActivityFixture(),
+      output: makeAiExtractionOutputFixture(),
+      creditsRemaining: 87,
+      actionType: 'text_extract',
+    };
+
+    const activityEntry = makeAiActivityFixture({ id: 'ext-2', noteId: 'note/special' });
+
+    const quickSubtasksResponse: AiQuickActionResponse = {
+      action: 'extract_subtasks',
+      output: {
+        action: 'extract_subtasks',
+        summary: null,
+        clarifiedText: null,
+        task: null,
+        subtasks: ['Call clinic', 'Confirm insurance card'],
+      },
+      modelId: 'deepseek/deepseek-v4.1-flash',
+      creditsCharged: 1,
+      creditsRemaining: 86,
+      extraction: makeAiActivityFixture({ id: 'ext-quick-1' }),
+    };
+
+    const quickSummarizeResponse: AiQuickActionResponse = {
+      action: 'summarize',
+      output: {
+        action: 'summarize',
+        summary: 'Weekly errands and dentist visit.',
+        clarifiedText: null,
+        task: null,
+        subtasks: [],
+      },
+      modelId: 'deepseek/deepseek-v4.1-flash',
+      creditsCharged: 1,
+      creditsRemaining: 85,
+      extraction: null,
+    };
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse(extractResponse))
+      .mockResolvedValueOnce(jsonResponse(quickSubtasksResponse))
+      .mockResolvedValueOnce(jsonResponse(quickSummarizeResponse))
+      .mockResolvedValueOnce(jsonResponse({ items: [activityEntry] }))
+      .mockResolvedValueOnce(jsonResponse({ items: [] }));
+
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const extracted = await client.ai.extractNote({
+      noteId: 'note-1',
+      timezone: 'America/Mexico_City',
+      locale: 'es',
+      forceReanalyze: true,
+    });
+    expect(extracted).toEqual(extractResponse);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${BASE_URL}/v1/ai/extract`);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      noteId: 'note-1',
+      timezone: 'America/Mexico_City',
+      locale: 'es',
+      forceReanalyze: true,
+    });
+
+    const subtasksAction = await client.ai.runQuickAction({
+      action: 'extract_subtasks',
+      text: 'Schedule dentist appointment and confirm coverage',
+      noteId: 'note-1',
+      locale: 'en',
+    });
+    expect(subtasksAction).toEqual(quickSubtasksResponse);
+    expect(subtasksAction.output.subtasks).toEqual(['Call clinic', 'Confirm insurance card']);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/ai/quick-action`);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const summarizeAction = await client.ai.runQuickAction({
+      action: 'summarize',
+      text: 'Long paragraph about weekly plans and reminders.',
+    });
+    expect(summarizeAction.output.summary).toBe('Weekly errands and dentist visit.');
+    expect(summarizeAction.extraction).toBeNull();
+
+    const filteredActivity = await client.ai.listActivity({
+      noteId: 'note/special',
+      limit: 10,
+    });
+    expect(filteredActivity.items).toHaveLength(1);
+    expect(filteredActivity.items[0]?.id).toBe('ext-2');
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      `${BASE_URL}/v1/ai/activity?noteId=note%2Fspecial&limit=10`,
+    );
+
+    const allActivity = await client.ai.listActivity();
+    expect(allActivity.items).toEqual([]);
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(`${BASE_URL}/v1/ai/activity`);
+  });
+
+  it('handles 402 INSUFFICIENT_CREDITS, 401 UNAUTHORIZED, and invalid AI schemas', async () => {
+    const onUnauthorized = vi.fn<(error: CedarApiError) => Promise<void>>().mockResolvedValue();
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'INSUFFICIENT_CREDITS',
+              message: 'Not enough credits to analyze this note',
+              details: { required: 3, remaining: 1 },
+              requestId: 'req-ai-402',
+            },
+          },
+          402,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Session expired',
+              requestId: 'req-ai-401',
+            },
+          },
+          401,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          action: 'unsupported_action',
+        }),
+      );
+
+    const client = createCedarApiClient({
+      baseUrl: BASE_URL,
+      fetchImpl: fetchMock,
+      onUnauthorized,
+    });
+
+    await expect(client.ai.extractNote({ noteId: 'note-1' })).rejects.toSatisfy(
+      (error: unknown) => {
+        return (
+          isInsufficientCreditsError(error) &&
+          error.status === 402 &&
+          error.requestId === 'req-ai-402' &&
+          error.details?.remaining === 1
+        );
+      },
+    );
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    await expect(
+      client.ai.runQuickAction({ action: 'make_task', text: 'Call doctor' }),
+    ).rejects.toSatisfy((error: unknown) => {
+      return isUnauthorizedError(error) && error.status === 401 && error.requestId === 'req-ai-401';
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    await expect(
+      client.ai.runQuickAction({ action: 'clarify', text: 'Unclear draft' }),
+    ).rejects.toSatisfy((error: unknown) => {
+      return (
+        isCedarApiError(error) &&
+        error.code === 'INTERNAL_ERROR' &&
+        Array.isArray(error.details?.issues)
+      );
+    });
+  });
+
+  it('supports tasks CRUD, subtasks, query param encoding, and 401 handling', async () => {
+    const task = makeTaskFixture();
+    const updatedTask = makeTaskFixture({
+      title: 'Confirmed dentist visit',
+      status: 'in_progress',
+      archived: true,
+      version: 2,
+      syncSeq: 22,
+    });
+    const addedSubtask = makeSubtaskFixture({ id: 'sub-2', title: 'Bring ID card', sortOrder: 1 });
+    const updatedSubtask = makeSubtaskFixture({
+      id: 'sub-2',
+      title: 'Bring ID card',
+      completed: true,
+      version: 2,
+      syncSeq: 23,
+    });
+    const onUnauthorized = vi.fn();
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ tasks: [task] }))
+      .mockResolvedValueOnce(jsonResponse({ tasks: [] }))
+      .mockResolvedValueOnce(jsonResponse(task, 201))
+      .mockResolvedValueOnce(jsonResponse(updatedTask))
+      .mockResolvedValueOnce(jsonResponse({ deleted: true, id: 'task-1', syncSeq: 24 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(addedSubtask, 201))
+      .mockResolvedValueOnce(jsonResponse(updatedSubtask))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Authentication required',
+              requestId: 'req-task-401',
+            },
+          },
+          401,
+        ),
+      );
+
+    const client = createCedarApiClient({
+      baseUrl: BASE_URL,
+      fetchImpl: fetchMock,
+      onUnauthorized,
+    });
+
+    const listed = await client.tasks.list({
+      status: 'todo',
+      includeArchived: true,
+      noteId: 'note/with space',
+      limit: 20,
+    });
+    expect(listed.tasks).toHaveLength(1);
+    expect(listed.tasks[0]?.subtasks).toHaveLength(1);
+    expect(listed.tasks[0]?.archived).toBe(false);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `${BASE_URL}/v1/tasks?status=todo&includeArchived=true&noteId=note%2Fwith+space&limit=20`,
+    );
+
+    const listedDefault = await client.tasks.list();
+    expect(listedDefault.tasks).toEqual([]);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/tasks`);
+
+    const createInput: CreateTaskInput = {
+      title: 'Schedule dentist appointment',
+      priority: 'high',
+      dueAt: '2026-12-10T15:00:00.000Z',
+      subtasks: [{ title: 'Prepare checklist' }],
+    };
+    const created = await client.tasks.create(createInput);
+    expect(created.id).toBe('task-1');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(`${BASE_URL}/v1/tasks`);
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+
+    const patch: UpdateTaskPatch = {
+      title: 'Confirmed dentist visit',
+      status: 'in_progress',
+      archived: true,
+      expectedVersion: 1,
+    };
+    const updated = await client.tasks.update('task/special', patch);
+    expect(updated.version).toBe(2);
+    expect(updated.archived).toBe(true);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(`${BASE_URL}/v1/tasks/task%2Fspecial`);
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('PATCH');
+
+    const deletedJson = await client.tasks.delete('task-1');
+    expect(deletedJson).toEqual({ deleted: true, id: 'task-1', syncSeq: 24 });
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe('DELETE');
+
+    const deletedEmpty = await client.tasks.delete('task-2');
+    expect(deletedEmpty).toEqual({ id: 'task-2', deleted: true });
+
+    const createdSub = await client.tasks.addSubtask('task/1', 'Bring ID card');
+    expect(createdSub.id).toBe('sub-2');
+    expect(fetchMock.mock.calls[6]?.[0]).toBe(`${BASE_URL}/v1/tasks/task%2F1/subtasks`);
+    expect(fetchMock.mock.calls[6]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[6]?.[1]?.body))).toEqual({
+      title: 'Bring ID card',
+    });
+
+    const subPatch: UpdateSubtaskInput = { completed: true };
+    const toggledSub = await client.tasks.updateSubtask('task/1', 'sub/2', subPatch);
+    expect(toggledSub.completed).toBe(true);
+    expect(fetchMock.mock.calls[7]?.[0]).toBe(`${BASE_URL}/v1/tasks/task%2F1/subtasks/sub%2F2`);
+    expect(fetchMock.mock.calls[7]?.[1]?.method).toBe('PATCH');
+
+    await expect(client.tasks.list()).rejects.toSatisfy((error: unknown) => {
+      return isUnauthorizedError(error) && error.status === 401;
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports calendar event CRUD, free-busy slot validation, and query encoding', async () => {
+    const event = makeCalendarEventFixture();
+    const updatedEvent = makeCalendarEventFixture({
+      title: 'Weekly review (rescheduled)',
+      startAt: '2026-12-09T15:00:00.000Z',
+      endAt: '2026-12-09T16:00:00.000Z',
+      version: 2,
+      syncSeq: 31,
+    });
+    const freeBusyFixture: FreeBusyResponse = {
+      from: '2026-12-08T00:00:00.000Z',
+      to: '2026-12-15T00:00:00.000Z',
+      slots: [
+        {
+          startAt: '2026-12-08T15:00:00.000Z',
+          endAt: '2026-12-08T16:00:00.000Z',
+          source: 'internal',
+        },
+      ],
+    };
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ events: [event] }))
+      .mockResolvedValueOnce(jsonResponse({ events: [] }))
+      .mockResolvedValueOnce(jsonResponse(event, 201))
+      .mockResolvedValueOnce(jsonResponse(updatedEvent))
+      .mockResolvedValueOnce(jsonResponse({ deleted: true, id: 'evt-1', syncSeq: 32 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(freeBusyFixture))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          from: '2026-12-08T00:00:00.000Z',
+          to: '2026-12-15T00:00:00.000Z',
+          slots: [
+            {
+              startAt: '2026-12-08T16:00:00.000Z',
+              endAt: '2026-12-08T15:00:00.000Z',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Authentication required',
+              requestId: 'req-cal-401',
+            },
+          },
+          401,
+        ),
+      );
+
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const listed = await client.calendar.listEvents({
+      from: '2026-12-08T00:00:00+00:00',
+      to: '2026-12-15T00:00:00+00:00',
+    });
+    expect(listed.events).toHaveLength(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `${BASE_URL}/v1/calendar/events?from=2026-12-08T00%3A00%3A00%2B00%3A00&to=2026-12-15T00%3A00%3A00%2B00%3A00`,
+    );
+
+    const listedAll = await client.calendar.listEvents();
+    expect(listedAll.events).toEqual([]);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/calendar/events`);
+
+    const createInput: CreateCalendarEventInput = {
+      title: 'Weekly review',
+      startAt: '2026-12-08T15:00:00.000Z',
+      endAt: '2026-12-08T16:00:00.000Z',
+      timezone: 'UTC',
+      location: 'Room 4B',
+    };
+    const created = await client.calendar.createEvent(createInput);
+    expect(created.id).toBe('evt-1');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(`${BASE_URL}/v1/calendar/events`);
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+
+    const updateInput: UpdateCalendarEventInput = {
+      title: 'Weekly review (rescheduled)',
+      startAt: '2026-12-09T15:00:00.000Z',
+      endAt: '2026-12-09T16:00:00.000Z',
+      expectedVersion: 1,
+    };
+    const updated = await client.calendar.updateEvent('evt/special', updateInput);
+    expect(updated.version).toBe(2);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(`${BASE_URL}/v1/calendar/events/evt%2Fspecial`);
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('PATCH');
+
+    const removed = await client.calendar.deleteEvent('evt-1');
+    expect(removed).toEqual({ deleted: true, id: 'evt-1', syncSeq: 32 });
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(`${BASE_URL}/v1/calendar/events/evt-1`);
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe('DELETE');
+
+    const removedEmpty = await client.calendar.deleteEvent('evt-2');
+    expect(removedEmpty).toEqual({ id: 'evt-2', deleted: true });
+
+    const freeBusy = await client.calendar.getFreeBusy({
+      from: '2026-12-08T00:00:00.000Z',
+      to: '2026-12-15T00:00:00.000Z',
+    });
+    expect(freeBusy).toEqual(freeBusyFixture);
+    expect(fetchMock.mock.calls[6]?.[0]).toBe(
+      `${BASE_URL}/v1/calendar/free-busy?from=2026-12-08T00%3A00%3A00.000Z&to=2026-12-15T00%3A00%3A00.000Z`,
+    );
+
+    await expect(
+      client.calendar.getFreeBusy({
+        from: '2026-12-08T00:00:00.000Z',
+        to: '2026-12-15T00:00:00.000Z',
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      return (
+        isCedarApiError(error) &&
+        error.code === 'INTERNAL_ERROR' &&
+        Array.isArray(error.details?.issues)
+      );
+    });
+
+    await expect(
+      client.calendar.getFreeBusy({
+        from: '2026-12-08T00:00:00.000Z',
+        to: '2026-12-15T00:00:00.000Z',
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      return (
+        isUnauthorizedError(error) && error.status === 401 && error.requestId === 'req-cal-401'
+      );
+    });
+  });
+
+  it('supports search.query with diacritics, special characters, optional limit, and 401 errors', async () => {
+    const searchResponse: SearchQueryResponse = {
+      query: 'reunión semanal',
+      results: [
+        {
+          entityId: 'note-1',
+          entityType: 'note',
+          title: 'Reunión semanal de equipo',
+          snippet: 'Revisar pendientes de la <mark>reunión</mark> semanal',
+          updatedAt: NOW,
+        },
+        {
+          entityId: 'task-1',
+          entityType: 'task',
+          title: 'Enviar minutas de reunión',
+          snippet: 'Compartir resumen antes del viernes',
+          updatedAt: NOW,
+        },
+        {
+          entityId: 'evt-1',
+          entityType: 'event',
+          title: 'Reunión semanal',
+          snippet: 'Sala 4B',
+          updatedAt: NOW,
+        },
+      ],
+    };
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse(searchResponse))
+      .mockResolvedValueOnce(jsonResponse({ query: '"budget" OR *', results: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Not signed in',
+              requestId: 'req-search-401',
+            },
+          },
+          401,
+        ),
+      );
+
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const withLimit = await client.search.query('reunión semanal', 15);
+    expect(withLimit.results).toHaveLength(3);
+    expect(withLimit.results.map((r) => r.entityType)).toEqual(['note', 'task', 'event']);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `${BASE_URL}/v1/search?q=reuni%C3%B3n+semanal&limit=15`,
+    );
+
+    const withoutLimit = await client.search.query('"budget" OR *');
+    expect(withoutLimit.results).toEqual([]);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/search?q=%22budget%22+OR+*`);
+
+    await expect(client.search.query('test')).rejects.toSatisfy((error: unknown) => {
+      return (
+        isUnauthorizedError(error) && error.status === 401 && error.requestId === 'req-search-401'
+      );
+    });
   });
 });

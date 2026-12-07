@@ -15,6 +15,8 @@ import { InMemorySyncStorage } from '@cedar/sync-core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShell } from '../src/components/AppShell';
+import { readStoredWorkspaceEvents } from '../src/features/calendar';
 import {
   ImageCompressionError,
   type MediaRecorderConstructorLike,
@@ -25,6 +27,7 @@ import {
   compressImageFile,
   computeClampedDimensions,
   pickSupportedVoiceMimeType,
+  readLocalAiActivity,
   useVoiceRecorder,
 } from '../src/features/notes';
 import {
@@ -36,6 +39,7 @@ import {
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
+import { RouterProvider } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 import WorkspacePlaceholderRoute from '../src/routes/WorkspacePlaceholderRoute';
 
@@ -1271,6 +1275,247 @@ describe('NotesWorkspace integration', () => {
       });
     }
   });
+
+  it('wires AiProposalTray extraction, task/event/in-mind acceptance, quote highlight, and inline AiActivityPanel dock', async () => {
+    await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({
+          id: 'note-ai-live',
+          title: 'Plan de lanzamiento',
+          body: [
+            '# Plan de lanzamiento',
+            '- Enviar reporte financiero hoy a las 15:00 (urgente) #finanzas',
+            '- Reunión de revisión mañana a las 10:00 en Sala Norte',
+            '- En mente: evaluar nuevo formato de portada',
+          ].join('\n'),
+          aiEnabled: false,
+        }),
+      ],
+      online: false,
+    });
+
+    // Enable Planear con IA -> triggers local extraction and mounts AiProposalTray
+    fireEvent.click(screen.getByRole('switch', { name: 'Planear con IA' }));
+
+    const tray = await screen.findByTestId('ai-proposal-tray');
+    const taskRow = within(tray).getByTestId('proposal-task-0');
+
+    // Hovering a proposed task highlights its sourceQuote in NoteEditor
+    fireEvent.mouseEnter(taskRow);
+    expect(screen.getByTestId('highlighted-source-quote')).toHaveTextContent(
+      'Enviar reporte financiero hoy a las 15:00',
+    );
+    fireEvent.mouseLeave(taskRow);
+    expect(screen.queryByTestId('highlighted-source-quote')).not.toBeInTheDocument();
+
+    // Accept proposed task -> added directly to TasksSidePanel
+    fireEvent.click(within(taskRow).getByRole('button', { name: /^Aceptar:/ }));
+    const tasksPanel = screen.getByTestId('tasks-side-panel');
+    await waitFor(() => {
+      expect(within(tasksPanel).getByText(/Enviar reporte financiero/)).toBeInTheDocument();
+    });
+
+    // Accept proposed event -> persisted into useWorkspaceEvents
+    const eventRow = within(tray).getByTestId('proposal-event-0');
+    fireEvent.click(within(eventRow).getByRole('button', { name: /^Aceptar:/ }));
+    await waitFor(() => {
+      const storedEvents = readStoredWorkspaceEvents(SAMPLE_USER.id);
+      expect(storedEvents.some((ev) => ev.title.includes('Reunión de revisión'))).toBe(true);
+    });
+
+    // Accept proposed in_mind item -> added as a quiet task tagged "En mente"
+    const inMindRow = within(tray).getByTestId('proposal-in-mind-0');
+    fireEvent.click(within(inMindRow).getByRole('button', { name: /^Aceptar:/ }));
+    await waitFor(() => {
+      expect(within(tasksPanel).getByText('En mente')).toBeInTheDocument();
+    });
+
+    // Clicking the Sparkles activity button opens AiActivityPanel inside the inline right dock
+    fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Actividad y créditos' }));
+    const activityPanel = await within(tasksPanel).findByTestId('ai-activity-panel');
+    expect(
+      within(activityPanel).getByRole('heading', { name: 'Actividad IA' }),
+    ).toBeInTheDocument();
+    expect(readLocalAiActivity(SAMPLE_USER.id).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reveals floating AiSelectionBar on editor text selection and runs quick actions (Crear tarea, Dividir en subtareas, Resumir)', async () => {
+    await renderNotesWorkspace({
+      initialNotes: [
+        makeNote({
+          id: 'note-sel',
+          title: 'Borrador de entrega',
+          body: 'Preparar demo; revisar métricas y luego compartir enlaces con el equipo',
+          aiEnabled: false,
+        }),
+      ],
+      online: false,
+    });
+
+    const richEditor = screen.getByTestId('note-rich-editor');
+    const targetParagraph = richEditor.querySelector('p') ?? richEditor;
+    const textNode = targetParagraph.firstChild;
+    expect(textNode).not.toBeNull();
+
+    const selectParagraphText = () => {
+      const range = document.createRange();
+      range.selectNodeContents(targetParagraph);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      fireEvent(document, new Event('selectionchange'));
+    };
+
+    // 1. Select text and run "Crear tarea"
+    selectParagraphText();
+    const barForTask = await screen.findByTestId('ai-selection-bar');
+    fireEvent.click(within(barForTask).getByRole('button', { name: 'Crear tarea' }));
+
+    const tasksPanel = screen.getByTestId('tasks-side-panel');
+    await waitFor(() => {
+      expect(within(tasksPanel).getByText(/Preparar demo; revisar métricas/)).toBeInTheDocument();
+    });
+
+    // 2. Re-select text and run "Dividir en subtareas"
+    selectParagraphText();
+    const bar = await screen.findByTestId('ai-selection-bar');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Dividir en subtareas' }));
+
+    await waitFor(() => {
+      expect(within(tasksPanel).getByText('Preparar demo')).toBeInTheDocument();
+      expect(within(tasksPanel).getByText(/0\/[2-9]/)).toBeInTheDocument();
+    });
+
+    // 3. Re-select text and run "Resumir" -> appends crisp blockquote + logs AI activity
+    selectParagraphText();
+    const barAgain = await screen.findByTestId('ai-selection-bar');
+    fireEvent.click(within(barAgain).getByRole('button', { name: 'Resumir' }));
+
+    await waitFor(() => {
+      expect(richEditor.querySelector('blockquote')).not.toBeNull();
+      expect(richEditor).toHaveTextContent('Resumen:');
+    });
+    expect(
+      readLocalAiActivity(SAMPLE_USER.id).some((entry) => entry.quickAction === 'summarize'),
+    ).toBe(true);
+  });
+
+  it('selects the requested note when mounted under RouterProvider with ?note=<id>', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeNote({
+        id: 'note-first',
+        title: 'Primera nota',
+        body: 'Contenido primero',
+        updatedAt: '2026-12-06T22:00:00.000Z',
+      }),
+    );
+    await storage.putNote(
+      makeNote({
+        id: 'note-target',
+        title: 'Nota objetivo',
+        body: 'Texto abierto desde paleta',
+        updatedAt: '2026-12-06T20:00:00.000Z',
+      }),
+    );
+
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async () => jsonResponse(null),
+    });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+    setNavigatorOnline(false);
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes?note=note-target">
+                <NotesWorkspace saveDebounceMs={25} />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('note-rich-editor')).toHaveTextContent(
+        'Texto abierto desde paleta',
+      );
+    });
+  });
+
+  it('opens CommandPalette from AppShell search ghost button or Ctrl+K and jumps to a selected note', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeNote({
+        id: 'note-alpha',
+        title: 'Bitácora inicial',
+        body: 'Resumen general',
+        updatedAt: '2026-12-06T22:00:00.000Z',
+      }),
+    );
+    await storage.putNote(
+      makeNote({
+        id: 'note-beta',
+        title: 'Diseño de calendario',
+        body: 'Detalles de la vista semanal',
+        updatedAt: '2026-12-06T20:00:00.000Z',
+      }),
+    );
+
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async () => jsonResponse(null),
+    });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+    setNavigatorOnline(false);
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes">
+                <AppShell>
+                  <NotesWorkspace saveDebounceMs={25} />
+                </AppShell>
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('note-rich-editor')).toHaveTextContent('Resumen general');
+    });
+
+    const searchBtn = screen.getByRole('button', { name: 'Buscar (Ctrl+K)' });
+    expect(searchBtn).not.toHaveAttribute('title');
+    fireEvent.click(searchBtn);
+
+    const paletteDialog = await screen.findByRole('dialog');
+    const searchInput = within(paletteDialog).getByRole('combobox');
+    fireEvent.change(searchInput, { target: { value: 'calendario' } });
+
+    const noteOption = await within(paletteDialog).findByRole('option', {
+      name: /Diseño de calendario/,
+    });
+    fireEvent.click(noteOption);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('note-rich-editor')).toHaveTextContent(
+        'Detalles de la vista semanal',
+      );
+    });
+
+    // Global Ctrl+K shortcut toggles the command palette open again
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
 });
 
 describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => {
@@ -1307,7 +1552,7 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     );
   }
 
-  it('defaults to clean List view on /tasks with inline docked Crear tarea, Board toggle, and Archivadas restore', () => {
+  it('defaults to clean List view on /tasks with inline docked Crear tarea, Board toggle, and Archivadas restore', async () => {
     renderRouteSection('tasks');
 
     expect(screen.getByRole('heading', { level: 1, name: 'Tareas' })).toBeInTheDocument();
@@ -1346,7 +1591,10 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     const confirmBar = within(inspector).getByTestId('task-confirm-archive');
     fireEvent.click(within(confirmBar).getByRole('button', { name: 'Archivar' }));
 
-    expect(screen.queryByTestId('task-detail-modal')).not.toBeInTheDocument();
+    // The inspector plays a short exit morph before it unmounts
+    await waitFor(() => {
+      expect(screen.queryByTestId('task-detail-modal')).not.toBeInTheDocument();
+    });
     expect(screen.queryByText('Revisar calendario editorial')).not.toBeInTheDocument();
 
     // Restore from inline docked Archivadas panel
@@ -1371,12 +1619,13 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
     expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
 
-    // Add a local preview time block
-    fireEvent.click(screen.getByRole('button', { name: 'Nuevo bloque' }));
-    fireEvent.change(screen.getByLabelText('Título del bloque de tiempo'), {
+    // Add a calendar event via inline right dock
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nuevo evento' })[0] as HTMLElement);
+    const eventDock = screen.getByTestId('calendar-event-dock');
+    fireEvent.change(within(eventDock).getByLabelText('Título'), {
       target: { value: 'Sesión de enfoque' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Añadir bloque' }));
+    fireEvent.click(within(eventDock).getByRole('button', { name: 'Crear' }));
     expect(screen.getByText('Sesión de enfoque')).toBeInTheDocument();
   });
 });

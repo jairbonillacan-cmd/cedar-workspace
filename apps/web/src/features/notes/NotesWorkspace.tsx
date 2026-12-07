@@ -10,6 +10,7 @@ import {
 import { ChevronDown, FileText } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../lib/i18n';
+import { type RouterContextValue, useRouter } from '../../lib/router';
 import { NoteEditor } from './NoteEditor';
 import { NoteList } from './NoteList';
 import './NotesWorkspace.css';
@@ -86,6 +87,14 @@ function useIsNarrowViewport(): boolean {
   return isNarrow;
 }
 
+function useOptionalRouter(): RouterContextValue | null {
+  try {
+    return useRouter();
+  } catch {
+    return null;
+  }
+}
+
 export function NotesWorkspace({
   defaultAiEnabled = false,
   saveDebounceMs,
@@ -94,6 +103,7 @@ export function NotesWorkspace({
   className,
 }: NotesWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
+  const router = useOptionalRouter();
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 6 });
   const isNarrowViewport = useIsNarrowViewport();
 
@@ -112,6 +122,8 @@ export function NotesWorkspace({
   const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
 
   const prevSyncStateRef = useRef(workspace.syncSnapshot.state);
+  const handledNoteQueryRef = useRef<URLSearchParams | null>(null);
+  const handledNewQueryRef = useRef<URLSearchParams | null>(null);
 
   // Surface calm quota notice when SyncEngine transitions into quota_blocked
   useEffect(() => {
@@ -160,6 +172,49 @@ export function NotesWorkspace({
       setNotesSwitcherOpen(false);
     },
     [selectNote],
+  );
+
+  // Honor `?note=<id>` and `?new=1` query navigation from CommandPalette when RouterProvider is mounted
+  const queryNoteId = router?.query.get('note')?.trim() || null;
+  const queryNewNote = router?.query.get('new') === '1';
+
+  useEffect(() => {
+    if (!router || !queryNoteId || workspace.isInitialLoading) {
+      return;
+    }
+    if (handledNoteQueryRef.current === router.query) {
+      return;
+    }
+    const matched = workspace.notes.find((item) => item.id === queryNoteId);
+    if (matched) {
+      handledNoteQueryRef.current = router.query;
+      selectNote(matched.id);
+    }
+  }, [queryNoteId, router, selectNote, workspace.isInitialLoading, workspace.notes]);
+
+  useEffect(() => {
+    if (!router || !queryNewNote || workspace.isInitialLoading) {
+      return;
+    }
+    if (handledNewQueryRef.current === router.query) {
+      return;
+    }
+    handledNewQueryRef.current = router.query;
+    handleCreateNote();
+    router.replace('/notes');
+  }, [handleCreateNote, queryNewNote, router, workspace.isInitialLoading]);
+
+  const handleWorkspaceNotice = useCallback(
+    (notice: {
+      readonly title: string;
+      readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
+    }) => {
+      pushToast({
+        tone: notice.tone ?? 'neutral',
+        title: notice.title,
+      });
+    },
+    [pushToast],
   );
 
   // Global 0ms `N` shortcut for instant note creation & editor focus
@@ -410,13 +465,16 @@ export function NotesWorkspace({
             onAttachPdf={handleAttachPdf}
             onRemoveAttachment={workspace.removeAttachment}
             onVoiceLimitWarning={handleVoiceLimitWarning}
+            onNotify={handleWorkspaceNotice}
           />
         </div>
 
         <div className="cedar-notes-workspace__tasks-pane">
           <TasksSidePanel
             activeNote={workspace.selectedNote}
+            isOnline={workspace.isOnline}
             onHoverSourceQuote={setHighlightedQuote}
+            onNotify={handleWorkspaceNotice}
           />
         </div>
       </div>

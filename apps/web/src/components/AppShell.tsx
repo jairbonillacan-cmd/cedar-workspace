@@ -1,6 +1,15 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
-import { Calendar, Grip, Home, ListChecks, PanelLeft, RefreshCw, Settings } from 'lucide-react';
+import {
+  Calendar,
+  Grip,
+  Home,
+  ListChecks,
+  PanelLeft,
+  RefreshCw,
+  Search,
+  Settings,
+} from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
 import { appEnv } from '../lib/env';
@@ -9,7 +18,9 @@ import { type AppRoute, Link } from '../lib/router';
 import { useTheme } from '../lib/theme';
 import { AppearancePopover } from './AppearancePopover';
 import { CedarMark } from './CedarMark';
+import { CommandPalette, useCommandPaletteShortcut } from './CommandPalette';
 import { OptionsMenu } from './OptionsMenu';
+import { MorphGhost } from './morph';
 import './AppShell.css';
 
 interface PrimaryNavItem {
@@ -24,6 +35,13 @@ const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   { to: '/calendar', labelKey: 'nav.calendar', icon: Calendar },
   { to: '/settings', labelKey: 'nav.settings', icon: Settings },
 ] as const;
+
+/**
+ * One shared layoutId per trigger: the Opciones button, its menu, and the
+ * Apariencia panel are the same "surface" morphing between three shapes.
+ */
+const DESKTOP_OPTIONS_MORPH_ID = 'cedar-options-morph-desktop';
+const MOBILE_OPTIONS_MORPH_ID = 'cedar-options-morph-mobile';
 
 type SyncTone = 'saved' | 'syncing' | 'offline' | 'warning' | 'danger';
 type ActiveOverlay =
@@ -45,6 +63,7 @@ interface ShellCopy {
   readonly bottomNavLabel: string;
   readonly optionsLabel: string;
   readonly toggleSidebar: string;
+  readonly searchLabel: string;
   readonly syncing: string;
   readonly pending: string;
   readonly syncError: string;
@@ -58,6 +77,7 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     bottomNavLabel: 'Navegación inferior',
     optionsLabel: 'Opciones',
     toggleSidebar: 'Alternar barra lateral',
+    searchLabel: 'Buscar (Ctrl+K)',
     syncing: 'Sincronizando',
     pending: 'Pendiente',
     syncError: 'Error al sincronizar',
@@ -69,6 +89,7 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     bottomNavLabel: 'Bottom navigation',
     optionsLabel: 'Options',
     toggleSidebar: 'Toggle sidebar',
+    searchLabel: 'Search (Cmd+K)',
     syncing: 'Syncing',
     pending: 'Pending',
     syncError: 'Sync error',
@@ -115,6 +136,14 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const togglePalette = useCallback(() => {
+    setActiveOverlay(null);
+    setPaletteOpen((open) => !open);
+  }, []);
+
+  useCommandPaletteShortcut(togglePalette);
 
   const copy = SHELL_COPY[locale];
 
@@ -216,9 +245,25 @@ export function AppShell({ children, appName, className }: AppShellProps): React
             </button>
 
             {!sidebarCollapsed ? (
-              <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
-                <CedarMark size={18} />
-              </Link>
+              <>
+                <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
+                  <CedarMark size={18} />
+                </Link>
+
+                <button
+                  type="button"
+                  className="cedar-shell__search-btn"
+                  aria-label={copy.searchLabel}
+                  aria-haspopup="dialog"
+                  aria-expanded={paletteOpen}
+                  onClick={() => {
+                    setActiveOverlay(null);
+                    setPaletteOpen(true);
+                  }}
+                >
+                  <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </>
             ) : null}
           </div>
 
@@ -249,6 +294,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
               side="top"
               align="start"
               sideOffset={10}
+              morphId={DESKTOP_OPTIONS_MORPH_ID}
               onBack={() => setActiveOverlay('desktop-options')}
               anchor={
                 <div className="cedar-shell__options-anchor">
@@ -258,6 +304,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     side="top"
                     align="start"
                     sideOffset={10}
+                    morphId={DESKTOP_OPTIONS_MORPH_ID}
                     onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
                     trigger={
                       <button
@@ -266,6 +313,9 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                         aria-label={copy.optionsLabel}
                         data-active={isDesktopOptionsActive ? 'true' : undefined}
                       >
+                        {isDesktopOptionsActive ? null : (
+                          <MorphGhost layoutId={DESKTOP_OPTIONS_MORPH_ID} />
+                        )}
                         <span className="cedar-shell__options-label">{copy.optionsLabel}</span>
                       </button>
                     }
@@ -334,6 +384,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           onOpenChange={handleMobileAppearanceChange}
           side="top"
           align="end"
+          morphId={MOBILE_OPTIONS_MORPH_ID}
           onBack={() => setActiveOverlay('mobile-options')}
           anchor={
             <div className="cedar-shell__mobile-options-anchor">
@@ -342,6 +393,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 onOpenChange={handleMobileOptionsChange}
                 side="top"
                 align="end"
+                morphId={MOBILE_OPTIONS_MORPH_ID}
                 onOpenAppearance={() => setActiveOverlay('mobile-appearance')}
                 trigger={
                   <button
@@ -350,6 +402,9 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     aria-label={copy.optionsLabel}
                     data-active={isMobileOptionsActive ? 'true' : undefined}
                   >
+                    {isMobileOptionsActive ? null : (
+                      <MorphGhost layoutId={MOBILE_OPTIONS_MORPH_ID} radius={28} />
+                    )}
                     <Grip size={20} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 }
@@ -358,6 +413,8 @@ export function AppShell({ children, appName, className }: AppShellProps): React
           }
         />
       </div>
+
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   );
 }

@@ -38,6 +38,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AnimatePresence,
+  type Variants,
+  motion,
+  useDragControls,
+  useMotionValue,
+} from 'motion/react';
+import {
   type FormEvent,
   type MouseEvent,
   type PointerEvent,
@@ -49,6 +56,8 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { MorphGhost } from '../../components/morph';
+import { MORPH_SPRING } from '../../components/morph-motion';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import { editorJsonToMarkdown, markdownToEditorHtml } from './noteMarkdown';
 import {
@@ -90,6 +99,95 @@ function computeInitialRect(): { x: number; y: number; width: number; height: nu
   return { x, y, width, height };
 }
 
+/** Viewport margin the floating window can be thrown to (it springs back from beyond). */
+const EDGE = 12;
+
+interface InspectorRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Transform (relative to the window's resting box) that lands the window on its task row. */
+interface MorphOrigin {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+/**
+ * Rows opt in with data-task-morph-id. The window grows out of the row it was
+ * opened from and shrinks back into it on close; with no row (e.g. the task was
+ * just deleted) it simply blurs away in place.
+ */
+function morphOriginFor(taskId: string | null, rect: InspectorRect): MorphOrigin | null {
+  if (taskId === null || typeof document === 'undefined') {
+    return null;
+  }
+  const rows = document.querySelectorAll<HTMLElement>('[data-task-morph-id]');
+  const row = Array.from(rows).find((node) => node.dataset.taskMorphId === taskId);
+  if (!row) {
+    return null;
+  }
+  const box = row.getBoundingClientRect();
+  if (box.width === 0 || box.height === 0) {
+    return null;
+  }
+  const scale = Math.min(1, Math.max(0.35, box.width / rect.width));
+  return {
+    x: box.left - rect.x,
+    y: box.top + box.height / 2 - (rect.y + (rect.height * scale) / 2),
+    scale,
+  };
+}
+
+const INSPECTOR_VARIANTS: Variants = {
+  hidden: (origin: MorphOrigin | null) =>
+    origin
+      ? { opacity: 0, x: origin.x, y: origin.y, scale: origin.scale, filter: 'blur(6px)' }
+      : { opacity: 0, x: 0, y: 14, scale: 0.96, filter: 'blur(8px)' },
+  shown: {
+    opacity: 1,
+    x: 0,
+    y: 0,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: {
+      type: 'spring',
+      stiffness: 360,
+      damping: 32,
+      mass: 0.9,
+      opacity: { duration: 0.18 },
+      filter: { duration: 0.24 },
+    },
+  },
+  gone: (origin: MorphOrigin | null) =>
+    origin
+      ? {
+          opacity: 0,
+          x: origin.x,
+          y: origin.y,
+          scale: origin.scale,
+          filter: 'blur(4px)',
+          transition: {
+            ...MORPH_SPRING,
+            opacity: { duration: 0.18, delay: 0.08 },
+            filter: { duration: 0.18 },
+          },
+        }
+      : {
+          opacity: 0,
+          scale: 0.97,
+          filter: 'blur(6px)',
+          transition: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+        },
+};
+
+/** Inline confirmation grows out of the Archive / Delete button that asked for it. */
+const confirmMorphId = (action: 'archive' | 'delete'): string =>
+  `cedar-inspector-confirm-${action}`;
+
 export function TaskDetailModal({
   task,
   locale,
@@ -111,13 +209,19 @@ export function TaskDetailModal({
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
 
-  const dragOriginRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-  } | null>(null);
+  // Drag is a transform offset (x/y) on top of the resting rect, so motion can
+  // throw it with momentum and spring it back from the viewport edges.
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
+  const dragControls = useDragControls();
+
+  // Morph origin: measured once when a task opens, and again when it closes.
+  const enterOriginRef = useRef<{ taskId: string | null; origin: MorphOrigin | null }>({
+    taskId: null,
+    origin: null,
+  });
+  const lastOpenTaskIdRef = useRef<string | null>(null);
+  const exitOriginRef = useRef<MorphOrigin | null>(null);
 
   const resizeOriginRef = useRef<{
     pointerId: number;
@@ -229,6 +333,7 @@ export function TaskDetailModal({
     if (lastSyncedTaskIdRef.current === nextId) {
       return;
     }
+    const isSwitchingWhileOpen = lastSyncedTaskIdRef.current !== null && nextId !== null;
     lastSyncedTaskIdRef.current = nextId;
     setConfirmAction(null);
     setTitleDraft(task?.title ?? '');
@@ -237,8 +342,14 @@ export function TaskDetailModal({
     setSubtaskDraft('');
     if (task) {
       setRect(computeInitialRect());
+      // Re-center a window the user had dragged away; on first open the
+      // morph-in animation owns x/y, so leave them alone.
+      if (isSwitchingWhileOpen) {
+        dragX.set(0);
+        dragY.set(0);
+      }
     }
-  }, [task]);
+  }, [dragX, dragY, task]);
 
   // Close on Escape (cancels inline confirmation first, then closes window)
   useEffect(() => {
@@ -354,39 +465,21 @@ export function TaskDetailModal({
     event.preventDefault();
   }, []);
 
-  // Dragging handlers
-  const handleDragPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+  // Dragging: the header is the handle; motion owns the gesture, momentum and edge spring.
+  const handleDragPointerDown = (event: PointerEvent<HTMLElement>) => {
     if ((event.target as HTMLElement).closest('button, input, textarea')) {
       return;
     }
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragOriginRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: rect.x,
-      originY: rect.y,
-    };
-    setIsDragging(true);
+    dragControls.start(event);
   };
 
-  const handleDragPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragOriginRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    const maxX = Math.max(12, window.innerWidth - rect.width - 12);
-    const maxY = Math.max(12, window.innerHeight - rect.height - 12);
-    const nextX = Math.min(maxX, Math.max(12, drag.originX + (event.clientX - drag.startX)));
-    const nextY = Math.min(maxY, Math.max(12, drag.originY + (event.clientY - drag.startY)));
-    setRect((curr) => ({ ...curr, x: nextX, y: nextY }));
-  };
-
-  const handleDragPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
-    if (dragOriginRef.current?.pointerId === event.pointerId) {
-      dragOriginRef.current = null;
-      setIsDragging(false);
-    }
+  const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth;
+  const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight;
+  const dragConstraints = {
+    left: EDGE - rect.x,
+    right: Math.max(EDGE - rect.x, viewportWidth - rect.width - EDGE - rect.x),
+    top: EDGE - rect.y,
+    bottom: Math.max(EDGE - rect.y, viewportHeight - rect.height - EDGE - rect.y),
   };
 
   // Resizing handlers
@@ -408,8 +501,9 @@ export function TaskDetailModal({
     if (!resize || resize.pointerId !== event.pointerId) {
       return;
     }
-    const maxW = Math.min(860, window.innerWidth - rect.x - 16);
-    const maxH = Math.min(780, window.innerHeight - rect.y - 16);
+    // The visible left/top edge is the resting rect plus the current drag offset.
+    const maxW = Math.min(860, window.innerWidth - (rect.x + dragX.get()) - 16);
+    const maxH = Math.min(780, window.innerHeight - (rect.y + dragY.get()) - 16);
     const nextW = Math.min(
       maxW,
       Math.max(MIN_WIDTH, resize.originW + (event.clientX - resize.startX)),
@@ -428,9 +522,34 @@ export function TaskDetailModal({
     }
   };
 
-  if (!task || typeof document === 'undefined') {
+  if (typeof document === 'undefined') {
     return null;
   }
+
+  if (!task) {
+    // Keep the same portal + AnimatePresence tree so the closing window can
+    // morph back into the row it came from (or blur away if the row is gone).
+    // Measured once on the open → closed transition, so re-renders during the
+    // exit don't retarget it.
+    if (lastOpenTaskIdRef.current !== null) {
+      exitOriginRef.current = morphOriginFor(lastOpenTaskIdRef.current, rect);
+      lastOpenTaskIdRef.current = null;
+      enterOriginRef.current = { taskId: null, origin: null };
+    }
+    return createPortal(
+      <AnimatePresence custom={exitOriginRef.current}>{null}</AnimatePresence>,
+      document.body,
+    );
+  }
+
+  if (enterOriginRef.current.taskId !== task.id) {
+    const isFreshOpen = lastOpenTaskIdRef.current === null;
+    enterOriginRef.current = {
+      taskId: task.id,
+      origin: isFreshOpen ? morphOriginFor(task.id, rect) : null,
+    };
+  }
+  lastOpenTaskIdRef.current = task.id;
 
   const statusMeta = getTaskStatusPresentation(task.status, locale);
   const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
@@ -452,18 +571,36 @@ export function TaskDetailModal({
   };
 
   const modalNode = (
-    <dialog
+    <motion.dialog
+      key="task-inspector"
       open
       aria-label={copy.dialogLabel}
       data-testid="task-detail-modal"
       data-dragging={isDragging ? 'true' : undefined}
       data-resizing={isResizing ? 'true' : undefined}
-      className="cedar-task-inspector cedar-spring-pop"
+      className="cedar-task-inspector"
+      custom={enterOriginRef.current.origin}
+      variants={INSPECTOR_VARIANTS}
+      initial="hidden"
+      animate="shown"
+      exit="gone"
+      drag
+      dragListener={false}
+      dragControls={dragControls}
+      dragConstraints={dragConstraints}
+      dragElastic={0.12}
+      dragMomentum
+      dragTransition={{ power: 0.24, timeConstant: 240, bounceStiffness: 420, bounceDamping: 32 }}
+      onDragStart={() => setIsDragging(true)}
+      onDragEnd={() => setIsDragging(false)}
       style={{
         left: `${rect.x}px`,
         top: `${rect.y}px`,
         width: `${rect.width}px`,
         height: `${rect.height}px`,
+        x: dragX,
+        y: dragY,
+        transformOrigin: '0 0',
       }}
     >
       {/* ── Draggable top header with morphing inline Archive/Delete confirmation ── */}
@@ -471,96 +608,111 @@ export function TaskDetailModal({
         className="cedar-task-inspector__header"
         aria-label={copy.dragLabel}
         onPointerDown={handleDragPointerDown}
-        onPointerMove={handleDragPointerMove}
-        onPointerUp={handleDragPointerEnd}
-        onPointerCancel={handleDragPointerEnd}
       >
-        {confirmAction !== null ? (
-          <div
-            key={confirmAction}
-            className="cedar-task-inspector__confirm cedar-spring-pop"
-            data-testid={`task-confirm-${confirmAction}`}
-          >
-            <div className="cedar-task-inspector__confirm-copy">
-              <strong className="cedar-task-inspector__confirm-title">
-                {confirmAction === 'archive' ? copy.archiveTitle : copy.deleteTitle}
-              </strong>
-              <span className="cedar-task-inspector__confirm-sub">
-                {confirmAction === 'archive' ? copy.archiveSubtitle : copy.deleteSubtitle}
+        <AnimatePresence mode="popLayout" initial={false}>
+          {confirmAction !== null ? (
+            <motion.div
+              key={confirmAction}
+              layoutId={confirmMorphId(confirmAction)}
+              className="cedar-task-inspector__confirm"
+              data-testid={`task-confirm-${confirmAction}`}
+              data-confirm-action={confirmAction}
+              style={{ borderRadius: 14 }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ layout: MORPH_SPRING, opacity: { duration: 0.16 } }}
+            >
+              <div className="cedar-task-inspector__confirm-copy">
+                <strong className="cedar-task-inspector__confirm-title">
+                  {confirmAction === 'archive' ? copy.archiveTitle : copy.deleteTitle}
+                </strong>
+                <span className="cedar-task-inspector__confirm-sub">
+                  {confirmAction === 'archive' ? copy.archiveSubtitle : copy.deleteSubtitle}
+                </span>
+              </div>
+              <div className="cedar-task-inspector__confirm-actions">
+                <Button variant="ghost" size="sm" pill onClick={() => setConfirmAction(null)}>
+                  {copy.cancel}
+                </Button>
+                <Button
+                  variant={confirmAction === 'delete' ? 'danger' : 'primary'}
+                  size="sm"
+                  pill
+                  onClick={() => {
+                    if (confirmAction === 'archive') {
+                      onArchiveTask(task.id);
+                    } else {
+                      onDeleteTask(task.id);
+                    }
+                    setConfirmAction(null);
+                    onClose();
+                  }}
+                >
+                  {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
+                </Button>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="bar"
+              className="cedar-task-inspector__bar"
+              initial={{ opacity: 0, filter: 'blur(4px)' }}
+              animate={{ opacity: 1, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, filter: 'blur(4px)' }}
+              transition={{ duration: 0.16 }}
+            >
+              <span className="cedar-task-inspector__grip" aria-hidden="true">
+                <GripHorizontal size={16} strokeWidth={1.6} />
               </span>
-            </div>
-            <div className="cedar-task-inspector__confirm-actions">
-              <Button variant="ghost" size="sm" pill onClick={() => setConfirmAction(null)}>
-                {copy.cancel}
-              </Button>
-              <Button
-                variant={confirmAction === 'delete' ? 'danger' : 'primary'}
-                size="sm"
-                pill
-                onClick={() => {
-                  if (confirmAction === 'archive') {
-                    onArchiveTask(task.id);
-                  } else {
-                    onDeleteTask(task.id);
-                  }
-                  setConfirmAction(null);
-                  onClose();
-                }}
-              >
-                {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="cedar-task-inspector__bar">
-            <span className="cedar-task-inspector__grip" aria-hidden="true">
-              <GripHorizontal size={16} strokeWidth={1.6} />
-            </span>
 
-            <div className="cedar-task-inspector__actions">
-              <button
-                type="button"
-                aria-pressed={showSubtasks}
-                data-active={showSubtasks ? 'true' : undefined}
-                className="cedar-task-inspector__action-pill cedar-pressable"
-                onClick={() => setShowSubtasks((v) => !v)}
-              >
-                <ListChecks size={14} strokeWidth={1.5} aria-hidden="true" />
-                <span>{copy.subtasksToggle}</span>
-              </button>
+              <div className="cedar-task-inspector__actions">
+                <button
+                  type="button"
+                  aria-pressed={showSubtasks}
+                  data-active={showSubtasks ? 'true' : undefined}
+                  className="cedar-task-inspector__action-pill cedar-pressable"
+                  onClick={() => setShowSubtasks((v) => !v)}
+                >
+                  <ListChecks size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{copy.subtasksToggle}</span>
+                </button>
 
-              <button
-                type="button"
-                aria-label={copy.archiveLabel}
-                title={copy.archiveLabel}
-                className="cedar-task-inspector__icon-btn cedar-pressable"
-                onClick={() => setConfirmAction('archive')}
-              >
-                <Archive size={15} strokeWidth={1.5} aria-hidden="true" />
-              </button>
+                <button
+                  type="button"
+                  aria-label={copy.archiveLabel}
+                  title={copy.archiveLabel}
+                  className="cedar-task-inspector__icon-btn cedar-pressable"
+                  onClick={() => setConfirmAction('archive')}
+                >
+                  <MorphGhost layoutId={confirmMorphId('archive')} radius={16} />
+                  <Archive size={15} strokeWidth={1.5} aria-hidden="true" />
+                </button>
 
-              <button
-                type="button"
-                aria-label={copy.deleteLabel}
-                title={copy.deleteLabel}
-                className="cedar-task-inspector__icon-btn cedar-task-inspector__icon-btn--danger cedar-pressable"
-                onClick={() => setConfirmAction('delete')}
-              >
-                <Trash2 size={15} strokeWidth={1.5} aria-hidden="true" />
-              </button>
+                <button
+                  type="button"
+                  aria-label={copy.deleteLabel}
+                  title={copy.deleteLabel}
+                  className="cedar-task-inspector__icon-btn cedar-task-inspector__icon-btn--danger cedar-pressable"
+                  onClick={() => setConfirmAction('delete')}
+                >
+                  <MorphGhost layoutId={confirmMorphId('delete')} radius={16} />
+                  <Trash2 size={15} strokeWidth={1.5} aria-hidden="true" />
+                </button>
 
-              <button
-                type="button"
-                aria-label={copy.closeLabel}
-                title={copy.closeLabel}
-                className="cedar-task-inspector__icon-btn cedar-pressable"
-                onClick={onClose}
-              >
-                <X size={15} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        )}
+                <button
+                  type="button"
+                  aria-label={copy.closeLabel}
+                  title={copy.closeLabel}
+                  className="cedar-task-inspector__icon-btn cedar-pressable"
+                  onClick={onClose}
+                >
+                  <X size={15} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </header>
 
       {/* ── Scrollable task content: title, interactive property chips, description, subtasks, mini TipTap notes ── */}
@@ -865,8 +1017,11 @@ export function TaskDetailModal({
         onPointerUp={handleResizePointerEnd}
         onPointerCancel={handleResizePointerEnd}
       />
-    </dialog>
+    </motion.dialog>
   );
 
-  return createPortal(modalNode, document.body);
+  return createPortal(
+    <AnimatePresence custom={exitOriginRef.current}>{modalNode}</AnimatePresence>,
+    document.body,
+  );
 }

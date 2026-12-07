@@ -1,6 +1,53 @@
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { AnimatePresence, type Transition, type Variants, motion } from 'motion/react';
+import {
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+
+/** Slight overshoot so the hand "lands" on the hour like a physical dial. */
+const HAND_SPRING: Transition = { type: 'spring', stiffness: 320, damping: 22, mass: 0.8 };
+
+/** Month grid slides in the direction of travel (custom = +1 next, -1 previous). */
+const MONTH_VARIANTS: Variants = {
+  enter: (direction: number) => ({ opacity: 0, x: direction * 28, filter: 'blur(4px)' }),
+  center: {
+    opacity: 1,
+    x: 0,
+    filter: 'blur(0px)',
+    transition: { type: 'spring', stiffness: 420, damping: 36, opacity: { duration: 0.16 } },
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    x: direction * -28,
+    filter: 'blur(4px)',
+    transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
+  }),
+};
+
+/** Digits roll vertically when they change (odometer feel). */
+function RollingDigits({ value }: { readonly value: string }): ReactNode {
+  return (
+    <span className="cedar-rolling-digits">
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={value}
+          className="cedar-rolling-digits__value"
+          initial={{ y: '55%', opacity: 0, filter: 'blur(3px)' }}
+          animate={{ y: '0%', opacity: 1, filter: 'blur(0px)' }}
+          exit={{ y: '-55%', opacity: 0, filter: 'blur(3px)' }}
+          transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+        >
+          {value}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
 
 export interface DatePickerPopoverProps {
   readonly value: string;
@@ -80,6 +127,12 @@ export function DatePickerPopover({
 }: DatePickerPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => startOfMonth(new Date()));
+  const [monthDirection, setMonthDirection] = useState(1);
+
+  const shiftMonth = (delta: 1 | -1) => {
+    setMonthDirection(delta);
+    setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  };
 
   const today = useMemo(() => new Date(), []);
 
@@ -180,7 +233,21 @@ export function DatePickerPopover({
         className="cedar-date-popover"
       >
         <div className="cedar-date-popover__header">
-          <span className="cedar-date-popover__month">{monthHeading}</span>
+          <span className="cedar-date-popover__month">
+            <AnimatePresence mode="popLayout" initial={false} custom={monthDirection}>
+              <motion.span
+                key={monthHeading}
+                className="cedar-date-popover__month-label"
+                custom={monthDirection}
+                variants={MONTH_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+              >
+                {monthHeading}
+              </motion.span>
+            </AnimatePresence>
+          </span>
 
           <div className="cedar-date-popover__nav-group">
             {value ? (
@@ -200,9 +267,7 @@ export function DatePickerPopover({
               type="button"
               aria-label={labels.prevMonth}
               className="cedar-date-popover__nav cedar-pressable"
-              onClick={() =>
-                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
-              }
+              onClick={() => shiftMonth(-1)}
             >
               <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
             </button>
@@ -210,9 +275,7 @@ export function DatePickerPopover({
               type="button"
               aria-label={labels.nextMonth}
               className="cedar-date-popover__nav cedar-pressable"
-              onClick={() =>
-                setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
-              }
+              onClick={() => shiftMonth(1)}
             >
               <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" />
             </button>
@@ -227,29 +290,41 @@ export function DatePickerPopover({
           ))}
         </div>
 
-        <div className="cedar-date-popover__grid">
-          {calendarCells.map((cell) => {
-            const formatted = formatFriendlyDate(cell.date, locale, today);
-            const isToday = isSameDay(cell.date, today);
-            const isSelected = value === formatted;
-            const dateVal = cell.date;
+        <div className="cedar-date-popover__grid-viewport">
+          <AnimatePresence mode="popLayout" initial={false} custom={monthDirection}>
+            <motion.div
+              key={viewMonth.toISOString()}
+              className="cedar-date-popover__grid"
+              custom={monthDirection}
+              variants={MONTH_VARIANTS}
+              initial="enter"
+              animate="center"
+              exit="exit"
+            >
+              {calendarCells.map((cell) => {
+                const formatted = formatFriendlyDate(cell.date, locale, today);
+                const isToday = isSameDay(cell.date, today);
+                const isSelected = value === formatted;
+                const dateVal = cell.date;
 
-            return (
-              <button
-                key={cell.key}
-                type="button"
-                data-today={isToday ? 'true' : undefined}
-                data-selected={isSelected ? 'true' : undefined}
-                data-outside={cell.outside ? 'true' : undefined}
-                aria-pressed={isSelected}
-                aria-label={formatted}
-                className="cedar-date-popover__day cedar-tabular cedar-pressable"
-                onClick={() => handleSelectDate(dateVal)}
-              >
-                {dateVal.getDate()}
-              </button>
-            );
-          })}
+                return (
+                  <button
+                    key={cell.key}
+                    type="button"
+                    data-today={isToday ? 'true' : undefined}
+                    data-selected={isSelected ? 'true' : undefined}
+                    data-outside={cell.outside ? 'true' : undefined}
+                    aria-pressed={isSelected}
+                    aria-label={formatted}
+                    className="cedar-date-popover__day cedar-tabular cedar-pressable"
+                    onClick={() => handleSelectDate(dateVal)}
+                  >
+                    {dateVal.getDate()}
+                  </button>
+                );
+              })}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </PopoverContent>
     </Popover>
@@ -327,7 +402,50 @@ export function TimePickerPopover({
     commit(nextHour24, minute);
   };
 
-  const handAngleDeg = (hour12 % 12) * 30;
+  // Unwrap the angle so the hand always takes the short way round (11 → 12 is +30°, not -330°).
+  const targetAngle = (hour12 % 12) * 30;
+  const handAngleRef = useRef(targetAngle);
+  const previousAngle = handAngleRef.current;
+  const delta = ((((targetAngle - previousAngle) % 360) + 540) % 360) - 180;
+  const handAngleDeg = previousAngle + delta;
+  handAngleRef.current = handAngleDeg;
+
+  // Drag across the dial to scrub hours, like a physical clock face.
+  const isScrubbingRef = useRef(false);
+  const hourFromPointer = (event: ReactPointerEvent<HTMLDivElement>): number => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const dx = event.clientX - (box.left + box.width / 2);
+    const dy = event.clientY - (box.top + box.height / 2);
+    const degrees = (Math.atan2(dx, -dy) * 180) / Math.PI;
+    const index = (Math.round(degrees / 30) + 12) % 12;
+    return CLOCK_HOURS[index] ?? 12;
+  };
+
+  const scrubTo = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const nextHour = hourFromPointer(event);
+    if (nextHour !== hour12) {
+      selectClockHour(nextHour);
+    }
+  };
+
+  const handleDialPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) {
+      return;
+    }
+    isScrubbingRef.current = true;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    scrubTo(event);
+  };
+
+  const handleDialPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isScrubbingRef.current) {
+      scrubTo(event);
+    }
+  };
+
+  const handleDialPointerEnd = () => {
+    isScrubbingRef.current = false;
+  };
 
   const labels =
     locale === 'en'
@@ -367,18 +485,30 @@ export function TimePickerPopover({
         className="cedar-time-popover"
       >
         <div className="cedar-time-popover__readout cedar-tabular">
-          <span className="cedar-time-popover__digit">{String(hour24).padStart(2, '0')}</span>
+          <span className="cedar-time-popover__digit">
+            <RollingDigits value={String(hour24).padStart(2, '0')} />
+          </span>
           <span className="cedar-time-popover__colon" aria-hidden="true">
             :
           </span>
-          <span className="cedar-time-popover__digit">{String(minute).padStart(2, '0')}</span>
+          <span className="cedar-time-popover__digit">
+            <RollingDigits value={String(minute).padStart(2, '0')} />
+          </span>
         </div>
 
-        {/* Interactive circular 12-hour analog dial */}
-        <div className="cedar-time-popover__dial">
-          <div
+        {/* Interactive circular 12-hour analog dial: tap an hour or drag around the face */}
+        <div
+          className="cedar-time-popover__dial"
+          onPointerDown={handleDialPointerDown}
+          onPointerMove={handleDialPointerMove}
+          onPointerUp={handleDialPointerEnd}
+          onPointerCancel={handleDialPointerEnd}
+        >
+          <motion.div
             className="cedar-time-popover__hand"
-            style={{ transform: `rotate(${handAngleDeg}deg)` }}
+            initial={false}
+            animate={{ rotate: handAngleDeg }}
+            transition={HAND_SPRING}
             aria-hidden="true"
           />
           <span className="cedar-time-popover__center-dot" aria-hidden="true" />

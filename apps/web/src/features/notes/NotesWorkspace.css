@@ -381,6 +381,13 @@
     scroll-padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
   }
 
+  @media (max-width: 48rem) {
+    .cedar-note-canvas {
+      padding-block-end: calc(7.5rem + env(safe-area-inset-bottom, 0px));
+      scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
   @media (min-width: 60rem) {
     .cedar-note-canvas {
       padding: 1.5rem 1.75rem 3rem 0.5rem;
@@ -1039,6 +1046,32 @@
     overflow: hidden;
   }
 
+  /* List view and dock swap inside the panel (motion popLayout keeps sizes stable) */
+  .cedar-tasks-panel__view {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    flex: 1 1 auto;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  .cedar-dock-morph {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+
+  .cedar-dock-morph__content {
+    display: flex;
+    flex: 1 1 auto;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
   .cedar-tasks-panel__header {
     display: flex;
     align-items: center;
@@ -1122,6 +1155,7 @@
   }
 
   .cedar-tasks-panel__ai-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1167,6 +1201,7 @@
   }
 
   .cedar-tasks-panel__add-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1287,6 +1322,15 @@
     opacity: 1;
     transform: translateX(0);
     pointer-events: auto;
+  }
+
+  /* Spring the dock's slide (transform only; width keeps its smooth curve to avoid reflow wobble) */
+  @supports (transition-timing-function: linear(0, 1)) {
+    .cedar-tasks-layout__dock[data-open="true"] {
+      transition: inline-size 300ms var(--ease-smooth-out), margin-inline-start 300ms
+        var(--ease-smooth-out), opacity 220ms var(--ease-out), transform var(--dur-spring-bounce)
+        var(--ease-spring-bounce);
+    }
   }
 
   @media (max-width: 59.99rem) {
@@ -1949,9 +1993,67 @@
 
   /* ── Tactile Task Cards + L-Shaped Subtask Tree ──────────────── */
   .cedar-tasks-panel__scroll {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
     flex: 1 1 auto;
     overflow-y: auto;
     padding-block-end: var(--space-4);
+  }
+
+  .cedar-tasks-panel__ai-reanalyze-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-control, 0.875rem);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-low);
+    min-inline-size: 0;
+  }
+
+  .cedar-tasks-panel__ai-reanalyze-label {
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cedar-tasks-panel__ai-reanalyze-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-block-size: 1.75rem;
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+  }
+
+  .cedar-tasks-panel__ai-reanalyze-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (pointer: coarse) {
+    .cedar-tasks-panel__ai-reanalyze-btn {
+      min-block-size: var(--tap-target-min);
+    }
   }
 
   .cedar-tasks-panel__list {
@@ -2651,10 +2753,25 @@
   }
 
   .cedar-date-popover__month {
+    position: relative;
+    display: inline-flex;
+    min-inline-size: 9rem;
+    overflow: hidden;
     font-size: 0.9375rem;
     line-height: 1.25rem;
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);
+  }
+
+  .cedar-date-popover__month-label {
+    display: inline-block;
+    white-space: nowrap;
+  }
+
+  /* Clips the month grid while it slides between months */
+  .cedar-date-popover__grid-viewport {
+    position: relative;
+    overflow: hidden;
   }
 
   .cedar-date-popover__nav-group {
@@ -2815,6 +2932,18 @@
     color: var(--text-muted);
   }
 
+  /* Odometer-style digit roll (motion swaps the inner value) */
+  .cedar-rolling-digits {
+    position: relative;
+    display: inline-grid;
+    overflow: hidden;
+  }
+
+  .cedar-rolling-digits__value {
+    display: block;
+    grid-area: 1 / 1;
+  }
+
   .cedar-time-popover__dial {
     position: relative;
     inline-size: 168px;
@@ -2822,6 +2951,10 @@
     border-radius: 50%;
     background-color: var(--bg-surface-low);
     border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .cedar-time-popover__center-dot {
@@ -2835,16 +2968,29 @@
     transform: translate(-50%, -50%);
   }
 
+  /* Hand reaches the hour ring; its tip bead travels along the arc as motion springs the rotation */
   .cedar-time-popover__hand {
     position: absolute;
     left: calc(50% - 1px);
     bottom: 50%;
     inline-size: 2px;
-    block-size: 52px;
+    block-size: 64px;
     border-radius: 2px;
     background-color: var(--action-primary);
     transform-origin: center bottom;
-    transition: transform 220ms var(--ease-spring-soft);
+    pointer-events: none;
+  }
+
+  .cedar-time-popover__hand::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 0;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: 50%;
+    background-color: var(--action-primary);
+    transform: translate(-50%, -50%);
   }
 
   .cedar-time-popover__hour-btn {
@@ -2866,9 +3012,17 @@
       var(--ease-out);
   }
 
+  /* The hand's bead is the selection fill; the label just flips to on-primary ink */
   .cedar-time-popover__hour-btn[data-selected="true"] {
-    background-color: var(--action-primary);
+    background-color: transparent;
     color: var(--on-action-primary);
+    transition-delay: 90ms;
+  }
+
+  @media (forced-colors: active) {
+    .cedar-time-popover__hour-btn[data-selected="true"] {
+      outline: 2px solid Highlight;
+    }
   }
 
   .cedar-time-popover__controls {
@@ -2989,6 +3143,7 @@
   }
 
   .cedar-task-inspector__icon-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3008,12 +3163,21 @@
     color: var(--status-danger);
   }
 
+  /* Confirmation tints its surface so the morph out of the button is visible */
   .cedar-task-inspector__confirm {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
     flex-wrap: wrap;
+    margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1);
+    padding: var(--space-2) var(--space-3);
+    background-color: var(--bg-surface-low);
+    overflow: hidden;
+  }
+
+  .cedar-task-inspector__confirm[data-confirm-action="delete"] {
+    background-color: color-mix(in srgb, var(--status-danger) 10%, var(--bg-surface));
   }
 
   .cedar-task-inspector__confirm-copy {
@@ -3256,7 +3420,8 @@
     }
 
     .cedar-tasks-panel__icon-action:hover,
-    .cedar-tasks-panel__ai-btn:hover {
+    .cedar-tasks-panel__ai-btn:hover,
+    .cedar-tasks-panel__ai-reanalyze-btn:hover {
       background-color: var(--bg-surface-high);
       color: var(--text-primary);
     }
@@ -3342,7 +3507,32 @@
   }
 }
 
-/* ── Reduced motion overrides ──────────────────────────────────── */
+/* ── Reduced motion overrides (system + in-app preference) ──────── */
+[data-reduce-motion="true"] .cedar-note-toolbar__sync-dot[data-sync-state="saving"] {
+  animation: none;
+}
+
+[data-reduce-motion="true"] .cedar-note-toolbar__format-trigger,
+[data-reduce-motion="true"] .cedar-note-toolbar__notes-pill,
+[data-reduce-motion="true"] .cedar-note-toolbar__ai-toggle,
+[data-reduce-motion="true"] .cedar-note-toolbar__sync-dot,
+[data-reduce-motion="true"] .cedar-notes-editor__preview-link,
+[data-reduce-motion="true"] .cedar-notes-list__item,
+[data-reduce-motion="true"] .cedar-tasks-panel__icon-action,
+[data-reduce-motion="true"] .cedar-tasks-panel__ai-btn,
+[data-reduce-motion="true"] .cedar-tasks-panel__ai-reanalyze-btn,
+[data-reduce-motion="true"] .cedar-tasks-panel__add-btn,
+[data-reduce-motion="true"] .cedar-tasks-layout__dock,
+[data-reduce-motion="true"] .cedar-task-row,
+[data-reduce-motion="true"] .cedar-dock-tile,
+[data-reduce-motion="true"] .cedar-dock-chip,
+[data-reduce-motion="true"] .cedar-task-card,
+[data-reduce-motion="true"] .cedar-task-card__tools,
+[data-reduce-motion="true"] .cedar-task-card__subtasks-toggle,
+[data-reduce-motion="true"] .cedar-kanban-col {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cedar-note-toolbar__sync-dot[data-sync-state="saving"] {
     animation: none;
@@ -3356,6 +3546,7 @@
   .cedar-notes-list__item,
   .cedar-tasks-panel__icon-action,
   .cedar-tasks-panel__ai-btn,
+  .cedar-tasks-panel__ai-reanalyze-btn,
   .cedar-tasks-panel__add-btn,
   .cedar-tasks-layout__dock,
   .cedar-task-row,

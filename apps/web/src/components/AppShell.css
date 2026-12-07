@@ -206,6 +206,7 @@
   }
 
   .cedar-shell__mobile-options-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -275,6 +276,7 @@
     }
 
     .cedar-shell__collapse-btn,
+    .cedar-shell__search-btn,
     .cedar-shell__brand {
       display: inline-flex;
       align-items: center;
@@ -293,7 +295,12 @@
         var(--ease-out);
     }
 
+    .cedar-shell__search-btn {
+      margin-inline-start: auto;
+    }
+
     .cedar-shell__collapse-btn:focus-visible,
+    .cedar-shell__search-btn:focus-visible,
     .cedar-shell__brand:focus-visible {
       opacity: 1;
       outline: var(--focus-ring);
@@ -335,6 +342,14 @@
       transition: transform 260ms var(--ease-smooth-out), opacity 200ms var(--ease-out);
     }
 
+    /* Real spring with a soft overshoot where linear() easing is available */
+    @supports (transition-timing-function: linear(0, 1)) {
+      .cedar-shell__nav-link {
+        transition: transform var(--dur-spring-bounce) var(--ease-spring-bounce), opacity 220ms
+          var(--ease-out);
+      }
+    }
+
     .cedar-shell__nav-link:focus-visible {
       opacity: 1;
       outline: var(--focus-ring);
@@ -369,6 +384,7 @@
     }
 
     .cedar-shell__options-btn {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: flex-start;
@@ -421,6 +437,7 @@
   /* ── Pointer-scoped hover states + magnetic editorial wave ──── */
   @media (hover: hover) and (pointer: fine) {
     .cedar-shell__collapse-btn:hover,
+    .cedar-shell__search-btn:hover,
     .cedar-shell__brand:hover {
       opacity: 0.92;
       background-color: var(--bg-surface-subtle);
@@ -458,10 +475,13 @@
     }
   }
 
-  /* ── Reduced motion ───────────────────────────────────────────── */
+  /* ── Reduced motion (system + in-app preference) ─────────────── */
   @media (prefers-reduced-motion: reduce) {
     .cedar-shell__skip-link,
     .cedar-shell__rail,
+    .cedar-shell__collapse-btn,
+    .cedar-shell__search-btn,
+    .cedar-shell__brand,
     .cedar-shell__nav-link,
     .cedar-shell__options-btn,
     .cedar-shell__sync-pill,
@@ -481,12 +501,36 @@
     }
   }
 
-  [data-reduce-motion="true"] .cedar-shell__nav-link {
-    transition: opacity var(--dur-micro) ease;
+  [data-reduce-motion="true"] .cedar-shell__skip-link,
+  [data-reduce-motion="true"] .cedar-shell__rail,
+  [data-reduce-motion="true"] .cedar-shell__collapse-btn,
+  [data-reduce-motion="true"] .cedar-shell__search-btn,
+  [data-reduce-motion="true"] .cedar-shell__brand,
+  [data-reduce-motion="true"] .cedar-shell__nav-link,
+  [data-reduce-motion="true"] .cedar-shell__options-btn,
+  [data-reduce-motion="true"] .cedar-shell__sync-pill,
+  [data-reduce-motion="true"] .cedar-shell__dock-link {
+    transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
+  }
+
+  [data-reduce-motion="true"] .cedar-shell__nav-link:hover,
+  [data-reduce-motion="true"]
+    .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
+  [data-reduce-motion="true"]
+    .cedar-shell__nav-link:hover
+    + .cedar-shell__nav-link:not([aria-current="page"]) {
+    transform: scale(0.84);
+  }
+
+  [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"],
+  [data-reduce-motion="true"] .cedar-shell__nav-link[aria-current="page"]:hover {
+    transform: scale(1.06);
   }
 
   /* ── Forced colors / high contrast ────────────────────────────── */
   @media (forced-colors: active) {
+    .cedar-shell__collapse-btn,
+    .cedar-shell__search-btn,
     .cedar-shell__nav-link,
     .cedar-shell__options-btn,
     .cedar-shell__mobile-dock,

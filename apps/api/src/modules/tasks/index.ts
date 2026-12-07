@@ -1,0 +1,20 @@
+export { type CreateTasksRoutesOptions, createTasksRoutes } from './routes';
+export {
+  type CreateSubtaskInput,
+  CreateSubtaskInputSchema,
+  type CreateTaskPayload,
+  CreateTaskPayloadSchema,
+  type DeleteSubtaskResult,
+  type DeleteTaskResult,
+  type ListTasksOptions,
+  type ListTasksResult,
+  type TaskRecord,
+  TasksError,
+  TasksService,
+  type TasksServiceDeps,
+  type UpdateSubtaskInput,
+  UpdateSubtaskInputSchema,
+  type UpdateTaskPayload,
+  UpdateTaskPayloadSchema,
+  createTasksService,
+} from './service';

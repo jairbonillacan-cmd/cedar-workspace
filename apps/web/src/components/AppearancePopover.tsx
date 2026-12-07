@@ -1,15 +1,6 @@
 import type { ThemeMode } from '@cedar/domain';
 import type { SupportedLocale } from '@cedar/i18n';
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverTrigger,
-  type SegmentedTabOption,
-  SegmentedTabs,
-  Toggle,
-  cn,
-} from '@cedar/ui';
+import { type SegmentedTabOption, SegmentedTabs, Toggle, cn } from '@cedar/ui';
 import {
   AlignJustify,
   ChevronLeft,
@@ -22,9 +13,17 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { type ReactNode, useCallback, useMemo, useRef } from 'react';
 import { useI18n } from '../lib/i18n';
 import { type EditorWidth, type TaskDensity, type TextScale, useTheme } from '../lib/theme';
+import { MorphLayer } from './morph';
+import {
+  morphStaggerChild,
+  morphStaggerProps,
+  morphSurfaceMotion,
+  withToggleTrigger,
+} from './morph-motion';
 import './AppearancePopover.css';
 
 interface AppearanceCopy {
@@ -90,10 +89,12 @@ export interface AppearancePopoverProps {
   readonly onOpenChange?: (open: boolean) => void;
   readonly trigger?: ReactNode;
   readonly anchor?: ReactNode;
-  readonly side?: 'top' | 'right' | 'bottom' | 'left';
-  readonly align?: 'start' | 'center' | 'end';
+  readonly side?: 'top' | 'bottom';
+  readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
   readonly onBack?: () => void;
+  /** Shared layoutId: the panel morphs out of whichever surface held this id last. */
+  readonly morphId?: string;
   readonly className?: string;
 }
 
@@ -106,6 +107,7 @@ export function AppearancePopover({
   align = 'start',
   sideOffset = 10,
   onBack,
+  morphId,
   className,
 }: AppearancePopoverProps): ReactNode {
   const { locale, t } = useI18n();
@@ -123,10 +125,16 @@ export function AppearancePopover({
   } = useTheme();
 
   const copy = APPEARANCE_COPY[locale];
-  const suppressCloseAutoFocusRef = useRef(false);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const isOpen = open ?? false;
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      onOpenChange?.(nextOpen);
+    },
+    [onOpenChange],
+  );
 
   const handleBackClick = useCallback(() => {
-    suppressCloseAutoFocusRef.current = true;
     onBack?.();
   }, [onBack]);
 
@@ -191,164 +199,169 @@ export function AppearancePopover({
   );
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      {trigger ? <PopoverTrigger asChild>{trigger}</PopoverTrigger> : null}
-      {anchor ? <PopoverAnchor asChild>{anchor}</PopoverAnchor> : null}
+    <>
+      <span ref={anchorRef} className="cedar-morph-anchor">
+        {trigger ? withToggleTrigger(trigger, isOpen, handleOpenChange, 'dialog') : anchor}
+      </span>
 
-      <PopoverContent
+      <MorphLayer
+        open={isOpen}
+        onOpenChange={handleOpenChange}
+        anchorRef={anchorRef}
         side={side}
         align={align}
-        sideOffset={sideOffset}
-        width="auto"
-        className={cn('cedar-appearance', className)}
-        aria-label={t('settings.appearance')}
-        onCloseAutoFocus={(event) => {
-          if (suppressCloseAutoFocusRef.current) {
-            suppressCloseAutoFocusRef.current = false;
-            event.preventDefault();
-          }
-        }}
+        offset={sideOffset}
+        label={t('settings.appearance')}
       >
-        <header className="cedar-appearance__header">
-          <div className="cedar-appearance__title-group">
-            {onBack ? (
-              <button
-                type="button"
-                className="cedar-appearance__header-btn cedar-pressable"
-                aria-label={copy.backToOptions}
-                onClick={handleBackClick}
+        <motion.div
+          layoutId={morphId}
+          className={cn('cedar-morph-surface cedar-appearance', className)}
+          style={{ borderRadius: 20 }}
+          {...morphSurfaceMotion}
+        >
+          <motion.div layout="position" className="cedar-appearance__body" {...morphStaggerProps}>
+            <motion.header className="cedar-appearance__header" variants={morphStaggerChild}>
+              <div className="cedar-appearance__title-group">
+                {onBack ? (
+                  <button
+                    type="button"
+                    className="cedar-appearance__header-btn cedar-pressable"
+                    aria-label={copy.backToOptions}
+                    onClick={handleBackClick}
+                  >
+                    <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span className="cedar-appearance__title-icon" aria-hidden="true">
+                    <SlidersHorizontal size={15} strokeWidth={1.5} />
+                  </span>
+                )}
+                <h2 className="cedar-appearance__title">{t('settings.appearance')}</h2>
+              </div>
+
+              {onOpenChange ? (
+                <button
+                  type="button"
+                  className="cedar-appearance__header-btn cedar-pressable"
+                  aria-label={copy.closeLabel}
+                  onClick={() => onOpenChange(false)}
+                >
+                  <X size={15} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
+            </motion.header>
+
+            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+              <SegmentedTabs
+                aria-label={copy.themeGroupLabel}
+                options={themeOptions}
+                value={mode}
+                onValueChange={setMode}
+                size="sm"
+                fullWidth
+                className="cedar-appearance__theme-tabs"
+              />
+            </motion.div>
+
+            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+              <p className="cedar-appearance__section-label">
+                <Type size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.textScaleHeading}</span>
+              </p>
+              <fieldset
+                className="cedar-appearance__choice-row cedar-appearance__choice-row--three"
+                aria-label={copy.textScaleHeading}
               >
-                <ChevronLeft size={15} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="cedar-appearance__title-icon" aria-hidden="true">
-                <SlidersHorizontal size={15} strokeWidth={1.5} />
-              </span>
-            )}
-            <h2 className="cedar-appearance__title">{t('settings.appearance')}</h2>
-          </div>
+                {textScaleOptions.map((option) => {
+                  const isSelected = textScale === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-text-scale-choice={option.value}
+                      data-selected={isSelected ? 'true' : undefined}
+                      aria-pressed={isSelected}
+                      className="cedar-appearance__choice cedar-pressable"
+                      onClick={() => setTextScale(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </motion.div>
 
-          {onOpenChange ? (
-            <button
-              type="button"
-              className="cedar-appearance__header-btn cedar-pressable"
-              aria-label={copy.closeLabel}
-              onClick={() => onOpenChange(false)}
-            >
-              <X size={15} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          ) : null}
-        </header>
+            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+              <p className="cedar-appearance__section-label">
+                <Maximize2 size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.editorWidthHeading}</span>
+              </p>
+              <fieldset
+                className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
+                aria-label={copy.editorWidthHeading}
+              >
+                {editorWidthOptions.map((option) => {
+                  const isSelected = editorWidth === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-editor-width-choice={option.value}
+                      data-selected={isSelected ? 'true' : undefined}
+                      aria-pressed={isSelected}
+                      className="cedar-appearance__choice cedar-pressable"
+                      onClick={() => setEditorWidth(option.value)}
+                    >
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </motion.div>
 
-        <div className="cedar-appearance__section">
-          <SegmentedTabs
-            aria-label={copy.themeGroupLabel}
-            options={themeOptions}
-            value={mode}
-            onValueChange={setMode}
-            size="sm"
-            fullWidth
-            className="cedar-appearance__theme-tabs"
-          />
-        </div>
+            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+              <p className="cedar-appearance__section-label">
+                <AlignJustify size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.taskDensityHeading}</span>
+              </p>
+              <fieldset
+                className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
+                aria-label={copy.taskDensityHeading}
+              >
+                {taskDensityOptions.map((option) => {
+                  const isSelected = taskDensity === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-task-density-choice={option.value}
+                      data-selected={isSelected ? 'true' : undefined}
+                      aria-pressed={isSelected}
+                      className="cedar-appearance__choice cedar-pressable"
+                      onClick={() => setTaskDensity(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </motion.div>
 
-        <div className="cedar-appearance__section">
-          <p className="cedar-appearance__section-label">
-            <Type size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>{copy.textScaleHeading}</span>
-          </p>
-          <fieldset
-            className="cedar-appearance__choice-row cedar-appearance__choice-row--three"
-            aria-label={copy.textScaleHeading}
-          >
-            {textScaleOptions.map((option) => {
-              const isSelected = textScale === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  data-text-scale-choice={option.value}
-                  data-selected={isSelected ? 'true' : undefined}
-                  aria-pressed={isSelected}
-                  className="cedar-appearance__choice cedar-pressable"
-                  onClick={() => setTextScale(option.value)}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </fieldset>
-        </div>
-
-        <div className="cedar-appearance__section">
-          <p className="cedar-appearance__section-label">
-            <Maximize2 size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>{copy.editorWidthHeading}</span>
-          </p>
-          <fieldset
-            className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
-            aria-label={copy.editorWidthHeading}
-          >
-            {editorWidthOptions.map((option) => {
-              const isSelected = editorWidth === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  data-editor-width-choice={option.value}
-                  data-selected={isSelected ? 'true' : undefined}
-                  aria-pressed={isSelected}
-                  className="cedar-appearance__choice cedar-pressable"
-                  onClick={() => setEditorWidth(option.value)}
-                >
-                  {option.icon}
-                  <span>{option.label}</span>
-                </button>
-              );
-            })}
-          </fieldset>
-        </div>
-
-        <div className="cedar-appearance__section">
-          <p className="cedar-appearance__section-label">
-            <AlignJustify size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>{copy.taskDensityHeading}</span>
-          </p>
-          <fieldset
-            className="cedar-appearance__choice-row cedar-appearance__choice-row--two"
-            aria-label={copy.taskDensityHeading}
-          >
-            {taskDensityOptions.map((option) => {
-              const isSelected = taskDensity === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  data-task-density-choice={option.value}
-                  data-selected={isSelected ? 'true' : undefined}
-                  aria-pressed={isSelected}
-                  className="cedar-appearance__choice cedar-pressable"
-                  onClick={() => setTaskDensity(option.value)}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </fieldset>
-        </div>
-
-        <div className="cedar-appearance__toggle-row">
-          <Toggle
-            checked={reduceMotion}
-            onCheckedChange={setReduceMotion}
-            labelPosition="start"
-            label={copy.reduceMotionLabel}
-            description={copy.reduceMotionHint}
-            className="cedar-appearance__toggle"
-          />
-        </div>
-      </PopoverContent>
-    </Popover>
+            <motion.div className="cedar-appearance__toggle-row" variants={morphStaggerChild}>
+              <Toggle
+                checked={reduceMotion}
+                onCheckedChange={setReduceMotion}
+                labelPosition="start"
+                label={copy.reduceMotionLabel}
+                description={copy.reduceMotionHint}
+                className="cedar-appearance__toggle"
+              />
+            </motion.div>
+          </motion.div>
+        </motion.div>
+      </MorphLayer>
+    </>
   );
 }
 
