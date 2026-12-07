@@ -1124,19 +1124,26 @@
     min-inline-size: 0;
   }
 
-  /* 32px-radius hairline container on pure canvas */
+  /* Borderless pure-canvas task stream when populated; 32px hairline frame when empty */
   .cedar-tasks-panel__frame {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
     min-block-size: 0;
     min-inline-size: 0;
+    border-radius: 0;
+    background-color: transparent;
+    box-shadow: none;
+    padding: 0;
+    gap: 0.75rem;
+    overflow: hidden;
+  }
+
+  .cedar-tasks-panel__frame[data-empty="true"] {
     border-radius: var(--radius-pane, 2rem);
     background-color: var(--bg-canvas);
     box-shadow: 0 0 0 1px var(--border-pane) inset;
     padding: 1rem;
-    gap: 0.75rem;
-    overflow: hidden;
   }
 
   .cedar-dock-scrim {
@@ -1230,14 +1237,14 @@
     flex-shrink: 0;
   }
 
-  /* 44x44 squircle icon actions matching the calm matte OLED header */
+  /* Harmonized 40x40 squircle header controls (44px on touch pointers) */
   .cedar-tasks-panel__icon-action {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
     padding: 0;
     border: 0;
     border-radius: 0.875rem;
@@ -1271,16 +1278,16 @@
     background-color: var(--action-primary);
   }
 
-  /* Monochrome 44px squircle AI Activity trigger — zero neon glow */
+  /* Monochrome 40px squircle AI Activity trigger — zero neon glow */
   .cedar-tasks-panel__ai-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.3125rem;
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
-    padding-inline: 0.6875rem;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
+    padding-inline: 0.625rem;
     border: 0;
     border-radius: 0.875rem;
     background-color: var(--bg-surface-low);
@@ -1314,12 +1321,12 @@
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    min-block-size: 2.75rem;
-    padding-inline: 0.875rem;
+    min-block-size: 2.5rem;
+    padding-inline: 0.8125rem;
     border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: 0.875rem;
     background-color: var(--bg-surface-low);
-    color: var(--text-primary);
+    color: var(--text-secondary);
     font-family: var(--font-sans);
     font-size: var(--text-xs);
     line-height: 1;
@@ -1344,34 +1351,30 @@
   }
 
   /* ── Inline ProseMirror source-quote decorations & bidirectional glow ── */
+  /* Serene clean typography at rest; blooms into a rounded luminous pill on hover/focus */
   .cedar-source-quote {
     border-radius: 0.375rem;
-    padding: 0.0625rem 0.1875rem;
-    margin-inline: -0.1875rem;
+    padding: 0.0625rem 0.25rem;
+    margin-inline: -0.25rem;
     background-color: transparent;
-    text-decoration-line: underline;
-    text-decoration-style: dotted;
-    text-decoration-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
-    text-underline-offset: 0.22em;
-    text-decoration-thickness: 1px;
-    transition: background-color 160ms var(--ease-out), text-decoration-color 160ms var(--ease-out),
-      color 160ms var(--ease-out);
+    text-decoration: none;
+    transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
   }
 
   .cedar-source-quote.is-lit {
-    background-color: color-mix(in srgb, var(--accent) 14%, transparent);
-    text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background-color: color-mix(in srgb, var(--text-primary) 16%, transparent);
+    color: var(--text-primary);
   }
 
   .cedar-task-row--quote-lit {
-    background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-surface-high));
-    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+    background-color: var(--bg-surface-low);
+    box-shadow: 0 0 0 1px var(--border-strong) inset;
   }
 
   @media (hover: hover) and (pointer: fine) {
     .cedar-tasks-panel__agent-btn:hover:not([data-active="true"]) {
       background-color: var(--bg-surface-high);
+      color: var(--text-primary);
     }
   }
 
@@ -1386,14 +1389,14 @@
     color: var(--text-secondary);
   }
 
-  /* Iconic high-contrast 44x44 squircle + primary CTA button */
+  /* Iconic high-contrast 40x40 squircle + primary CTA button */
   .cedar-tasks-panel__add-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
     padding: 0;
     border: 0;
     border-radius: 0.875rem;
@@ -1491,10 +1494,10 @@
     flex: 1 1 auto;
     min-block-size: 0;
     overflow-y: auto;
-    border-radius: var(--radius-pane, 2rem);
-    background-color: var(--bg-canvas);
-    box-shadow: 0 0 0 1px var(--border-pane) inset;
-    padding: 1.25rem;
+    border-radius: 0;
+    background-color: transparent;
+    box-shadow: none;
+    padding: 0;
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
@@ -2069,18 +2072,72 @@
     list-style: none;
   }
 
+  .cedar-task-item {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+  }
+
   .cedar-task-row {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: var(--cedar-task-row-py, 1rem);
+    padding: var(--cedar-task-row-py, 0.9375rem) 1rem;
     border-radius: var(--radius-card, 1.5rem);
     border: 0;
     background-color: var(--bg-canvas);
     box-shadow: 0 0 0 1px var(--border-pane) inset;
     color: var(--text-primary);
-    transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast)
-      var(--ease-out), opacity var(--dur-base) var(--ease-out);
+    transition: background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out), opacity
+      var(--dur-base) var(--ease-out);
+  }
+
+  .cedar-task-row__end-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    flex-shrink: 0;
+  }
+
+  .cedar-task-row__chevron-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-inline-size: 1.75rem;
+    block-size: 1.75rem;
+    padding: 0 0.4375rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-task-row__chevron-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cedar-task-row__chevron-btn > svg {
+    transition: transform 280ms var(--ease-spring-soft);
+    transform: rotate(-90deg);
+  }
+
+  .cedar-task-row__chevron-btn[data-expanded="true"] > svg {
+    transform: rotate(0deg);
+  }
+
+  .cedar-task-row__chevron-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .cedar-task-row--done {
@@ -2363,8 +2420,15 @@
     align-items: center;
     gap: var(--space-0-5);
     flex-shrink: 0;
-    opacity: 0.65;
+    opacity: 0;
     transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  @media (pointer: coarse) {
+    .cedar-task-card__tools,
+    .cedar-task-row .cedar-task-card__tools {
+      opacity: 0.72;
+    }
   }
 
   .cedar-task-card:focus-within .cedar-task-card__tools {
@@ -2431,6 +2495,13 @@
     list-style: none;
   }
 
+  /* External L-curve subtask tree descending cleanly out of the parent squircle card */
+  .cedar-task-subtasks--external {
+    margin: 0;
+    padding: 0.375rem 0 0.25rem 2.375rem;
+    gap: 0.25rem;
+  }
+
   .cedar-task-subtasks__item {
     position: relative;
     display: flex;
@@ -2439,6 +2510,12 @@
     padding: 0.4375rem 0.75rem;
     border-radius: var(--radius-subcard, 1rem);
     background-color: var(--bg-surface-low);
+    transition: background-color 150ms var(--ease-out);
+  }
+
+  .cedar-task-subtasks--external .cedar-task-subtasks__item {
+    background-color: transparent;
+    padding: 0.4375rem 0.75rem;
   }
 
   .cedar-task-subtasks__item::before {
@@ -2454,6 +2531,16 @@
     pointer-events: none;
   }
 
+  .cedar-task-subtasks--external .cedar-task-subtasks__item::before {
+    inset-inline-start: -1.25rem;
+    inset-block-start: -0.5rem;
+    inline-size: 0.9375rem;
+    block-size: calc(50% + 0.5rem);
+    border-inline-start-color: var(--border-pane);
+    border-block-end-color: var(--border-pane);
+    border-end-start-radius: 12px;
+  }
+
   .cedar-task-subtasks__item:not(:last-child)::after {
     content: "";
     position: absolute;
@@ -2462,6 +2549,36 @@
     inset-block-end: -0.375rem;
     border-inline-start: 1px solid var(--border-strong);
     pointer-events: none;
+  }
+
+  .cedar-task-subtasks--external .cedar-task-subtasks__item:not(:last-child)::after {
+    border-inline-start-color: var(--border-pane);
+    inset-block-end: -0.5rem;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-task-subtasks--external .cedar-task-subtasks__item:hover {
+      background-color: var(--bg-surface-low);
+    }
+
+    .cedar-task-row__chevron-btn:hover {
+      background-color: var(--bg-surface-high);
+      color: var(--text-primary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .cedar-tasks-panel__icon-action,
+    .cedar-tasks-panel__ai-btn,
+    .cedar-tasks-panel__agent-btn,
+    .cedar-tasks-panel__add-btn {
+      min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-tasks-panel__icon-action,
+    .cedar-tasks-panel__add-btn {
+      min-inline-size: var(--tap-target-min);
+    }
   }
 
   .cedar-task-subtasks__checkbox {
@@ -2630,13 +2747,13 @@
   .cedar-kanban-col {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
-    min-block-size: 22rem;
+    gap: 0.75rem;
+    min-block-size: min(36rem, calc(100dvh - 8.5rem));
     padding: 1rem;
-    border-radius: var(--radius-card, 1.5rem);
-    background-color: color-mix(in srgb, var(--bg-surface-low) 65%, transparent);
-    box-shadow: 0 0 0 1px var(--border-pane) inset;
-    transition: background-color var(--dur-fast) var(--ease-out);
+    border-radius: var(--radius-surface, 1.75rem);
+    background-color: var(--bg-surface-low);
+    box-shadow: none;
+    transition: background-color 180ms var(--ease-out);
   }
 
   .cedar-kanban-col[data-drag-over="true"] {
@@ -2648,7 +2765,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-    padding-inline: var(--space-1);
+    padding: 0.125rem 0.375rem 0.25rem;
   }
 
   .cedar-kanban-col__title-wrap {
@@ -2657,26 +2774,12 @@
     gap: var(--space-2);
   }
 
-  .cedar-kanban-col__dot {
-    inline-size: 0.5rem;
-    block-size: 0.5rem;
-    border-radius: var(--radius-pill);
-    background-color: var(--text-muted);
-  }
-
-  .cedar-kanban-col__dot[data-status="in_progress"] {
-    background-color: var(--accent);
-  }
-
-  .cedar-kanban-col__dot[data-status="done"] {
-    background-color: var(--status-success);
-  }
-
   .cedar-kanban-col__title {
     margin: 0;
-    font-size: var(--text-base);
-    line-height: var(--leading-base);
-    font-weight: var(--font-weight-medium);
+    font-size: 0.9375rem;
+    line-height: 1.375rem;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.015em;
     color: var(--text-primary);
   }
 
@@ -2684,20 +2787,16 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-inline-size: 1.5rem;
-    block-size: 1.5rem;
-    padding-inline: var(--space-1);
-    border-radius: var(--radius-pill);
-    background-color: var(--bg-surface);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
   }
 
   .cedar-kanban-col__cards {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 0.5rem;
     flex: 1 1 auto;
   }
 
@@ -2705,14 +2804,23 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-block-size: 5.5rem;
+    min-block-size: 5rem;
     padding: var(--space-4);
-    border-radius: var(--radius-input, 1rem);
-    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius-card, 1.25rem);
+    border: 1px solid var(--border-pane);
+    background-color: transparent;
     color: var(--text-muted);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     text-align: center;
+    transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), color
+      180ms var(--ease-out);
+  }
+
+  .cedar-kanban-col[data-drag-over="true"] .cedar-kanban-dropzone {
+    background-color: color-mix(in srgb, var(--bg-canvas) 75%, transparent);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
   }
 
   .cedar-tasks-list-surface {
@@ -3222,7 +3330,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
+    padding: 0 0.5rem 0.25rem;
   }
 
   .cedar-task-inspector__subtasks-empty {
@@ -3237,23 +3345,48 @@
     font-size: var(--text-xs);
   }
 
-  /* Vertical tree rail connecting child subtasks */
+  /* Connected L-curve vertical tree rail emerging cleanly below the Hero Card */
   .cedar-task-inspector__subtasks-list {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
-    margin: 0 0 0 0.5rem;
-    padding: 0 0 0 0.875rem;
-    border-inline-start: 1.5px solid var(--border-subtle);
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0.25rem 0 0 1.875rem;
     list-style: none;
   }
 
   .cedar-task-inspector__subtask-row {
+    position: relative;
+    isolation: isolate;
     padding: 0.5rem 0.75rem;
-    border-radius: 1rem;
-    background-color: var(--bg-surface-low);
+    border-radius: 0.875rem;
+    background-color: transparent;
     border: 1px solid transparent;
     transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__subtask-row::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1rem;
+    inset-block-start: -0.5rem;
+    inline-size: 0.875rem;
+    block-size: calc(50% + 0.5rem);
+    border-inline-start: 1px solid var(--border-pane);
+    border-block-end: 1px solid var(--border-pane);
+    border-end-start-radius: 12px;
+    pointer-events: none;
+  }
+
+  .cedar-task-inspector__subtask-row:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1rem;
+    inset-block-start: 50%;
+    inset-block-end: -0.5rem;
+    border-inline-start: 1px solid var(--border-pane);
+    pointer-events: none;
   }
 
   .cedar-task-inspector__add-subtask {
@@ -3262,8 +3395,14 @@
     gap: var(--space-2);
     padding: 0.375rem 0.5rem 0.375rem 0.875rem;
     border-radius: var(--radius-pill);
+    background-color: transparent;
+    border: 1px solid var(--border-pane);
+    transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__add-subtask:focus-within {
     background-color: var(--bg-surface-low);
-    border: 1px solid var(--border-subtle);
+    border-color: var(--border-strong);
   }
 
   .cedar-task-inspector__add-subtask:has(.cedar-task-inspector__subtask-input:focus-visible) {
@@ -3733,8 +3872,7 @@
     .cedar-time-popover__clear-btn:hover,
     .cedar-time-popover__done-btn:hover,
     .cedar-task-inspector__icon-btn:hover,
-    .cedar-task-inspector__action-pill:hover,
-    .cedar-task-inspector__subtask-row:hover {
+    .cedar-task-inspector__action-pill:hover {
       background-color: var(--bg-surface-high);
       color: var(--text-primary);
     }
@@ -3902,6 +4040,8 @@
 [data-reduce-motion="true"] .cedar-task-card__tools,
 [data-reduce-motion="true"] .cedar-task-card__subtasks-toggle,
 [data-reduce-motion="true"] .cedar-kanban-col,
+[data-reduce-motion="true"] .cedar-kanban-dropzone,
+[data-reduce-motion="true"] .cedar-task-row__chevron-btn > svg,
 [data-reduce-motion="true"] .cedar-tasks-panel__in-mind-link,
 [data-reduce-motion="true"] .cedar-route-view__in-mind-toggle,
 [data-reduce-motion="true"] .cedar-in-mind-capture,
@@ -3952,6 +4092,8 @@
   .cedar-task-card__tools,
   .cedar-task-card__subtasks-toggle,
   .cedar-kanban-col,
+  .cedar-kanban-dropzone,
+  .cedar-task-row__chevron-btn > svg,
   .cedar-tasks-panel__in-mind-link,
   .cedar-route-view__in-mind-toggle,
   .cedar-in-mind-capture,

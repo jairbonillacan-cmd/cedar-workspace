@@ -26,7 +26,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
 import {
   type CSSProperties,
   type DragEvent,
@@ -44,7 +44,7 @@ import {
 } from 'react';
 import { RollingNumber } from '../components/RollingNumber';
 import { LiquidMorphOverlay } from '../components/morph';
-import { morphListItemMotion } from '../components/morph-motion';
+import { liquidMorphEase, morphListItemMotion } from '../components/morph-motion';
 import '../features/notes/NotesWorkspace.css';
 import { TaskDetailModal } from '../features/notes/TaskDetailModal';
 import { type TaskDockMode, TaskSideDock } from '../features/notes/TaskSideDock';
@@ -163,6 +163,10 @@ interface TaskGroupBucket {
 function TasksRouteView(): ReactNode {
   const { t, locale } = useI18n();
   const { user, isAuthenticated } = useAuth();
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion =
+    Boolean(reduceMotionConfig) ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
   const userId = user?.id ?? 'local';
 
   const {
@@ -784,25 +788,34 @@ function TasksRouteView(): ReactNode {
                   <span>{task.dueTime}</span>
                 </span>
               ) : null}
+
+              {!showSubtaskTree && task.subtasks.length > 0 ? (
+                <span className="cedar-task-meta-item cedar-tabular">
+                  <ListChecks size={11} strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    {task.subtasks.filter((sub) => sub.completed).length}/{task.subtasks.length}
+                  </span>
+                </span>
+              ) : null}
             </div>
           ) : null}
-
-          {showSubtaskTree && task.subtasks.length > 0 ? (
-            <ul className="cedar-task-subtasks">
-              {task.subtasks.map((sub) => (
-                <li key={sub.id} className="cedar-task-subtasks__item">
-                  <Checkbox
-                    checked={sub.completed}
-                    strikethroughOnChecked
-                    onCheckedChange={() => toggleSubtask(task.id, sub.id)}
-                    label={sub.title}
-                    className="cedar-task-subtasks__checkbox"
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </article>
+
+        {showSubtaskTree && task.subtasks.length > 0 ? (
+          <ul className="cedar-task-subtasks cedar-task-subtasks--external">
+            {task.subtasks.map((sub) => (
+              <li key={sub.id} className="cedar-task-subtasks__item">
+                <Checkbox
+                  checked={sub.completed}
+                  strikethroughOnChecked
+                  onCheckedChange={() => toggleSubtask(task.id, sub.id)}
+                  label={sub.title}
+                  className="cedar-task-subtasks__checkbox"
+                />
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </motion.div>
     );
   };
@@ -935,233 +948,258 @@ function TasksRouteView(): ReactNode {
           </div>
         </header>
 
-        <div className="cedar-tasks-layout__content cedar-scroll-contain">
-          {viewMode === 'in_mind' ? (
-            <div className="cedar-in-mind-view" data-testid="tasks-in-mind-view">
-              <form className="cedar-in-mind-capture" onSubmit={handleInMindSubmit}>
-                <label htmlFor={inMindInputId} className="sr-only">
-                  {copy.inMindPlaceholder}
-                </label>
-                <span className="cedar-in-mind-capture__icon" aria-hidden="true">
-                  <Lightbulb size={16} strokeWidth={1.5} />
-                </span>
-                <input
-                  id={inMindInputId}
-                  type="text"
-                  autoComplete="off"
-                  enterKeyHint="done"
-                  placeholder={copy.inMindPlaceholder}
-                  value={inMindDraft}
-                  className="cedar-in-mind-capture__input"
-                  onChange={(event) => setInMindDraft(event.currentTarget.value)}
-                  onCompositionEnd={(event) => {
-                    lastCompositionEndAtRef.current = event.timeStamp;
-                  }}
-                  onKeyDown={handleInMindKeyDown}
-                />
-                <button
-                  type="submit"
-                  className="cedar-in-mind-capture__submit cedar-pressable"
-                  disabled={!inMindDraft.trim()}
-                >
-                  {copy.inMindSave}
-                </button>
-              </form>
+        <LayoutGroup id="tasks-route-view-group">
+          <div className="cedar-tasks-layout__content cedar-scroll-contain">
+            {viewMode === 'in_mind' ? (
+              <motion.div
+                key="view-in-mind"
+                className="cedar-in-mind-view"
+                data-testid="tasks-in-mind-view"
+                initial={
+                  isReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(4px)' }
+                }
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  filter: 'blur(0px)',
+                  transition: { duration: isReducedMotion ? 0.12 : 0.24, ease: liquidMorphEase },
+                }}
+              >
+                <form className="cedar-in-mind-capture" onSubmit={handleInMindSubmit}>
+                  <label htmlFor={inMindInputId} className="sr-only">
+                    {copy.inMindPlaceholder}
+                  </label>
+                  <span className="cedar-in-mind-capture__icon" aria-hidden="true">
+                    <Lightbulb size={16} strokeWidth={1.5} />
+                  </span>
+                  <input
+                    id={inMindInputId}
+                    type="text"
+                    autoComplete="off"
+                    enterKeyHint="done"
+                    placeholder={copy.inMindPlaceholder}
+                    value={inMindDraft}
+                    className="cedar-in-mind-capture__input"
+                    onChange={(event) => setInMindDraft(event.currentTarget.value)}
+                    onCompositionEnd={(event) => {
+                      lastCompositionEndAtRef.current = event.timeStamp;
+                    }}
+                    onKeyDown={handleInMindKeyDown}
+                  />
+                  <button
+                    type="submit"
+                    className="cedar-in-mind-capture__submit cedar-pressable"
+                    disabled={!inMindDraft.trim()}
+                  >
+                    {copy.inMindSave}
+                  </button>
+                </form>
 
-              {inMindItems.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
-                  <p className="cedar-quiet-empty__title">{copy.inMindEmptyTitle}</p>
-                  <p className="cedar-quiet-empty__body">{copy.inMindEmptyBody}</p>
-                </div>
-              ) : (
-                <ul className="cedar-in-mind-list" aria-label={copy.inMind}>
-                  <AnimatePresence initial={false}>
-                    {inMindItems.map((item, idx) => {
-                      const nudgeHint = formatInMindNudgeHint(item, locale);
-                      const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(idx, 6) };
+                {inMindItems.length === 0 ? (
+                  <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                    <p className="cedar-quiet-empty__title">{copy.inMindEmptyTitle}</p>
+                    <p className="cedar-quiet-empty__body">{copy.inMindEmptyBody}</p>
+                  </div>
+                ) : (
+                  <ul className="cedar-in-mind-list" aria-label={copy.inMind}>
+                    <AnimatePresence initial={false}>
+                      {inMindItems.map((item, idx) => {
+                        const nudgeHint = formatInMindNudgeHint(item, locale);
+                        const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(idx, 6) };
 
-                      return (
-                        <motion.li
-                          key={item.id}
-                          className="cedar-task-motion-wrap"
-                          {...morphListItemMotion}
-                        >
-                          <article
-                            style={staggerStyle}
-                            data-in-mind-id={item.id}
-                            data-status={item.status}
-                            className="cedar-in-mind-card cedar-flow-in"
+                        return (
+                          <motion.li
+                            key={item.id}
+                            className="cedar-task-motion-wrap"
+                            {...morphListItemMotion}
                           >
-                            <div className="cedar-in-mind-card__body">
-                              <h2 className="cedar-in-mind-card__title">{item.title}</h2>
-                              {item.context ? (
-                                <p className="cedar-in-mind-card__context">{item.context}</p>
-                              ) : null}
-                              <div className="cedar-in-mind-card__meta">
-                                <Clock size={12} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{nudgeHint.relativeLabel}</span>
-                                {nudgeHint.dateLabel ? (
-                                  <>
-                                    <span className="cedar-in-mind-card__sep" aria-hidden="true">
-                                      ·
-                                    </span>
-                                    <span className="cedar-in-mind-card__date cedar-tabular">
-                                      {nudgeHint.dateLabel}
-                                    </span>
-                                  </>
+                            <article
+                              style={staggerStyle}
+                              data-in-mind-id={item.id}
+                              data-status={item.status}
+                              className="cedar-in-mind-card cedar-flow-in"
+                            >
+                              <div className="cedar-in-mind-card__body">
+                                <h2 className="cedar-in-mind-card__title">{item.title}</h2>
+                                {item.context ? (
+                                  <p className="cedar-in-mind-card__context">{item.context}</p>
                                 ) : null}
-                                {item.status === 'snoozed' ? (
-                                  <span className="cedar-in-mind-card__badge">
-                                    {copy.inMindSnoozed}
-                                  </span>
-                                ) : null}
+                                <div className="cedar-in-mind-card__meta">
+                                  <Clock size={12} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{nudgeHint.relativeLabel}</span>
+                                  {nudgeHint.dateLabel ? (
+                                    <>
+                                      <span className="cedar-in-mind-card__sep" aria-hidden="true">
+                                        ·
+                                      </span>
+                                      <span className="cedar-in-mind-card__date cedar-tabular">
+                                        {nudgeHint.dateLabel}
+                                      </span>
+                                    </>
+                                  ) : null}
+                                  {item.status === 'snoozed' ? (
+                                    <span className="cedar-in-mind-card__badge">
+                                      {copy.inMindSnoozed}
+                                    </span>
+                                  ) : null}
+                                </div>
                               </div>
-                            </div>
 
-                            <div className="cedar-in-mind-card__actions">
-                              <button
-                                type="button"
-                                className="cedar-in-mind-card__action cedar-in-mind-card__action--primary cedar-pressable"
-                                onClick={() => handleScheduleInMindToday(item)}
-                              >
-                                <Calendar size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.scheduleToday}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="cedar-in-mind-card__action cedar-pressable"
-                                onClick={() => handleSnoozeInMind(item)}
-                              >
-                                <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.snooze3Days}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="cedar-in-mind-card__action cedar-pressable"
-                                onClick={() => handleCompleteInMind(item)}
-                              >
-                                <Check size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.markDone}</span>
-                              </button>
-                            </div>
-                          </article>
-                        </motion.li>
-                      );
-                    })}
-                  </AnimatePresence>
-                </ul>
-              )}
-            </div>
-          ) : viewMode === 'board' ? (
-            <div
-              className={cn(
-                'cedar-kanban-grid',
-                kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
-              )}
-              data-testid="tasks-kanban-board"
-            >
-              {kanbanColumns.map((col, colIdx) => {
-                const colStyle: StaggerStyle = { '--stagger-index': colIdx };
+                              <div className="cedar-in-mind-card__actions">
+                                <button
+                                  type="button"
+                                  className="cedar-in-mind-card__action cedar-in-mind-card__action--primary cedar-pressable"
+                                  onClick={() => handleScheduleInMindToday(item)}
+                                >
+                                  <Calendar size={13} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{copy.scheduleToday}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cedar-in-mind-card__action cedar-pressable"
+                                  onClick={() => handleSnoozeInMind(item)}
+                                >
+                                  <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{copy.snooze3Days}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cedar-in-mind-card__action cedar-pressable"
+                                  onClick={() => handleCompleteInMind(item)}
+                                >
+                                  <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{copy.markDone}</span>
+                                </button>
+                              </div>
+                            </article>
+                          </motion.li>
+                        );
+                      })}
+                    </AnimatePresence>
+                  </ul>
+                )}
+              </motion.div>
+            ) : viewMode === 'board' ? (
+              <motion.div
+                key="view-board"
+                className={cn(
+                  'cedar-kanban-grid',
+                  kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
+                )}
+                data-testid="tasks-kanban-board"
+                initial={isReducedMotion ? { opacity: 0 } : { opacity: 0.6 }}
+                animate={{
+                  opacity: 1,
+                  transition: { duration: isReducedMotion ? 0.1 : 0.2, ease: liquidMorphEase },
+                }}
+              >
+                {kanbanColumns.map((col, colIdx) => {
+                  const colStyle: StaggerStyle = { '--stagger-index': colIdx };
 
-                return (
-                  <section
-                    key={col.key}
-                    aria-label={col.label}
-                    style={colStyle}
-                    data-drag-over={dragOverCol === col.key ? 'true' : undefined}
-                    className="cedar-kanban-col cedar-flow-in"
-                    onDragOver={(event) => {
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = 'move';
-                      if (dragOverCol !== col.key) {
-                        setDragOverCol(col.key);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverCol === col.key) {
-                        setDragOverCol(null);
-                      }
-                    }}
-                    onDrop={(event) => handleDropOnColumn(event, col.key)}
-                  >
-                    <header className="cedar-kanban-col__header">
-                      <div className="cedar-kanban-col__title-wrap">
-                        <span
-                          className="cedar-kanban-col__dot"
-                          data-status={col.dotStatus ?? 'pending'}
-                          aria-hidden="true"
-                        />
-                        <h2 className="cedar-kanban-col__title">{col.label}</h2>
-                      </div>
-                      <span className="cedar-kanban-col__count cedar-tabular">
-                        {col.tasks.length}
-                      </span>
-                    </header>
-
-                    <div className="cedar-kanban-col__cards">
-                      <AnimatePresence initial={false}>
-                        {col.tasks.map((task, idx) => renderCleanTaskRow(task, idx, false))}
-                      </AnimatePresence>
-                      <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="cedar-tasks-list-clean" data-testid="tasks-list-view">
-              {tasks.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
-                  <span className="cedar-quiet-empty__icon cedar-spring-pop" aria-hidden="true">
-                    <ListChecks size={40} strokeWidth={1.5} />
-                  </span>
-                  <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
-                  <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
-                  <button
-                    type="button"
-                    style={{ '--stagger-index': 2 } as StaggerStyle}
-                    className="cedar-quiet-empty__cta cedar-spring-pop cedar-pressable"
-                    onClick={() => setActiveDock('create')}
-                  >
-                    <span>{copy.createFirstTask}</span>
-                  </button>
-                </div>
-              ) : filteredTasks.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
-                  <span className="cedar-quiet-empty__icon" aria-hidden="true">
-                    <ListFilter size={34} strokeWidth={1.5} />
-                  </span>
-                  <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
-                  <button
-                    type="button"
-                    className="cedar-quiet-empty__cta cedar-pressable"
-                    onClick={resetFilters}
-                  >
-                    {copy.resetFilters}
-                  </button>
-                </div>
-              ) : (
-                <div className="cedar-tasks-panel__groups">
-                  {groupedListTasks.map((group) => (
-                    <div key={group.key} className="cedar-tasks-panel__group">
-                      {group.label ? (
-                        <div className="cedar-tasks-panel__group-heading">
-                          <span>{group.label}</span>
-                          <span className="cedar-tabular">{group.items.length}</span>
+                  return (
+                    <section
+                      key={col.key}
+                      aria-label={col.label}
+                      style={colStyle}
+                      data-drag-over={dragOverCol === col.key ? 'true' : undefined}
+                      className="cedar-kanban-col cedar-flow-in"
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        if (dragOverCol !== col.key) {
+                          setDragOverCol(col.key);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverCol === col.key) {
+                          setDragOverCol(null);
+                        }
+                      }}
+                      onDrop={(event) => handleDropOnColumn(event, col.key)}
+                    >
+                      <header className="cedar-kanban-col__header">
+                        <div className="cedar-kanban-col__title-wrap">
+                          <h2 className="cedar-kanban-col__title">{col.label}</h2>
                         </div>
-                      ) : null}
-                      <div className="cedar-tasks-list">
+                        <span className="cedar-kanban-col__count cedar-tabular">
+                          {col.tasks.length}
+                        </span>
+                      </header>
+
+                      <div className="cedar-kanban-col__cards">
                         <AnimatePresence initial={false}>
-                          {group.items.map((task, idx) => renderCleanTaskRow(task, idx, true))}
+                          {col.tasks.map((task, idx) => renderCleanTaskRow(task, idx, false))}
                         </AnimatePresence>
+                        <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+                    </section>
+                  );
+                })}
+              </motion.div>
+            ) : (
+              <motion.div
+                key="view-list"
+                className="cedar-tasks-list-clean"
+                data-testid="tasks-list-view"
+                initial={isReducedMotion ? { opacity: 0 } : { opacity: 0.6 }}
+                animate={{
+                  opacity: 1,
+                  transition: { duration: isReducedMotion ? 0.1 : 0.2, ease: liquidMorphEase },
+                }}
+              >
+                {tasks.length === 0 ? (
+                  <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                    <span className="cedar-quiet-empty__icon cedar-spring-pop" aria-hidden="true">
+                      <ListChecks size={40} strokeWidth={1.5} />
+                    </span>
+                    <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
+                    <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
+                    <button
+                      type="button"
+                      style={{ '--stagger-index': 2 } as StaggerStyle}
+                      className="cedar-quiet-empty__cta cedar-spring-pop cedar-pressable"
+                      onClick={() => setActiveDock('create')}
+                    >
+                      <span>{copy.createFirstTask}</span>
+                    </button>
+                  </div>
+                ) : filteredTasks.length === 0 ? (
+                  <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                    <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                      <ListFilter size={34} strokeWidth={1.5} />
+                    </span>
+                    <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
+                    <button
+                      type="button"
+                      className="cedar-quiet-empty__cta cedar-pressable"
+                      onClick={resetFilters}
+                    >
+                      {copy.resetFilters}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="cedar-tasks-panel__groups">
+                    {groupedListTasks.map((group) => (
+                      <div key={group.key} className="cedar-tasks-panel__group">
+                        {group.label ? (
+                          <div className="cedar-tasks-panel__group-heading">
+                            <span>{group.label}</span>
+                            <span className="cedar-tabular">{group.items.length}</span>
+                          </div>
+                        ) : null}
+                        <div className="cedar-tasks-list">
+                          <AnimatePresence initial={false}>
+                            {group.items.map((task, idx) => renderCleanTaskRow(task, idx, true))}
+                          </AnimatePresence>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </div>
+        </LayoutGroup>
 
         {/* ── Floating 38px Liquid Morph Overlay anchored to the top-right triggers ── */}
         <LiquidMorphOverlay

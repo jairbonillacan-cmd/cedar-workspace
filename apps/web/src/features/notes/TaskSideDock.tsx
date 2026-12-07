@@ -435,7 +435,10 @@ export function TaskSideDock({
                       <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
+                  <DropdownMenuContent
+                    align="start"
+                    className="cedar-dropdown-content--match-trigger"
+                  >
                     {(
                       [
                         ['pending', copy.pending],
@@ -489,7 +492,10 @@ export function TaskSideDock({
                       </span>
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
+                  <DropdownMenuContent
+                    align="start"
+                    className="cedar-dropdown-content--match-trigger"
+                  >
                     {(
                       [
                         [null, copy.noPriority],

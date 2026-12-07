@@ -1206,7 +1206,9 @@ describe('NotesWorkspace integration', () => {
       name: /Mostrar u ocultar subtareas/,
     });
     fireEvent.click(subtasksToggle);
-    expect(within(tasksPanel).queryByText('Enviar anticipo')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(tasksPanel).queryByText('Enviar anticipo')).not.toBeInTheDocument();
+    });
     fireEvent.click(subtasksToggle);
     expect(within(tasksPanel).getByText('Enviar anticipo')).toBeInTheDocument();
 

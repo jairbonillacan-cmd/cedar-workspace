@@ -21,13 +21,12 @@ import {
   ListChecks,
   ListFilter,
   Plus,
-  Quote,
   RefreshCw,
   Sparkles,
   Tag,
   Trash2,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
 import {
   type CSSProperties,
   type FormEvent,
@@ -264,6 +263,10 @@ export function TasksSidePanel({
 }: TasksSidePanelProps): ReactNode {
   const { t, locale } = useI18n();
   const { user, credits, isAuthenticated, refreshCredits } = useAuth();
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion =
+    Boolean(reduceMotionConfig) ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
   const apiClient = useApiClient();
   const router = useOptionalRouter();
   const userId = user?.id ?? 'local';
@@ -1618,9 +1621,7 @@ export function TasksSidePanel({
       Boolean(priorityMeta) ||
       Boolean(task.tag) ||
       Boolean(task.dueLabel) ||
-      Boolean(task.dueTime) ||
-      (isLinkedToCurrentNote && Boolean(task.sourceQuote)) ||
-      hasSubtasks;
+      Boolean(task.dueTime);
 
     const isJustSettling = settlingTaskIds.has(task.id);
     const isQuoteLit = hoveredLinkedTaskId !== null && hoveredLinkedTaskId === task.id;
@@ -1634,12 +1635,7 @@ export function TasksSidePanel({
         data-task-status={task.status}
         data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
         data-quote-lit={isQuoteLit ? 'true' : undefined}
-        className={cn(
-          'cedar-task-row cedar-flow-in',
-          isDone && 'cedar-task-row--done',
-          isJustSettling && 'cedar-task-settling',
-          isQuoteLit && 'cedar-task-row--quote-lit',
-        )}
+        className="cedar-task-item"
         onMouseEnter={() => {
           if (isLinkedToCurrentNote && task.sourceQuote) {
             onHoverSourceQuote?.(task.sourceQuote);
@@ -1665,174 +1661,198 @@ export function TasksSidePanel({
           }
         }}
       >
-        <div className="cedar-task-row__main">
-          <div className="cedar-task-card__lead">
-            <Checkbox
-              checked={isDone}
-              strikethroughOnChecked
-              onCheckedChange={() => handleToggleTaskDoneWithMotion(task)}
-              aria-label={task.title}
-              className="cedar-task-card__checkbox-only"
-            />
-            <button
-              type="button"
-              className={cn(
-                'cedar-task-card__title-btn',
-                isDone && 'cedar-task-card__title-btn--done',
-              )}
-              onClick={() => setSelectedTaskId(task.id)}
-            >
-              {task.title}
-            </button>
+        <div
+          className={cn(
+            'cedar-task-row cedar-flow-in',
+            isDone && 'cedar-task-row--done',
+            isJustSettling && 'cedar-task-settling',
+            isQuoteLit && 'cedar-task-row--quote-lit',
+          )}
+        >
+          <div className="cedar-task-row__main">
+            <div className="cedar-task-card__lead">
+              <Checkbox
+                checked={isDone}
+                strikethroughOnChecked
+                onCheckedChange={() => handleToggleTaskDoneWithMotion(task)}
+                aria-label={task.title}
+                className="cedar-task-card__checkbox-only"
+              />
+              <button
+                type="button"
+                className={cn(
+                  'cedar-task-card__title-btn',
+                  isDone && 'cedar-task-card__title-btn--done',
+                )}
+                onClick={() => setSelectedTaskId(task.id)}
+              >
+                {task.title}
+              </button>
+            </div>
+
+            <div className="cedar-task-row__end-controls">
+              <div className="cedar-task-card__tools">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${copy.addSubtaskAction}: ${task.title}`}
+                  icon={<Plus size={14} strokeWidth={1.5} />}
+                  className="cedar-task-card__tool-btn"
+                  onClick={() => {
+                    setAddingSubtaskForId((current) => (current === task.id ? null : task.id));
+                    setInlineSubtaskText('');
+                  }}
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${copy.deleteTask}: ${task.title}`}
+                  icon={<Trash2 size={14} strokeWidth={1.5} />}
+                  className="cedar-task-card__tool-btn"
+                  onClick={() => deleteTask(task.id)}
+                />
+              </div>
+
+              {hasSubtasks ? (
+                <button
+                  type="button"
+                  className="cedar-task-row__chevron-btn cedar-pressable"
+                  aria-expanded={isSubtasksExpanded}
+                  data-expanded={isSubtasksExpanded ? 'true' : undefined}
+                  aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
+                  onClick={() => toggleSubtasksVisibility(task.id)}
+                >
+                  <span className="cedar-task-row__chevron-count cedar-tabular">
+                    {completedSubtasks}/{task.subtasks.length}
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          <div className="cedar-task-card__tools">
-            <IconButton
-              variant="ghost"
-              size="sm"
-              aria-label={`${copy.addSubtaskAction}: ${task.title}`}
-              icon={<Plus size={14} strokeWidth={1.5} />}
-              className="cedar-task-card__tool-btn"
-              onClick={() => {
-                setAddingSubtaskForId((current) => (current === task.id ? null : task.id));
-                setInlineSubtaskText('');
-              }}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              aria-label={`${copy.deleteTask}: ${task.title}`}
-              icon={<Trash2 size={14} strokeWidth={1.5} />}
-              className="cedar-task-card__tool-btn"
-              onClick={() => deleteTask(task.id)}
-            />
-          </div>
+          {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
+
+          {hasMeta ? (
+            <div className="cedar-task-row__meta">
+              {task.status === 'in_progress' ? (
+                <button
+                  type="button"
+                  className="cedar-task-meta-item cedar-task-meta-item--accent"
+                  aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
+                  onClick={() => handleCycleStatus(task)}
+                >
+                  <span className="cedar-task-meta-dot" aria-hidden="true" />
+                  <span>{statusMeta.label}</span>
+                </button>
+              ) : null}
+
+              {priorityMeta ? (
+                <span className="cedar-task-meta-item" data-priority={task.priority}>
+                  <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{priorityMeta.label}</span>
+                </span>
+              ) : null}
+
+              {task.tag ? (
+                <span className="cedar-task-meta-item">
+                  <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{task.tag}</span>
+                </span>
+              ) : null}
+
+              {task.dueLabel ? (
+                <span className="cedar-task-meta-item cedar-tabular">
+                  <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{task.dueLabel}</span>
+                </span>
+              ) : null}
+
+              {task.dueTime ? (
+                <span className="cedar-task-meta-item cedar-tabular">
+                  <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{task.dueTime}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {addingSubtaskForId === task.id ? (
+            <form
+              className="cedar-task-card__inline-subtask"
+              onSubmit={(event) => handleInlineSubtaskSubmit(event, task.id)}
+            >
+              <Input
+                size="sm"
+                autoFocus
+                autoComplete="off"
+                aria-label={copy.subtaskPlaceholder}
+                placeholder={copy.subtaskPlaceholder}
+                value={inlineSubtaskText}
+                onChange={(event) => setInlineSubtaskText(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    setAddingSubtaskForId(null);
+                  }
+                }}
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                disabled={!inlineSubtaskText.trim()}
+              >
+                {t('common.save')}
+              </Button>
+            </form>
+          ) : null}
         </div>
 
-        {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
-
-        {hasMeta ? (
-          <div className="cedar-task-row__meta">
-            {task.status === 'in_progress' ? (
-              <button
-                type="button"
-                className="cedar-task-meta-item cedar-task-meta-item--accent"
-                aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
-                onClick={() => handleCycleStatus(task)}
-              >
-                <span className="cedar-task-meta-dot" aria-hidden="true" />
-                <span>{statusMeta.label}</span>
-              </button>
-            ) : null}
-
-            {priorityMeta ? (
-              <span className="cedar-task-meta-item" data-priority={task.priority}>
-                <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{priorityMeta.label}</span>
-              </span>
-            ) : null}
-
-            {task.tag ? (
-              <span className="cedar-task-meta-item">
-                <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{task.tag}</span>
-              </span>
-            ) : null}
-
-            {task.dueLabel ? (
-              <span className="cedar-task-meta-item cedar-tabular">
-                <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{task.dueLabel}</span>
-              </span>
-            ) : null}
-
-            {task.dueTime ? (
-              <span className="cedar-task-meta-item cedar-tabular">
-                <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{task.dueTime}</span>
-              </span>
-            ) : null}
-
-            {isLinkedToCurrentNote && task.sourceQuote ? (
-              <span className="cedar-task-meta-item" title={task.sourceQuote}>
-                <Quote size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{locale === 'en' ? 'Note' : 'Nota'}</span>
-              </span>
-            ) : null}
-
-            {hasSubtasks ? (
-              <button
-                type="button"
-                className="cedar-task-meta-item cedar-task-meta-item--btn cedar-tabular"
-                aria-expanded={isSubtasksExpanded}
-                aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
-                onClick={() => toggleSubtasksVisibility(task.id)}
-              >
-                {isSubtasksExpanded ? (
-                  <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={12} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <span>
-                  {completedSubtasks}/{task.subtasks.length}
-                </span>
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {hasSubtasks && isSubtasksExpanded ? (
-          <motion.ul
-            className="cedar-task-subtasks"
-            aria-label={copy.toggleSubtasks}
-            initial={{ height: 0, opacity: 0, filter: 'blur(6px)' }}
-            animate={{ height: 'auto', opacity: 1, filter: 'blur(0px)' }}
-            transition={{ duration: 0.34, ease: liquidMorphEase }}
-            style={{ overflow: 'hidden' }}
-          >
-            {task.subtasks.map((subtask) => (
-              <li key={subtask.id} className="cedar-task-subtasks__item">
-                <Checkbox
-                  checked={subtask.completed}
-                  strikethroughOnChecked
-                  onCheckedChange={() => toggleSubtask(task.id, subtask.id)}
-                  label={subtask.title}
-                  className="cedar-task-subtasks__checkbox"
-                />
-              </li>
-            ))}
-          </motion.ul>
-        ) : null}
-
-        {addingSubtaskForId === task.id ? (
-          <form
-            className="cedar-task-card__inline-subtask"
-            onSubmit={(event) => handleInlineSubtaskSubmit(event, task.id)}
-          >
-            <Input
-              size="sm"
-              autoFocus
-              autoComplete="off"
-              aria-label={copy.subtaskPlaceholder}
-              placeholder={copy.subtaskPlaceholder}
-              value={inlineSubtaskText}
-              onChange={(event) => setInlineSubtaskText(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  setAddingSubtaskForId(null);
-                }
-              }}
-            />
-            <Button
-              type="submit"
-              variant="secondary"
-              size="sm"
-              disabled={!inlineSubtaskText.trim()}
+        <AnimatePresence initial={false}>
+          {hasSubtasks && isSubtasksExpanded ? (
+            <motion.ul
+              key="subtasks"
+              className="cedar-task-subtasks cedar-task-subtasks--external"
+              aria-label={copy.toggleSubtasks}
+              initial={
+                isReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0, filter: 'blur(4px)' }
+              }
+              animate={
+                isReducedMotion
+                  ? { opacity: 1, transition: { duration: 0.12 } }
+                  : {
+                      height: 'auto',
+                      opacity: 1,
+                      filter: 'blur(0px)',
+                      transition: { duration: 0.3, ease: liquidMorphEase },
+                    }
+              }
+              exit={
+                isReducedMotion
+                  ? { opacity: 0, transition: { duration: 0.1 } }
+                  : {
+                      height: 0,
+                      opacity: 0,
+                      filter: 'blur(4px)',
+                      transition: { duration: 0.2, ease: [0.4, 0, 1, 1] },
+                    }
+              }
+              style={{ overflow: 'hidden' }}
             >
-              {t('common.save')}
-            </Button>
-          </form>
-        ) : null}
+              {task.subtasks.map((subtask) => (
+                <li key={subtask.id} className="cedar-task-subtasks__item">
+                  <Checkbox
+                    checked={subtask.completed}
+                    strikethroughOnChecked
+                    onCheckedChange={() => toggleSubtask(task.id, subtask.id)}
+                    label={subtask.title}
+                    className="cedar-task-subtasks__checkbox"
+                  />
+                </li>
+              ))}
+            </motion.ul>
+          ) : null}
+        </AnimatePresence>
       </motion.li>
     );
   };
@@ -1936,7 +1956,10 @@ export function TasksSidePanel({
           </div>
         </header>
 
-        <div className="cedar-tasks-panel__frame">
+        <div
+          className="cedar-tasks-panel__frame"
+          data-empty={tasks.length === 0 ? 'true' : undefined}
+        >
           <div className="cedar-tasks-panel__scroll cedar-scroll-contain">
             {activeNote?.aiEnabled ? (
               aiSyncMode === 'auto' ? (

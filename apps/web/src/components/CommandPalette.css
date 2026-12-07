@@ -164,7 +164,7 @@
     user-select: none;
   }
 
-  /* Nested radius: outer 1rem (16px) - list padding 0.5rem (8px) = 0.5rem (8px) */
+  /* Nested radius: outer 2rem (32px) - list padding -> crisp 14px squircle option */
   .cedar-cmdk__option {
     display: flex;
     align-items: center;
@@ -172,7 +172,7 @@
     width: 100%;
     min-height: 2.5rem;
     padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-control, 0.875rem);
     background-color: transparent;
     color: var(--text-primary);
     cursor: pointer;

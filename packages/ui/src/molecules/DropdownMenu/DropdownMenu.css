@@ -73,6 +73,10 @@
     }
   }
 
+  .cedar-dropdown-content--match-trigger {
+    min-width: var(--radix-dropdown-menu-trigger-width);
+  }
+
   .cedar-dropdown-content:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
@@ -128,12 +132,12 @@
   .cedar-dropdown-item[data-selected="true"] {
     background-color: var(--bg-surface-high, var(--bg-surface-hover));
     color: var(--text-primary);
-    border-radius: 1rem;
+    border-radius: var(--radius-pill, 9999px);
   }
 
   .cedar-dropdown-item[data-selected="true"]:first-child,
   .cedar-dropdown-item[data-selected="true"]:last-child {
-    border-radius: 1.25rem;
+    border-radius: var(--radius-pill, 9999px);
   }
 
   .cedar-dropdown-item[data-selected="true"][data-highlighted] {

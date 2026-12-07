@@ -939,38 +939,44 @@ export function TimePickerPopover({
         <div className="cedar-time-popover__surface">
           <RadialReveal delay={0.04} origin="center" />
 
-          {/* Giant 40px tabular-nums hour : minute tactile chips */}
-          <div className="cedar-time-popover__readout cedar-tabular">
-            <button
-              type="button"
-              aria-label={labels.editHours}
-              aria-pressed={dialMode === 'hour'}
-              data-active={dialMode === 'hour' ? 'true' : undefined}
-              className="cedar-time-popover__chip-btn cedar-pressable"
-              onClick={() => {
-                clearAutoAdvance();
-                setDialMode('hour');
-              }}
-            >
-              <RollingDigits value={String(hour12).padStart(2, '0')} />
-            </button>
-            <span className="cedar-time-popover__colon" aria-hidden="true">
-              :
-            </span>
-            <button
-              type="button"
-              aria-label={labels.editMinutes}
-              aria-pressed={dialMode === 'minute'}
-              data-active={dialMode === 'minute' ? 'true' : undefined}
-              className="cedar-time-popover__chip-btn cedar-pressable"
-              onClick={() => {
-                clearAutoAdvance();
-                setDialMode('minute');
-              }}
-            >
-              <RollingDigits value={String(minute).padStart(2, '0')} />
-            </button>
-          </div>
+          {/* Giant 40px tabular-nums hour : minute tactile chips with gliding SelectionPill */}
+          <LayoutGroup id={`${pillScope}-readout`}>
+            <div className="cedar-time-popover__readout cedar-tabular">
+              <button
+                type="button"
+                aria-label={labels.editHours}
+                aria-pressed={dialMode === 'hour'}
+                data-active={dialMode === 'hour' ? 'true' : undefined}
+                className="cedar-time-popover__chip-btn cedar-pressable"
+                onClick={() => {
+                  clearAutoAdvance();
+                  setDialMode('hour');
+                }}
+              >
+                {dialMode === 'hour' ? <SelectionPill layoutId="readout-pill" radius={17} /> : null}
+                <RollingDigits value={String(hour12).padStart(2, '0')} />
+              </button>
+              <span className="cedar-time-popover__colon" aria-hidden="true">
+                :
+              </span>
+              <button
+                type="button"
+                aria-label={labels.editMinutes}
+                aria-pressed={dialMode === 'minute'}
+                data-active={dialMode === 'minute' ? 'true' : undefined}
+                className="cedar-time-popover__chip-btn cedar-pressable"
+                onClick={() => {
+                  clearAutoAdvance();
+                  setDialMode('minute');
+                }}
+              >
+                {dialMode === 'minute' ? (
+                  <SelectionPill layoutId="readout-pill" radius={17} />
+                ) : null}
+                <RollingDigits value={String(minute).padStart(2, '0')} />
+              </button>
+            </div>
+          </LayoutGroup>
 
           {/* Dual-ring interactive 240x240 SVG Clock Dial */}
           <div className="cedar-time-popover__dial-wrap">

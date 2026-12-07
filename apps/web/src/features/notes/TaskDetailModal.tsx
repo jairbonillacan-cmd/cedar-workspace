@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   AnimatePresence,
+  LayoutGroup,
   type Variants,
   motion,
   useAnimate,
@@ -38,12 +39,13 @@ import {
   Suspense,
   lazy,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { MorphGhost, RadialReveal } from '../../components/morph';
+import { HoverHighlight, MorphGhost, RadialReveal } from '../../components/morph';
 import { MORPH_SPRING, liquidMorphEase } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
@@ -193,8 +195,10 @@ export function TaskDetailModal({
   const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
   const [showSubtasks, setShowSubtasks] = useState(true);
   const [subtaskDraft, setSubtaskDraft] = useState('');
+  const [hoveredSubtaskId, setHoveredSubtaskId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+  const subtaskHoverScope = useId();
 
   // Drag is a transform offset (x/y) on top of the resting rect, so motion can
   // throw it with momentum and spring it back from the viewport edges.
@@ -809,51 +813,95 @@ export function TaskDetailModal({
           />
         </div>
 
-        {/* Subtasks box */}
-        {showSubtasks ? (
-          <section className="cedar-task-inspector__subtasks" aria-label={copy.subtasksToggle}>
-            {task.subtasks.length === 0 ? (
-              <div className="cedar-task-inspector__subtasks-empty">
-                <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
-                <span>{copy.noSubtasks}</span>
-              </div>
-            ) : (
-              <ul className="cedar-task-inspector__subtasks-list">
-                {task.subtasks.map((sub) => (
-                  <li key={sub.id} className="cedar-task-inspector__subtask-row">
-                    <Checkbox
-                      checked={sub.completed}
-                      strikethroughOnChecked
-                      onCheckedChange={() => onToggleSubtask(task.id, sub.id)}
-                      label={sub.title}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
+        {/* Connected external L-curve subtasks tree */}
+        <AnimatePresence initial={false}>
+          {showSubtasks ? (
+            <motion.section
+              key="inspector-subtasks"
+              className="cedar-task-inspector__subtasks"
+              aria-label={copy.subtasksToggle}
+              initial={
+                reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0, filter: 'blur(4px)' }
+              }
+              animate={
+                reduceMotion
+                  ? { opacity: 1, transition: { duration: 0.12 } }
+                  : {
+                      height: 'auto',
+                      opacity: 1,
+                      filter: 'blur(0px)',
+                      transition: { duration: 0.28, ease: liquidMorphEase },
+                    }
+              }
+              exit={
+                reduceMotion
+                  ? { opacity: 0, transition: { duration: 0.1 } }
+                  : {
+                      height: 0,
+                      opacity: 0,
+                      filter: 'blur(4px)',
+                      transition: { duration: 0.18, ease: [0.4, 0, 1, 1] },
+                    }
+              }
+              style={{ overflow: 'hidden' }}
+            >
+              {task.subtasks.length === 0 ? (
+                <div className="cedar-task-inspector__subtasks-empty">
+                  <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{copy.noSubtasks}</span>
+                </div>
+              ) : (
+                <LayoutGroup id={subtaskHoverScope}>
+                  <ul
+                    className="cedar-task-inspector__subtasks-list"
+                    onMouseLeave={() => setHoveredSubtaskId(null)}
+                  >
+                    {task.subtasks.map((sub) => (
+                      <li
+                        key={sub.id}
+                        className="cedar-task-inspector__subtask-row"
+                        onMouseEnter={() => setHoveredSubtaskId(sub.id)}
+                      >
+                        <AnimatePresence>
+                          {hoveredSubtaskId === sub.id ? (
+                            <HoverHighlight layoutId="inspector-subtask-hover" radius={14} />
+                          ) : null}
+                        </AnimatePresence>
+                        <Checkbox
+                          checked={sub.completed}
+                          strikethroughOnChecked
+                          onCheckedChange={() => onToggleSubtask(task.id, sub.id)}
+                          label={sub.title}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </LayoutGroup>
+              )}
 
-            <form className="cedar-task-inspector__add-subtask" onSubmit={handleAddSubtaskSubmit}>
-              <input
-                type="text"
-                autoComplete="off"
-                enterKeyHint="done"
-                aria-label={copy.subtaskPlaceholder}
-                placeholder={copy.subtaskPlaceholder}
-                value={subtaskDraft}
-                onChange={(event) => setSubtaskDraft(event.currentTarget.value)}
-                className="cedar-task-inspector__subtask-input"
-              />
-              <button
-                type="submit"
-                disabled={!subtaskDraft.trim()}
-                className="cedar-task-inspector__subtask-submit cedar-pressable"
-              >
-                <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
-                <span>{copy.addSubtask}</span>
-              </button>
-            </form>
-          </section>
-        ) : null}
+              <form className="cedar-task-inspector__add-subtask" onSubmit={handleAddSubtaskSubmit}>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  aria-label={copy.subtaskPlaceholder}
+                  placeholder={copy.subtaskPlaceholder}
+                  value={subtaskDraft}
+                  onChange={(event) => setSubtaskDraft(event.currentTarget.value)}
+                  className="cedar-task-inspector__subtask-input"
+                />
+                <button
+                  type="submit"
+                  disabled={!subtaskDraft.trim()}
+                  className="cedar-task-inspector__subtask-submit cedar-pressable"
+                >
+                  <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{copy.addSubtask}</span>
+                </button>
+              </form>
+            </motion.section>
+          ) : null}
+        </AnimatePresence>
 
         {/* Embedded Mini TipTap Rich-Text Note (lazy-loaded only while modal is open) */}
         <Suspense
