@@ -14,6 +14,12 @@ const DEFAULT_PULL_LIMIT = 100;
 const MIN_PULL_LIMIT = 1;
 const MAX_PULL_LIMIT = 200;
 
+/**
+ * Internal Worker -> UserHubDO request header carrying the authenticated BetterAuth session ID.
+ * Always stripped/overwritten by `/v1/sync/ws` so external clients cannot spoof it.
+ */
+export const HUB_SESSION_ID_HEADER = 'X-Cedar-Hub-Session-Id';
+
 function jsonError(
   c: Context<AppContextEnv>,
   status: ContentfulStatusCode,
@@ -94,6 +100,8 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
 
     const service = createSyncService(c.env.DB, {
       mediaBucket: c.env.MEDIA_BUCKET,
+      userHub: c.env.USER_HUB,
+      calendarEnv: c.env,
       waitUntil: (promise) => safeWaitUntil(c, promise),
     });
     const resp = await service.pushMutations(userId, parsed.data);
@@ -176,9 +184,14 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
 
     const forwardHeaders = new Headers(c.req.raw.headers);
     forwardHeaders.delete(HUB_SESSION_EXPIRES_AT_HEADER);
+    forwardHeaders.delete(HUB_SESSION_ID_HEADER);
     const sessionExpiresAt = c.get('sessionExpiresAt');
     if (typeof sessionExpiresAt === 'string' && sessionExpiresAt.length > 0) {
       forwardHeaders.set(HUB_SESSION_EXPIRES_AT_HEADER, sessionExpiresAt);
+    }
+    const sessionId = c.get('sessionId');
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      forwardHeaders.set(HUB_SESSION_ID_HEADER, sessionId);
     }
 
     const forwardedRequest = new Request(c.req.raw.url, {

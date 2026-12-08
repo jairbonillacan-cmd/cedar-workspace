@@ -26,11 +26,22 @@ import {
   readLocalAiActivity,
   runSelectionQuickAction,
 } from '../src/features/notes/aiLocalExtractor';
+import {
+  AI_SYNC_MODE_STORAGE_KEY,
+  readAiSyncMode,
+  writeAiSyncMode,
+} from '../src/features/notes/aiNoteScheduler';
+import {
+  buildNoteContentFingerprint,
+  hasNoteExtractableContent,
+  mergeAiActivityEntries,
+} from '../src/features/notes/useNoteAiOrchestrator';
+import type { WorkspaceAttachment } from '../src/features/notes/useNotesWorkspace';
 import type { WorkspaceTaskItem } from '../src/features/notes/useWorkspaceTasks';
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
-import { RouterProvider } from '../src/lib/router';
+import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 
 const FIXED_NOW = new Date('2026-12-07T09:00:00.000Z');
@@ -1323,5 +1334,157 @@ describe('TasksSidePanel remote sync & single-origin AI extraction', () => {
     const latestActivity = readLocalAiActivity('user-auth-1');
     expect(latestActivity[0]?.status).toBe('failed');
     expect(latestActivity[0]?.modelId).toBeNull();
+  });
+
+  it('defaults readAiSyncMode() to review (PRD RF-09) and respects explicit auto selection', () => {
+    window.localStorage.removeItem(AI_SYNC_MODE_STORAGE_KEY);
+    expect(readAiSyncMode()).toBe('review');
+
+    window.localStorage.setItem(AI_SYNC_MODE_STORAGE_KEY, 'unknown-value');
+    expect(readAiSyncMode()).toBe('review');
+
+    writeAiSyncMode('auto');
+    expect(readAiSyncMode()).toBe('auto');
+
+    writeAiSyncMode('review');
+    expect(readAiSyncMode()).toBe('review');
+  });
+
+  it('treats media-only notes with confirmed attachments as extractable and fingerprints attachment state', () => {
+    const emptyNote = createSampleNote({ title: null, body: '', transcript: null });
+    expect(hasNoteExtractableContent(emptyNote, [])).toBe(false);
+
+    const queuedAudio: WorkspaceAttachment = {
+      id: 'att-audio-queued',
+      noteId: emptyNote.id,
+      kind: 'audio',
+      fileName: 'nota-voz.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 2048,
+      status: 'pending',
+      source: 'queued',
+      durationSeconds: 12,
+      widthPx: null,
+      heightPx: null,
+      pageCount: null,
+      createdAt: FIXED_NOW.toISOString(),
+    };
+    expect(hasNoteExtractableContent(emptyNote, [queuedAudio])).toBe(false);
+
+    const uploadedAudio: WorkspaceAttachment = {
+      ...queuedAudio,
+      id: 'att-audio-1',
+      status: 'uploaded',
+      source: 'uploaded',
+    };
+    expect(hasNoteExtractableContent(emptyNote, [uploadedAudio])).toBe(true);
+    expect(buildNoteContentFingerprint(emptyNote, [uploadedAudio])).toContain(
+      'att-audio-1:uploaded',
+    );
+  });
+
+  it('merges and deduplicates server and local AI activity entries by ID in descending order', () => {
+    const merged = mergeAiActivityEntries(
+      [
+        {
+          id: 'act-shared',
+          noteId: 'note-1',
+          userId: 'user-1',
+          actionType: 'voice_stt',
+          status: 'completed',
+          creditsCharged: 2,
+          modelId: 'whisper-large-v3-turbo',
+          inputTokens: 0,
+          outputTokens: 0,
+          itemsCreated: 1,
+          itemsUpdated: 0,
+          itemsDismissed: 0,
+          summary: 'Canonical server record',
+          errorCode: null,
+          createdAt: '2026-12-07T10:00:00.000Z',
+          completedAt: '2026-12-07T10:00:02.000Z',
+        },
+      ],
+      [
+        {
+          id: 'act-shared',
+          noteId: 'note-1',
+          userId: 'user-1',
+          actionType: 'text_extract',
+          status: 'completed',
+          creditsCharged: 1,
+          modelId: 'local-heuristic',
+          inputTokens: null,
+          outputTokens: null,
+          itemsCreated: 1,
+          itemsUpdated: 0,
+          itemsDismissed: 0,
+          summary: 'Duplicate local record',
+          errorCode: null,
+          createdAt: '2026-12-07T10:00:00.000Z',
+          completedAt: '2026-12-07T10:00:01.000Z',
+          mode: 'local',
+        },
+        {
+          id: 'act-local-newer',
+          noteId: 'note-1',
+          userId: 'user-1',
+          actionType: 'text_extract',
+          status: 'completed',
+          creditsCharged: 0,
+          modelId: 'local-heuristic',
+          inputTokens: null,
+          outputTokens: null,
+          itemsCreated: 2,
+          itemsUpdated: 0,
+          itemsDismissed: 0,
+          summary: 'Fresh local action',
+          errorCode: null,
+          createdAt: '2026-12-07T11:00:00.000Z',
+          completedAt: '2026-12-07T11:00:01.000Z',
+          mode: 'local',
+        },
+      ],
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.id).toBe('act-local-newer');
+    expect(merged[1]?.id).toBe('act-shared');
+    expect(merged[1]?.summary).toBe('Canonical server record');
+    expect(merged[1]?.mode).toBe('remote');
+  });
+
+  it('renders a View credits CTA with reset hint in AiProposalTray quota banner and navigates to /settings?tab=credits', () => {
+    function RouteProbe() {
+      const router = useRouter();
+      return (
+        <span data-testid="quota-router-location">
+          {router.pathname}
+          {router.search}
+        </span>
+      );
+    }
+
+    render(
+      <RouterProvider initialUrl="/notes">
+        <AiProposalTray
+          extraction={null}
+          quotaError="INSUFFICIENT_CREDITS"
+          creditsResetAt="2027-01-01T12:00:00.000Z"
+          aiEnabled
+          locale="es"
+        />
+        <RouteProbe />
+      </RouterProvider>,
+    );
+
+    const quotaBanner = screen.getByTestId('ai-quota-banner');
+    expect(quotaBanner).toBeInTheDocument();
+    expect(within(quotaBanner).getByTestId('ai-quota-reset-hint')).toHaveTextContent(
+      /Se renuevan el/i,
+    );
+
+    fireEvent.click(within(quotaBanner).getByTestId('ai-quota-view-credits-btn'));
+    expect(screen.getByTestId('quota-router-location')).toHaveTextContent('/settings?tab=credits');
   });
 });

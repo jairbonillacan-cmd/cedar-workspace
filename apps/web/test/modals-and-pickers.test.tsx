@@ -2,12 +2,19 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CalendarPickerSurface as DirectCalendarPickerSurface,
+  DatePickerPopover as DirectDatePickerPopover,
+} from '../src/features/notes/DatePickerPopover';
+import {
   CalendarPickerSurface,
   DatePickerPopover,
   TimePickerPopover,
   formatFriendlyDate,
+  formatTime24,
   parseFriendlyDateLabel,
+  parseTimeParts,
 } from '../src/features/notes/DateTimePickers';
+import { TimePickerPopover as DirectTimePickerPopover } from '../src/features/notes/TimePickerPopover';
 import { ThemeProvider } from '../src/lib/theme';
 
 describe('Tactile 3-stage CalendarPicker and Dual-Ring SVG Clock Dial', () => {
@@ -331,5 +338,28 @@ describe('Tactile 3-stage CalendarPicker and Dual-Ring SVG Clock Dial', () => {
       `button[data-date="${nextYear}-03-14"]`,
     );
     expect(reopenedTarget).toHaveAttribute('data-selected', 'true');
+  });
+
+  it('maintains identical exports between split DatePickerPopover/TimePickerPopover modules and DateTimePickers barrel, including defaultOpen', () => {
+    expect(CalendarPickerSurface).toBe(DirectCalendarPickerSurface);
+    expect(DatePickerPopover).toBe(DirectDatePickerPopover);
+    expect(TimePickerPopover).toBe(DirectTimePickerPopover);
+    expect(parseTimeParts('08:45')).toEqual({ hour24: 8, minute: 45 });
+    expect(formatTime24(8, 5)).toBe('08:05');
+
+    const onChange = vi.fn();
+    render(
+      <ThemeProvider initialMode="light">
+        <DirectTimePickerPopover value="09:15" onChange={onChange} locale="en" defaultOpen />
+      </ThemeProvider>,
+    );
+
+    // defaultOpen opens the clock dial popover immediately on mount
+    expect(screen.getByTestId('time-clock-dial')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Hour' })).toHaveAttribute('aria-valuenow', '9');
+    expect(screen.getByRole('spinbutton', { name: 'Minute' })).toHaveAttribute(
+      'aria-valuenow',
+      '15',
+    );
   });
 });

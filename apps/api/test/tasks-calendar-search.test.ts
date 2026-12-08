@@ -1475,4 +1475,219 @@ describe('Tasks, Calendar, and FTS5 Search backend modules', () => {
     await Promise.all(waitUntilPromises);
     expect(notifySyncHint).toHaveBeenCalledWith(evt.syncSeq, 'calendar_event');
   });
+
+  it('includes recurring masters anchored before range in listEvents, filters ended UNTIL rules, and expands recurrences in getFreeBusy', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-recur', 'recur@cedar.local');
+    const calService = createCalendarService({
+      d1: h.d1,
+      now: () => new Date('2026-12-01T08:00:00.000Z'),
+    });
+
+    // Weekly Tuesday standup starting 2026-12-01 10:00..11:00Z, ongoing
+    const weeklyActive = await calService.createEvent('user-recur', {
+      title: 'Weekly Tuesday Standup',
+      startAt: '2026-12-01T10:00:00.000Z',
+      endAt: '2026-12-01T11:00:00.000Z',
+      timezone: 'UTC',
+      recurrenceRule: 'FREQ=WEEKLY;BYDAY=TU',
+    });
+
+    // Weekly Tuesday series that ENDED on Dec 8 -> must be excluded from Dec 14..21
+    const weeklyEnded = await calService.createEvent('user-recur', {
+      title: 'Ended Tuesday Sync',
+      startAt: '2026-12-01T14:00:00.000Z',
+      endAt: '2026-12-01T15:00:00.000Z',
+      timezone: 'UTC',
+      recurrenceRule: 'FREQ=WEEKLY;BYDAY=TU;UNTIL=20261208T235959Z',
+    });
+
+    // Single overlapping event on Dec 15 10:30..11:30Z to test free-busy merge with expanded recurrence
+    await calService.createEvent('user-recur', {
+      title: 'Client Follow-up',
+      startAt: '2026-12-15T10:30:00.000Z',
+      endAt: '2026-12-15T11:30:00.000Z',
+      timezone: 'UTC',
+    });
+
+    // Future week Dec 14..21 includes canonical master weeklyActive, excludes weeklyEnded
+    const futureWeek = await calService.listEvents('user-recur', {
+      from: '2026-12-14T00:00:00.000Z',
+      to: '2026-12-21T00:00:00.000Z',
+    });
+    expect(futureWeek.events.map((e) => e.id)).toContain(weeklyActive.id);
+    expect(futureWeek.events.map((e) => e.id)).not.toContain(weeklyEnded.id);
+    const masterRow = futureWeek.events.find((e) => e.id === weeklyActive.id);
+    expect(masterRow?.recurrenceRule).toBe('FREQ=WEEKLY;BYDAY=TU');
+    expect(masterRow?.startAt).toBe('2026-12-01T10:00:00.000Z');
+
+    // Window Wed-Thu (no Tuesday occurrence) excludes weeklyActive too
+    const wedThuOnly = await calService.listEvents('user-recur', {
+      from: '2026-12-16T00:00:00.000Z',
+      to: '2026-12-18T00:00:00.000Z',
+    });
+    expect(wedThuOnly.events.map((e) => e.id)).not.toContain(weeklyActive.id);
+
+    // getFreeBusy over two future weeks (Dec 14..28) expands Dec 15 (merged with 10:30..11:30 -> 10:00..11:30) and Dec 22 (10:00..11:00)
+    const freeBusy = await calService.getFreeBusy('user-recur', {
+      from: '2026-12-14T00:00:00.000Z',
+      to: '2026-12-28T00:00:00.000Z',
+    });
+    expect(freeBusy.slots).toEqual([
+      {
+        startAt: '2026-12-15T10:00:00.000Z',
+        endAt: '2026-12-15T11:30:00.000Z',
+        source: 'internal',
+      },
+      {
+        startAt: '2026-12-22T10:00:00.000Z',
+        endAt: '2026-12-22T11:00:00.000Z',
+        source: 'internal',
+      },
+    ]);
+  });
+
+  it('schedules, replaces, cancels, and restores exact notification_jobs for calendar event reminders with UserHubDO alarms', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-rem', 'rem@cedar.local');
+
+    const scheduleAlarm = vi.fn(async () => ({ scheduled: true as const, nextAlarmAtMs: null }));
+    const userHub = {
+      getByName: vi.fn(() => ({ scheduleAlarm })),
+    } as unknown as AppEnv['USER_HUB'];
+
+    const fixedNow = new Date('2026-12-10T09:00:00.000Z');
+    const calService = createCalendarService({
+      d1: h.d1,
+      userHub,
+      now: () => new Date(fixedNow.getTime()),
+    });
+
+    // 1. Create event starting at 10:00Z with 15 min reminder -> exact job at 09:45Z
+    const created = await calService.createEvent('user-rem', {
+      id: 'evt-rem-1',
+      title: 'Design review',
+      startAt: '2026-12-10T10:00:00.000Z',
+      endAt: '2026-12-10T11:00:00.000Z',
+      reminderMinutesBefore: 15,
+    });
+
+    const jobsAfterCreate = await h.d1
+      .prepare(
+        `SELECT id, kind, entity_type, entity_id, scheduled_for_utc, status, payload_json
+         FROM notification_jobs
+         WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-1'
+         ORDER BY created_at ASC`,
+      )
+      .all<{
+        id: string;
+        kind: string;
+        entity_type: string;
+        entity_id: string;
+        scheduled_for_utc: string;
+        status: string;
+        payload_json: string;
+      }>();
+    expect(jobsAfterCreate.results).toHaveLength(1);
+    expect(jobsAfterCreate.results[0]).toMatchObject({
+      kind: 'exact',
+      entity_type: 'calendar_event',
+      entity_id: 'evt-rem-1',
+      scheduled_for_utc: '2026-12-10T09:45:00.000Z',
+      status: 'pending',
+    });
+    const parsedPayload = JSON.parse(jobsAfterCreate.results[0]?.payload_json ?? '{}') as {
+      eventId?: string;
+      title?: string;
+      startAt?: string;
+    };
+    expect(parsedPayload.eventId).toBe('evt-rem-1');
+    expect(parsedPayload.title).toBe('Design review');
+    expect(parsedPayload.startAt).toBe('2026-12-10T10:00:00.000Z');
+    expect(scheduleAlarm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-rem',
+        kind: 'exact',
+        entityType: 'calendar_event',
+        entityId: 'evt-rem-1',
+        fireAtMs: Date.parse('2026-12-10T09:45:00.000Z'),
+      }),
+    );
+
+    // 2. Update event time + reminder -> old job cancelled, new job created
+    await calService.updateEvent('user-rem', created.id, {
+      title: 'Design review v2',
+      startAt: '2026-12-10T12:00:00.000Z',
+      endAt: '2026-12-10T13:00:00.000Z',
+      reminderMinutesBefore: 30,
+      expectedVersion: 1,
+    });
+
+    const jobsAfterUpdate = await h.d1
+      .prepare(
+        `SELECT status, scheduled_for_utc
+         FROM notification_jobs
+         WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-1'`,
+      )
+      .all<{ status: string; scheduled_for_utc: string }>();
+    expect(jobsAfterUpdate.results.filter((j) => j.status === 'cancelled')).toHaveLength(1);
+    expect(jobsAfterUpdate.results.filter((j) => j.status === 'pending')).toEqual([
+      { status: 'pending', scheduled_for_utc: '2026-12-10T11:30:00.000Z' },
+    ]);
+
+    // 3. Stale expectedVersion conflict leaves pending reminder untouched
+    await expect(
+      calService.updateEvent('user-rem', created.id, {
+        reminderMinutesBefore: null,
+        expectedVersion: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    const pendingAfterConflict = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-1' AND status = 'pending'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(pendingAfterConflict?.count ?? 0)).toBe(1);
+
+    // 4. Delete event -> cancels pending reminder
+    await calService.deleteEvent('user-rem', created.id);
+    const pendingAfterDelete = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-1' AND status = 'pending'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(pendingAfterDelete?.count ?? 0)).toBe(0);
+
+    // 5. Undo-delete restore re-enqueues exact reminder job
+    await calService.createEvent('user-rem', {
+      id: 'evt-rem-1',
+      title: 'Design review restored',
+      startAt: '2026-12-10T14:00:00.000Z',
+      endAt: '2026-12-10T15:00:00.000Z',
+      reminderMinutesBefore: 10,
+    });
+    const pendingAfterRestore = await h.d1
+      .prepare(
+        `SELECT scheduled_for_utc FROM notification_jobs WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-1' AND status = 'pending'`,
+      )
+      .all<{ scheduled_for_utc: string }>();
+    expect(pendingAfterRestore.results).toEqual([
+      { scheduled_for_utc: '2026-12-10T13:50:00.000Z' },
+    ]);
+
+    // 6. Past reminder time or cancelled status does not create pending job
+    await calService.createEvent('user-rem', {
+      id: 'evt-rem-past',
+      title: 'Already started',
+      startAt: '2026-12-10T09:05:00.000Z',
+      endAt: '2026-12-10T10:00:00.000Z',
+      reminderMinutesBefore: 15, // 08:50Z < 09:00Z now
+    });
+    const pastJobs = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-rem' AND entity_id = 'evt-rem-past' AND status = 'pending'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(pastJobs?.count ?? 0)).toBe(0);
+  });
 });

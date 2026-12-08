@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
+import { type GoogleCalendarAdapter, encryptSecretToken } from '../src/integrations/calendar';
 import {
   AccountError,
   type ExportAccountDataLimits,
@@ -133,14 +134,23 @@ function createPaginatedMockR2Bucket(options: MockR2Options = {}): {
 interface MockUserHubHandle {
   binding: AppEnv['USER_HUB'];
   getByName: ReturnType<typeof vi.fn>;
+  purgeAllState: ReturnType<typeof vi.fn>;
   cancelAllAlarms: ReturnType<typeof vi.fn>;
 }
 
 function createMockUserHub(opts?: {
+  exposePurgeAllState?: boolean;
   exposeCancelAllAlarms?: boolean;
   cancelError?: Error;
 }): MockUserHubHandle {
+  const exposePurge = opts?.exposePurgeAllState ?? true;
   const exposeCancel = opts?.exposeCancelAllAlarms ?? true;
+  const purgeAllState = vi.fn(async () => {
+    if (opts?.cancelError) {
+      throw opts.cancelError;
+    }
+    return { purged: true as const, closedWebSockets: 2, deletedAlarms: 2, deletedMeta: 2 };
+  });
   const cancelAllAlarms = vi.fn(async () => {
     if (opts?.cancelError) {
       throw opts.cancelError;
@@ -149,14 +159,10 @@ function createMockUserHub(opts?: {
   });
 
   const getByName = vi.fn((_name: string) => {
-    if (!exposeCancel) {
-      return {
-        notifySyncHint: vi.fn(async () => ({ delivered: 0, seq: 0 })),
-      };
-    }
     return {
       notifySyncHint: vi.fn(async () => ({ delivered: 0, seq: 0 })),
-      cancelAllAlarms,
+      ...(exposePurge ? { purgeAllState } : {}),
+      ...(exposeCancel ? { cancelAllAlarms } : {}),
     };
   });
 
@@ -164,7 +170,7 @@ function createMockUserHub(opts?: {
     getByName,
   } as unknown as AppEnv['USER_HUB'];
 
-  return { binding, getByName, cancelAllAlarms };
+  return { binding, getByName, purgeAllState, cancelAllAlarms };
 }
 
 async function seedFullUserData(
@@ -652,14 +658,19 @@ function createHarness(
     revokeCalendarToken?: RevokeCalendarTokenFn;
     exportLimits?: ExportAccountDataLimits;
     listPageSize?: number;
+    exposePurgeAllState?: boolean;
     exposeCancelAllAlarms?: boolean;
     cancelError?: Error;
+    googleAdapter?: GoogleCalendarAdapter;
+    fetch?: typeof fetch;
+    envOverrides?: Partial<AppEnv>;
   },
 ): AccountTestHarness {
   const d1 = createTestD1();
   openDbs.push(d1);
   const r2 = createPaginatedMockR2Bucket({ listPageSize: options?.listPageSize });
   const hub = createMockUserHub({
+    exposePurgeAllState: options?.exposePurgeAllState,
     exposeCancelAllAlarms: options?.exposeCancelAllAlarms,
     cancelError: options?.cancelError,
   });
@@ -683,6 +694,8 @@ function createHarness(
       now: getNow,
       revokeCalendarToken: options?.revokeCalendarToken,
       exportLimits: options?.exportLimits,
+      googleAdapter: options?.googleAdapter,
+      fetch: options?.fetch,
     }),
   );
 
@@ -693,6 +706,7 @@ function createHarness(
     API_URL: 'https://api.cedar.local',
     WEB_URL: 'https://app.cedar.local',
     BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
+    ...options?.envOverrides,
   } as unknown as AppEnv;
 
   return {
@@ -1020,7 +1034,7 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
       deleted: true,
       deletedAt: '2026-12-07T18:00:00.000Z',
       purgedR2Objects: 5,
-      revokedConnections: 2,
+      revokedConnections: 3,
     });
 
     // Verified multi-page pagination occurred for prefix `user-a/`
@@ -1028,16 +1042,17 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
     expect(userAPrefixCalls.length).toBeGreaterThanOrEqual(2);
     expect(userAPrefixCalls[1]?.cursor).toBeDefined();
 
-    // Verified calendar revocation called ONLY for user-a's 2 active connections
-    expect(revokeCalendarToken).toHaveBeenCalledTimes(2);
+    // Verified calendar revocation called for ALL non-deleted connections regardless of status
+    expect(revokeCalendarToken).toHaveBeenCalledTimes(3);
     expect(revokedCalls).toEqual([
       { access: 'enc-cal-access-1-user-a', refresh: 'enc-cal-refresh-1-user-a' },
       { access: 'enc-cal-access-2-user-a', refresh: null },
+      { access: 'enc-cal-disconnected-user-a', refresh: null },
     ]);
 
-    // Verified Durable Object alarm cancellation invoked for user-a
+    // Verified Durable Object full purgeAllState invoked for user-a
     expect(h.hub.getByName).toHaveBeenCalledWith('user-a');
-    expect(h.hub.cancelAllAlarms).toHaveBeenCalledTimes(1);
+    expect(h.hub.purgeAllState).toHaveBeenCalledTimes(1);
 
     // Verified ALL 23 user-scoped D1 tables + verification have 0 rows for user-a
     for (const table of USER_SCOPED_TABLES) {
@@ -1117,15 +1132,16 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
       now: () => new Date('2026-12-07T19:00:00.000Z'),
     });
 
-    // First revocation threw, second succeeded -> count is 1, and full purge completed!
+    // First revocation threw, remaining 2 non-deleted connections succeeded -> count is 2, and full purge completed!
     expect(result.deleted).toBe(true);
-    expect(result.revokedConnections).toBe(1);
+    expect(result.revokedConnections).toBe(2);
     expect(result.purgedR2Objects).toBe(2); // 1 from note_attachments + 1 under user-flaky/
     expect(await countUserRows(h.d1, 'user', 'user-flaky')).toBe(0);
     expect(h.r2.store.size).toBe(0);
 
-    // Also works cleanly when USER_HUB lacks cancelAllAlarms and revokeCalendarToken is omitted
+    // Also works cleanly when USER_HUB lacks purgeAllState & cancelAllAlarms and revokeCalendarToken is omitted
     const hMinimal = createHarness(openDbs, {
+      exposePurgeAllState: false,
       exposeCancelAllAlarms: false,
     });
     await seedFullUserData(hMinimal.d1, {
@@ -1384,5 +1400,176 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
     );
     expect(orphanBudgetResult.truncated).toBe(false);
     expect(JSON.stringify(orphanBudgetResult.bundle)).not.toContain('subtask-huge-orphan');
+  });
+
+  it('wipes verification rows by value = userId (reset-password / delete-account tokens) and stops Google watch channels (including needs_reauth/error & expired tokens) BEFORE revoking tokens', async () => {
+    const tokenKey = 'cedar-account-watch-test-encryption-key-32-chars';
+    const fixedNow = new Date('2026-12-08T12:00:00.000Z');
+    const callOrder: string[] = [];
+
+    const stopWatch = vi.fn(
+      async (
+        conn: { id: string; accessToken: string },
+        input: { channelId: string; resourceId: string },
+      ) => {
+        callOrder.push(`stopWatch:${conn.id}:${conn.accessToken}:${input.channelId}`);
+        if (conn.id === 'conn-error-watch') {
+          throw new Error('Google watch endpoint 500');
+        }
+      },
+    );
+    const revokeToken = vi.fn(async (token: string) => {
+      callOrder.push(`revokeToken:${token}`);
+    });
+    const mockGoogleAdapter = {
+      providerId: 'google' as const,
+      stopWatch,
+      revokeToken,
+    } as unknown as GoogleCalendarAdapter;
+
+    const refreshFetch = vi.fn(async () => {
+      callOrder.push('refreshToken');
+      return new Response(
+        JSON.stringify({
+          access_token: 'fresh-access-for-watch',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const h = createHarness(openDbs, {
+      fixedNow,
+      googleAdapter: mockGoogleAdapter,
+      fetch: refreshFetch,
+      envOverrides: {
+        TOKEN_ENCRYPTION_KEY: tokenKey,
+        GOOGLE_CLIENT_ID: 'google-client-id',
+        GOOGLE_CLIENT_SECRET: 'google-client-secret',
+      },
+    });
+
+    await seedFullUserData(h.d1, {
+      userId: 'user-gdpr',
+      email: 'gdpr@cedar.local',
+      name: 'GDPR User',
+      includeMultipleConnections: false,
+    });
+    await seedFullUserData(h.d1, {
+      userId: 'user-other',
+      email: 'other@cedar.local',
+      name: 'Other User',
+      includeMultipleConnections: false,
+    });
+
+    // Clear seeded default connection for user-gdpr and insert real AES-GCM encrypted Google connections
+    await h.d1
+      .prepare('DELETE FROM calendar_connections WHERE user_id = ?')
+      .bind('user-gdpr')
+      .run();
+
+    const iso = '2026-12-08T10:00:00.000Z';
+    const isoSecond = '2026-12-08T10:01:00.000Z';
+    const expiredIso = '2026-12-08T11:00:00.000Z';
+    const validIso = '2026-12-08T14:00:00.000Z';
+
+    const encExpiredAccess = await encryptSecretToken('stale-access-1', tokenKey);
+    const encRefresh1 = await encryptSecretToken('refresh-token-1', tokenKey);
+    const encValidAccess = await encryptSecretToken('valid-access-2', tokenKey);
+    const encRefresh2 = await encryptSecretToken('refresh-token-2', tokenKey);
+    const encSoftDeletedAccess = await encryptSecretToken('soft-deleted-access', tokenKey);
+
+    // 1. needs_reauth connection with expired access token + active watch channel -> refreshes token, stops watch, then revokes refresh token
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id,
+           access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, status, created_at, updated_at, deleted_at
+         ) VALUES ('conn-reauth-watch', 'user-gdpr', 'google', 'primary', ?, ?, ?, 'chan-reauth', 'res-reauth', 'needs_reauth', ?, ?, NULL)`,
+      )
+      .bind(encExpiredAccess, encRefresh1, expiredIso, iso, iso)
+      .run();
+
+    // 2. error connection with valid access token + active watch channel where stopWatch throws -> STILL revokes token!
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id,
+           access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, status, created_at, updated_at, deleted_at
+         ) VALUES ('conn-error-watch', 'user-gdpr', 'google', 'work', ?, ?, ?, 'chan-error', 'res-error', 'error', ?, ?, NULL)`,
+      )
+      .bind(encValidAccess, encRefresh2, validIso, isoSecond, isoSecond)
+      .run();
+
+    // 3. Soft-deleted connection should NOT be revoked again
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id,
+           access_token_encrypted, status, created_at, updated_at, deleted_at
+         ) VALUES ('conn-soft-del', 'user-gdpr', 'google', 'old', ?, 'disconnected', ?, ?, ?)`,
+      )
+      .bind(encSoftDeletedAccess, iso, iso, iso)
+      .run();
+
+    // Seed password-reset and delete-account verification rows keyed by value = userId (identifier != email)
+    const nowMs = fixedNow.getTime();
+    await h.d1
+      .prepare(
+        `INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at)
+         VALUES
+           ('verif-reset-gdpr', 'reset-password:tok-1', 'user-gdpr', ?, ?, ?),
+           ('verif-del-gdpr', 'delete-account:tok-2', 'user-gdpr', ?, ?, ?),
+           ('verif-reset-other', 'reset-password:tok-3', 'user-other', ?, ?, ?)`,
+      )
+      .bind(
+        nowMs + 3_600_000,
+        nowMs,
+        nowMs,
+        nowMs + 3_600_000,
+        nowMs,
+        nowMs,
+        nowMs + 3_600_000,
+        nowMs,
+        nowMs,
+      )
+      .run();
+
+    const res = await h.request('/v1/account', {
+      method: 'DELETE',
+      userId: 'user-gdpr',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    });
+    expect(res.status).toBe(200);
+    const result = AccountDeleteResultSchema.parse(await res.json());
+    expect(result.revokedConnections).toBe(2);
+
+    // Watch teardown occurred BEFORE token revocation for BOTH needs_reauth (with token refresh) and error connections
+    expect(callOrder).toEqual([
+      'refreshToken',
+      'stopWatch:conn-reauth-watch:fresh-access-for-watch:chan-reauth',
+      'revokeToken:refresh-token-1',
+      'stopWatch:conn-error-watch:valid-access-2:chan-error',
+      'revokeToken:refresh-token-2',
+    ]);
+    expect(h.hub.purgeAllState).toHaveBeenCalledTimes(1);
+
+    // ALL verification rows for user-gdpr (both identifier=email AND value=userId) were wiped
+    const gdprVerifs = await h.d1
+      .prepare('SELECT COUNT(*) AS count FROM verification WHERE identifier = ? OR value = ?')
+      .bind('gdpr@cedar.local', 'user-gdpr')
+      .first<{ count: number }>();
+    expect(Number(gdprVerifs?.count ?? 0)).toBe(0);
+
+    // Other user's verification rows (both email and value=user-other) remain intact
+    const otherVerifs = await h.d1
+      .prepare('SELECT COUNT(*) AS count FROM verification WHERE identifier = ? OR value = ?')
+      .bind('other@cedar.local', 'user-other')
+      .first<{ count: number }>();
+    expect(Number(otherVerifs?.count ?? 0)).toBe(2);
   });
 });

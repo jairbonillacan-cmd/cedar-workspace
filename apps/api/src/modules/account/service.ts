@@ -100,9 +100,23 @@ export interface ExportAccountDataResult {
   truncated: boolean;
 }
 
+export interface CalendarConnectionForRevocation {
+  id: string;
+  userId: string;
+  providerId: 'google' | 'apple' | 'outlook';
+  externalCalendarId: string;
+  accessTokenEncrypted: string;
+  refreshTokenEncrypted: string | null;
+  tokenExpiresAt: string | null;
+  watchChannelId: string | null;
+  watchResourceId: string | null;
+  status: 'active' | 'needs_reauth' | 'disconnected' | 'error';
+}
+
 export type RevokeCalendarTokenFn = (
   accessTokenEncrypted: string,
   refreshTokenEncrypted: string | null,
+  connection?: CalendarConnectionForRevocation,
 ) => Promise<void>;
 
 export interface DeleteAccountCascadeOptions {
@@ -294,7 +308,7 @@ async function collectR2KeysByPrefix(
   }
 }
 
-async function cancelUserHubAlarmsBestEffort(
+async function purgeUserHubBestEffort(
   userHub: AppEnv['USER_HUB'] | undefined,
   userId: string,
 ): Promise<void> {
@@ -306,6 +320,11 @@ async function cancelUserHubAlarmsBestEffort(
       typeof userHub.getByName === 'function'
         ? userHub.getByName(userId)
         : userHub.get(userHub.idFromName(userId));
+    const purgeMethod: unknown = Reflect.get(stub, 'purgeAllState');
+    if (typeof purgeMethod === 'function') {
+      await Promise.resolve(Reflect.apply(purgeMethod, stub, []));
+      return;
+    }
     const cancelMethod: unknown = Reflect.get(stub, 'cancelAllAlarms');
     if (typeof cancelMethod === 'function') {
       await Promise.resolve(Reflect.apply(cancelMethod, stub, []));
@@ -315,7 +334,7 @@ async function cancelUserHubAlarmsBestEffort(
       await Promise.resolve(Reflect.apply(closeSocketsMethod, stub, ['Account deleted', 4401]));
     }
   } catch {
-    // Best-effort alarm & socket teardown: never block cascade account deletion if DO is unreachable.
+    // Best-effort DO purge & socket teardown: never block cascade account deletion if DO is unreachable.
   }
 }
 
@@ -684,10 +703,10 @@ export async function exportAccountData(
 
 /**
  * Executes a full GDPR cascade deletion strictly scoped to `userId`:
- * 1. Collects all R2 media keys (from `note_attachments` + `${userId}/` & `users/${userId}/`) and active calendar tokens.
+ * 1. Collects all R2 media keys (from `note_attachments` + `${userId}/` & `users/${userId}/`) and non-deleted calendar connections (regardless of status).
  * 2. Atomically deletes all user-scoped D1 rows in safe foreign-key order (including FTS5 & BetterAuth tables) BEFORE purging R2 media.
- * 3. Best-effort revokes active external calendar connections via optional `revokeCalendarToken`.
- * 4. Best-effort cancels Durable Object alarms and closes WebSockets (`4401`) on `env.USER_HUB`.
+ * 3. Best-effort stops watch channels and revokes external calendar connections via optional `revokeCalendarToken`.
+ * 4. Best-effort purges Durable Object state (`purgeAllState()` — closing WebSockets `4401`, deleting DO alarm & SQLite tables) on `env.USER_HUB`.
  * 5. Best-effort purges all collected R2 media objects so a transient R2 error never destroys media while the account still exists.
  */
 export async function deleteAccountCascade(
@@ -708,25 +727,28 @@ export async function deleteAccountCascade(
     .where(eq(userTable.id, userId))
     .limit(1);
 
-  // Step 1: Collect R2 keys and active calendar connections BEFORE mutating D1.
-  const [attachmentRows, activeConnections] = await Promise.all([
+  // Step 1: Collect R2 keys and ALL non-deleted calendar connections (regardless of status) BEFORE mutating D1.
+  const [attachmentRows, calendarConnectionRows] = await Promise.all([
     db
       .select({ r2Key: noteAttachments.r2Key })
       .from(noteAttachments)
       .where(eq(noteAttachments.userId, userId)),
     db
       .select({
+        id: calendarConnections.id,
+        userId: calendarConnections.userId,
+        providerId: calendarConnections.providerId,
+        externalCalendarId: calendarConnections.externalCalendarId,
         accessTokenEncrypted: calendarConnections.accessTokenEncrypted,
         refreshTokenEncrypted: calendarConnections.refreshTokenEncrypted,
+        tokenExpiresAt: calendarConnections.tokenExpiresAt,
+        watchChannelId: calendarConnections.watchChannelId,
+        watchResourceId: calendarConnections.watchResourceId,
+        status: calendarConnections.status,
       })
       .from(calendarConnections)
-      .where(
-        and(
-          eq(calendarConnections.userId, userId),
-          eq(calendarConnections.status, 'active'),
-          isNull(calendarConnections.deletedAt),
-        ),
-      ),
+      .where(and(eq(calendarConnections.userId, userId), isNull(calendarConnections.deletedAt)))
+      .orderBy(asc(calendarConnections.createdAt), asc(calendarConnections.id)),
   ]);
 
   const keysToDelete = new Set<string>();
@@ -781,22 +803,31 @@ export async function deleteAccountCascade(
 
   if (userRow?.email) {
     deleteStatements.push(
-      env.DB.prepare('DELETE FROM verification WHERE identifier = ?').bind(userRow.email),
+      env.DB.prepare('DELETE FROM verification WHERE identifier = ? OR value = ?').bind(
+        userRow.email,
+        userId,
+      ),
     );
+  } else {
+    deleteStatements.push(env.DB.prepare('DELETE FROM verification WHERE value = ?').bind(userId));
   }
 
   deleteStatements.push(env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId));
 
   await env.DB.batch(deleteStatements);
 
-  // Step 3: Best-effort revoke active calendar OAuth tokens.
+  // Step 3: Best-effort stop watch channels and revoke calendar OAuth tokens for all non-deleted connections.
   let revokedConnections = 0;
   if (options.revokeCalendarToken) {
-    for (const connection of activeConnections) {
+    for (const connection of calendarConnectionRows) {
+      if (!connection.accessTokenEncrypted && !connection.refreshTokenEncrypted) {
+        continue;
+      }
       try {
         await options.revokeCalendarToken(
           connection.accessTokenEncrypted,
           connection.refreshTokenEncrypted,
+          connection,
         );
         revokedConnections += 1;
       } catch {
@@ -805,8 +836,8 @@ export async function deleteAccountCascade(
     }
   }
 
-  // Step 4: Best-effort cancel scheduled Durable Object alarms & close WebSockets for `userId`.
-  await cancelUserHubAlarmsBestEffort(env.USER_HUB, userId);
+  // Step 4: Best-effort purge Durable Object state (close sockets, delete alarm & SQLite tables) for `userId`.
+  await purgeUserHubBestEffort(env.USER_HUB, userId);
 
   // Step 5: Best-effort purge all collected R2 objects owned by `userId`.
   let purgedR2Objects = 0;

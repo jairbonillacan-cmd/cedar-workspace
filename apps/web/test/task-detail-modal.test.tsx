@@ -1,7 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { type ReactNode, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaskDetailModal } from '../src/features/notes/TaskDetailModal';
 import type { WorkspaceTaskItem } from '../src/features/notes/useWorkspaceTasks';
+import { useInertBackground } from '../src/lib/modal-inert';
+import { RouterProvider, useRouter } from '../src/lib/router';
 
 function makeTask(overrides: Partial<WorkspaceTaskItem> = {}): WorkspaceTaskItem {
   const now = '2026-12-08T10:00:00.000Z';
@@ -314,5 +317,194 @@ describe('TaskDetailModal accessibility hardening & quick-postpone', () => {
     expect(onPostponeTask).toHaveBeenCalledTimes(1);
     expect(onPostponeTask.mock.calls[0]?.[1]).toBe('next_week');
     expect(onPostponeTask.mock.calls[0]?.[2]?.dueTime).toBe('09:00');
+  });
+
+  it('renders source-note provenance card with quote and navigates to /notes?note=<id> while closing modal', () => {
+    const onClose = vi.fn();
+
+    function LocationProbe(): ReactNode {
+      const router = useRouter();
+      return (
+        <span data-testid="modal-router-loc">
+          {router.pathname}
+          {router.search}
+        </span>
+      );
+    }
+
+    const { rerender } = render(
+      <RouterProvider initialUrl="/tasks">
+        <TaskDetailModal
+          task={makeTask({
+            id: 'task-with-note',
+            noteId: 'note-origin/42',
+            sourceQuote: 'Enviar contrato revisado antes del jueves',
+          })}
+          locale="es"
+          onClose={onClose}
+          onUpdateTask={vi.fn()}
+          onToggleSubtask={vi.fn()}
+          onAddSubtask={vi.fn()}
+          onArchiveTask={vi.fn()}
+          onDeleteTask={vi.fn()}
+        />
+        <LocationProbe />
+      </RouterProvider>,
+    );
+
+    const sourceCard = screen.getByTestId('task-detail-source-note');
+    expect(within(sourceCard).getByText('Nota de origen')).toBeInTheDocument();
+    expect(
+      within(sourceCard).getByText(/Enviar contrato revisado antes del jueves/),
+    ).toBeInTheDocument();
+
+    const link = within(sourceCard).getByRole('link', { name: /Ver nota de origen/i });
+    expect(link).toHaveAttribute('href', '/notes?note=note-origin%2F42');
+
+    fireEvent.click(link);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('modal-router-loc')).toHaveTextContent(
+      '/notes?note=note-origin%2F42',
+    );
+
+    // When task.noteId is null, the provenance card is not rendered
+    rerender(
+      <RouterProvider initialUrl="/tasks">
+        <TaskDetailModal
+          task={makeTask({ id: 'task-no-note', noteId: null, sourceQuote: null })}
+          locale="en"
+          onClose={vi.fn()}
+          onUpdateTask={vi.fn()}
+          onToggleSubtask={vi.fn()}
+          onAddSubtask={vi.fn()}
+          onArchiveTask={vi.fn()}
+          onDeleteTask={vi.fn()}
+        />
+        <LocationProbe />
+      </RouterProvider>,
+    );
+    expect(screen.queryByTestId('task-detail-source-note')).not.toBeInTheDocument();
+  });
+
+  it('unifies background inert locking with useInertBackground across overlapping overlays without legacy attribute collisions', () => {
+    const bgSibling = document.createElement('main');
+    bgSibling.id = 'shared-bg';
+    document.body.appendChild(bgSibling);
+
+    const radixPortal = document.createElement('div');
+    radixPortal.setAttribute('data-radix-portal', '');
+    document.body.appendChild(radixPortal);
+
+    function PeerModal({ active }: { readonly active: boolean }): ReactNode {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useInertBackground(active, ref);
+      return active ? <div ref={ref} data-testid="peer-modal" /> : null;
+    }
+
+    const peer = render(<PeerModal active />);
+    expect(bgSibling).toHaveAttribute('data-cedar-inert-count', '1');
+    expect(bgSibling).not.toHaveAttribute('data-cedar-prev-inert');
+    expect(radixPortal).not.toHaveAttribute('inert');
+
+    const modal = render(
+      <TaskDetailModal
+        task={makeTask({ id: 'task-inert-shared' })}
+        locale="es"
+        onClose={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onToggleSubtask={vi.fn()}
+        onAddSubtask={vi.fn()}
+        onArchiveTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+      />,
+    );
+
+    expect(bgSibling).toHaveAttribute('data-cedar-inert-count', '2');
+    expect(bgSibling).not.toHaveAttribute('data-cedar-prev-inert');
+    expect(bgSibling).not.toHaveAttribute('data-cedar-prev-aria-hidden');
+    expect(radixPortal).not.toHaveAttribute('inert');
+
+    // Close peer first (out-of-order close), then close TaskDetailModal -> restores cleanly
+    peer.rerender(<PeerModal active={false} />);
+    expect(bgSibling).toHaveAttribute('data-cedar-inert-count', '1');
+    expect(bgSibling).toHaveAttribute('inert');
+
+    modal.unmount();
+    expect(bgSibling).not.toHaveAttribute('data-cedar-inert-count');
+    expect(bgSibling).not.toHaveAttribute('inert');
+    expect(bgSibling).not.toHaveAttribute('aria-hidden');
+  });
+
+  it('provides accessible ArrowUp/ArrowDown subtask reordering controls updating subtask order cleanly', () => {
+    const onUpdateTask = vi.fn();
+    const onReorderSubtasks = vi.fn();
+    const subtasks = [
+      { id: 'sub-a', title: 'Paso uno', completed: false },
+      { id: 'sub-b', title: 'Paso dos', completed: true },
+      { id: 'sub-c', title: 'Paso tres', completed: false },
+    ];
+
+    const { rerender } = render(
+      <TaskDetailModal
+        task={makeTask({ id: 'task-reorder', subtasks })}
+        locale="es"
+        onClose={vi.fn()}
+        onUpdateTask={onUpdateTask}
+        onReorderSubtasks={onReorderSubtasks}
+        onToggleSubtask={vi.fn()}
+        onAddSubtask={vi.fn()}
+        onArchiveTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+      />,
+    );
+
+    const inspector = screen.getByTestId('task-detail-modal');
+    const upFirst = within(inspector).getByRole('button', {
+      name: 'Mover subtarea arriba: Paso uno',
+    });
+    const downFirst = within(inspector).getByRole('button', {
+      name: 'Mover subtarea abajo: Paso uno',
+    });
+    const upSecond = within(inspector).getByRole('button', {
+      name: 'Mover subtarea arriba: Paso dos',
+    });
+    const downLast = within(inspector).getByRole('button', {
+      name: 'Mover subtarea abajo: Paso tres',
+    });
+
+    expect(upFirst).toBeDisabled();
+    expect(downFirst).not.toBeDisabled();
+    expect(upSecond).not.toBeDisabled();
+    expect(downLast).toBeDisabled();
+
+    // Move second subtask up -> [sub-b, sub-a, sub-c]
+    fireEvent.click(upSecond);
+    expect(onReorderSubtasks).toHaveBeenCalledWith('task-reorder', [
+      subtasks[1],
+      subtasks[0],
+      subtasks[2],
+    ]);
+
+    // When onReorderSubtasks is omitted, falls back cleanly to onUpdateTask({ subtasks })
+    rerender(
+      <TaskDetailModal
+        task={makeTask({ id: 'task-reorder', subtasks })}
+        locale="en"
+        onClose={vi.fn()}
+        onUpdateTask={onUpdateTask}
+        onToggleSubtask={vi.fn()}
+        onAddSubtask={vi.fn()}
+        onArchiveTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+      />,
+    );
+
+    const moveFirstDownEn = within(screen.getByTestId('task-detail-modal')).getByRole('button', {
+      name: 'Move subtask down: Paso uno',
+    });
+    fireEvent.click(moveFirstDownEn);
+    expect(onUpdateTask).toHaveBeenCalledWith('task-reorder', {
+      subtasks: [subtasks[1], subtasks[0], subtasks[2]],
+    });
   });
 });

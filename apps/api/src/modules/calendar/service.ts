@@ -8,12 +8,20 @@ import {
   type FreeBusySlot,
   IdSchema,
   IsoDateTimeSchema,
+  expandRecurrenceWindow,
+  isRecurrenceRuleEndedBefore,
+  parseRecurrenceRule,
 } from '@cedar/domain';
-import { and, asc, eq, gt, isNull, lt } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { type CedarDb, createDb } from '../../db/client';
 import { calendarEvents } from '../../db/schema';
+import type { AppEnv } from '../../env';
+import {
+  buildCalendarReminderJobStatements,
+  scheduleHubAlarmBestEffort,
+} from '../notifications/service';
 
 export class CalendarError extends Error {
   readonly code: ApiErrorCode;
@@ -36,6 +44,7 @@ export class CalendarError extends Error {
 
 export interface CalendarServiceDeps {
   d1: D1Database;
+  userHub?: AppEnv['USER_HUB'];
   now?: () => Date;
 }
 
@@ -278,11 +287,13 @@ export function mergeBusySlots(intervals: readonly BusyIntervalInput[]): FreeBus
 export class CalendarService {
   private readonly d1: D1Database;
   private readonly db: CedarDb;
+  private readonly userHub: AppEnv['USER_HUB'] | undefined;
   private readonly now: () => Date;
 
   constructor(deps: CalendarServiceDeps) {
     this.d1 = deps.d1;
     this.db = createDb(deps.d1);
+    this.userHub = deps.userHub;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -313,21 +324,95 @@ export class CalendarService {
 
     const conditions = [eq(calendarEvents.userId, userId), isNull(calendarEvents.deletedAt)];
     if (fromUtc !== undefined) {
-      conditions.push(gt(calendarEvents.endAt, fromUtc));
+      const fromFilter = or(
+        gt(calendarEvents.endAt, fromUtc),
+        isNotNull(calendarEvents.recurrenceRule),
+      );
+      if (fromFilter) {
+        conditions.push(fromFilter);
+      }
     }
     if (toUtc !== undefined) {
       conditions.push(lt(calendarEvents.startAt, toUtc));
     }
+
+    const queryLimit =
+      fromUtc !== undefined ? Math.max(rawLimit, MAX_LIST_EVENTS_LIMIT * 2) : rawLimit;
 
     const rows = await this.db
       .select()
       .from(calendarEvents)
       .where(and(...conditions))
       .orderBy(asc(calendarEvents.startAt), asc(calendarEvents.endAt), asc(calendarEvents.id))
-      .limit(rawLimit);
+      .limit(queryLimit);
+
+    if (fromUtc === undefined) {
+      return {
+        events: rows.map(mapDrizzleEventRow),
+      };
+    }
+
+    const fromMs = Date.parse(fromUtc);
+    const filtered: CalendarEvent[] = [];
+    for (const row of rows) {
+      if (row.endAt > fromUtc) {
+        filtered.push(mapDrizzleEventRow(row));
+      } else if (row.recurrenceRule !== null && row.recurrenceRule.trim().length > 0) {
+        const durationMs = Math.max(0, Date.parse(row.endAt) - Date.parse(row.startAt));
+        const endedThresholdIso = new Date(fromMs - durationMs).toISOString();
+        if (isRecurrenceRuleEndedBefore(row.recurrenceRule, endedThresholdIso)) {
+          continue;
+        }
+        if (toUtc !== undefined) {
+          const instances = expandRecurrenceWindow({
+            startAt: row.startAt,
+            endAt: row.endAt,
+            recurrenceRule: row.recurrenceRule,
+            windowStart: fromUtc,
+            windowEnd: toUtc,
+            timezone: row.timezone,
+            allDay: row.allDay,
+            maxInstances: 1,
+          });
+          if (instances.length === 0) {
+            continue;
+          }
+          filtered.push(mapDrizzleEventRow(row));
+        } else {
+          const parsedRule = parseRecurrenceRule(row.recurrenceRule);
+          if (!parsedRule) {
+            continue;
+          }
+          if (parsedRule.untilMs !== undefined || parsedRule.count !== undefined) {
+            const probeEndMs =
+              parsedRule.untilMs !== undefined
+                ? Math.max(fromMs + 86_400_000, parsedRule.untilMs + 2 * 86_400_000)
+                : fromMs + 10 * 366 * 86_400_000;
+            const instances = expandRecurrenceWindow({
+              startAt: row.startAt,
+              endAt: row.endAt,
+              recurrenceRule: row.recurrenceRule,
+              windowStart: fromUtc,
+              windowEnd: new Date(probeEndMs).toISOString(),
+              timezone: row.timezone,
+              allDay: row.allDay,
+              maxInstances: 1,
+            });
+            if (instances.length === 0) {
+              continue;
+            }
+          }
+          filtered.push(mapDrizzleEventRow(row));
+        }
+      }
+
+      if (filtered.length >= rawLimit) {
+        break;
+      }
+    }
 
     return {
-      events: rows.map(mapDrizzleEventRow),
+      events: filtered,
     };
   }
 
@@ -383,7 +468,8 @@ export class CalendarService {
       await this.assertOwnedNote(userId, sourceNoteId);
     }
 
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
     const description = input.description ?? null;
     const allDay = input.allDay ?? false;
     const timezone = input.timezone ?? 'UTC';
@@ -394,20 +480,39 @@ export class CalendarService {
     const reminderMinutesBefore = input.reminderMinutesBefore ?? null;
 
     if (restoringSoftDeleted) {
+      const restoreGuardSql =
+        'EXISTS (SELECT 1 FROM calendar_events WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL)';
+      const restoreGuardParams = [eventId, userId] as const;
+      const reminderPlan = buildCalendarReminderJobStatements(
+        this.d1,
+        {
+          userId,
+          eventId,
+          title: input.title,
+          startAt,
+          status,
+          reminderMinutesBefore,
+          deletedAt: null,
+          now: nowDate,
+        },
+        { sql: restoreGuardSql, params: restoreGuardParams },
+      );
+
       const restoreStatements: D1PreparedStatement[] = [
         this.d1
           .prepare(
             `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
              SELECT ?, 1, ?
-             WHERE EXISTS (
-               SELECT 1 FROM calendar_events
-               WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL
-             )
+             WHERE ${restoreGuardSql}
              ON CONFLICT(user_id) DO UPDATE SET
                current_seq = user_sync_cursors.current_seq + 1,
                updated_at = excluded.updated_at`,
           )
-          .bind(userId, nowIso, eventId, userId),
+          .bind(userId, nowIso, ...restoreGuardParams),
+        ...reminderPlan.statements,
+      ];
+      const restoreUpdateIndex = restoreStatements.length;
+      restoreStatements.push(
         this.d1
           .prepare(
             `UPDATE calendar_events
@@ -453,10 +558,12 @@ export class CalendarService {
             eventId,
             userId,
           ),
-      ];
+      );
 
       const restoreResults = await this.d1.batch(restoreStatements);
-      const restoredRow = restoreResults[1]?.results[0] as RawCalendarEventRow | undefined;
+      const restoredRow = restoreResults[restoreUpdateIndex]?.results[0] as
+        | RawCalendarEventRow
+        | undefined;
       if (!restoredRow) {
         throw new CalendarError('CONFLICT', 409, 'A calendar event with this id already exists');
       }
@@ -471,8 +578,31 @@ export class CalendarService {
       );
       await this.d1.batch(ftsStatements);
 
+      if (reminderPlan.scheduledJob !== null) {
+        await scheduleHubAlarmBestEffort(this.userHub, {
+          id: reminderPlan.scheduledJob.id,
+          userId,
+          kind: 'exact',
+          entityType: 'calendar_event',
+          entityId: eventId,
+          fireAtMs: reminderPlan.scheduledJob.fireAtMs,
+          payloadJson: reminderPlan.scheduledJob.payloadJson,
+        });
+      }
+
       return mapRawEventRow(restoredRow);
     }
+
+    const reminderPlan = buildCalendarReminderJobStatements(this.d1, {
+      userId,
+      eventId,
+      title: input.title,
+      startAt,
+      status,
+      reminderMinutesBefore,
+      deletedAt: null,
+      now: nowDate,
+    });
 
     const statements: D1PreparedStatement[] = [
       this.prepareBumpSyncCursor(userId, nowIso),
@@ -528,11 +658,24 @@ export class CalendarService {
       input.title,
       buildEventFtsBody(description, location, sourceQuote),
     );
+    statements.push(...reminderPlan.statements);
 
     const results = await this.d1.batch(statements);
     const insertedRow = results[1]?.results[0] as RawCalendarEventRow | undefined;
     if (!insertedRow) {
       throw new CalendarError('INTERNAL_ERROR', 500, 'Failed to create calendar event');
+    }
+
+    if (reminderPlan.scheduledJob !== null) {
+      await scheduleHubAlarmBestEffort(this.userHub, {
+        id: reminderPlan.scheduledJob.id,
+        userId,
+        kind: 'exact',
+        entityType: 'calendar_event',
+        entityId: eventId,
+        fireAtMs: reminderPlan.scheduledJob.fireAtMs,
+        payloadJson: reminderPlan.scheduledJob.payloadJson,
+      });
     }
 
     return mapRawEventRow(insertedRow);
@@ -591,7 +734,8 @@ export class CalendarService {
       await this.assertOwnedNote(userId, nextSourceNoteId);
     }
 
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
     const nextTitle = input.title !== undefined ? input.title : existing.title;
     const nextDescription =
       input.description !== undefined ? input.description : existing.description;
@@ -617,6 +761,21 @@ export class CalendarService {
         ? [eventId, userId, input.expectedVersion]
         : [eventId, userId];
 
+    const reminderPlan = buildCalendarReminderJobStatements(
+      this.d1,
+      {
+        userId,
+        eventId,
+        title: nextTitle,
+        startAt: nextStartAt,
+        status: nextStatus,
+        reminderMinutesBefore: nextReminderMinutesBefore,
+        deletedAt: null,
+        now: nowDate,
+      },
+      { sql: eventGuardSql, params: eventGuardParams },
+    );
+
     const statements: D1PreparedStatement[] = [
       this.d1
         .prepare(
@@ -628,8 +787,10 @@ export class CalendarService {
              updated_at = excluded.updated_at`,
         )
         .bind(userId, nowIso, ...eventGuardParams),
+      ...reminderPlan.statements,
     ];
 
+    const updateResultIndex = statements.length;
     if (input.expectedVersion !== undefined) {
       statements.push(
         this.d1
@@ -728,7 +889,7 @@ export class CalendarService {
     }
 
     const results = await this.d1.batch(statements);
-    const updatedRow = results[1]?.results[0] as RawCalendarEventRow | undefined;
+    const updatedRow = results[updateResultIndex]?.results[0] as RawCalendarEventRow | undefined;
     if (!updatedRow) {
       throw new CalendarError(
         input.expectedVersion !== undefined ? 'CONFLICT' : 'NOT_FOUND',
@@ -748,6 +909,18 @@ export class CalendarService {
       buildEventFtsBody(updatedRow.description, updatedRow.location, updatedRow.source_quote),
     );
     await this.d1.batch(ftsStatements);
+
+    if (reminderPlan.scheduledJob !== null) {
+      await scheduleHubAlarmBestEffort(this.userHub, {
+        id: reminderPlan.scheduledJob.id,
+        userId,
+        kind: 'exact',
+        entityType: 'calendar_event',
+        entityId: eventId,
+        fireAtMs: reminderPlan.scheduledJob.fireAtMs,
+        payloadJson: reminderPlan.scheduledJob.payloadJson,
+      });
+    }
 
     return mapRawEventRow(updatedRow);
   }
@@ -769,7 +942,18 @@ export class CalendarService {
       throw new CalendarError('NOT_FOUND', 404, 'Calendar event not found');
     }
 
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const cancelReminderPlan = buildCalendarReminderJobStatements(this.d1, {
+      userId,
+      eventId,
+      title: '',
+      startAt: nowIso,
+      status: 'cancelled',
+      reminderMinutesBefore: null,
+      deletedAt: nowIso,
+      now: nowDate,
+    });
     const statements: D1PreparedStatement[] = [
       this.prepareBumpSyncCursor(userId, nowIso),
       this.d1
@@ -786,6 +970,7 @@ export class CalendarService {
       this.d1
         .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
         .bind(eventId, userId, 'event'),
+      ...cancelReminderPlan.statements,
     ];
 
     const results = await this.d1.batch(statements);
@@ -817,6 +1002,9 @@ export class CalendarService {
         endAt: calendarEvents.endAt,
         providerId: calendarEvents.providerId,
         connectionId: calendarEvents.connectionId,
+        recurrenceRule: calendarEvents.recurrenceRule,
+        timezone: calendarEvents.timezone,
+        allDay: calendarEvents.allDay,
       })
       .from(calendarEvents)
       .where(
@@ -825,21 +1013,52 @@ export class CalendarService {
           isNull(calendarEvents.deletedAt),
           eq(calendarEvents.status, 'confirmed'),
           lt(calendarEvents.startAt, toUtc),
-          gt(calendarEvents.endAt, fromUtc),
+          or(gt(calendarEvents.endAt, fromUtc), isNotNull(calendarEvents.recurrenceRule)),
         ),
       )
       .orderBy(asc(calendarEvents.startAt), asc(calendarEvents.endAt));
 
     const clampedIntervals: BusyIntervalInput[] = [];
     for (const row of rows) {
-      const clampedStart = Math.max(fromMs, new Date(row.startAt).getTime());
-      const clampedEnd = Math.min(toMs, new Date(row.endAt).getTime());
-      if (clampedEnd > clampedStart) {
-        clampedIntervals.push({
-          startMs: clampedStart,
-          endMs: clampedEnd,
-          source: row.providerId !== null || row.connectionId !== null ? 'external' : 'internal',
+      const source: 'internal' | 'external' =
+        row.providerId !== null || row.connectionId !== null ? 'external' : 'internal';
+
+      if (row.recurrenceRule !== null && row.recurrenceRule.trim().length > 0) {
+        const durationMs = Math.max(0, Date.parse(row.endAt) - Date.parse(row.startAt));
+        const endedThresholdIso = new Date(fromMs - durationMs).toISOString();
+        if (isRecurrenceRuleEndedBefore(row.recurrenceRule, endedThresholdIso)) {
+          continue;
+        }
+        const instances = expandRecurrenceWindow({
+          startAt: row.startAt,
+          endAt: row.endAt,
+          recurrenceRule: row.recurrenceRule,
+          windowStart: fromUtc,
+          windowEnd: toUtc,
+          timezone: row.timezone,
+          allDay: row.allDay,
         });
+        for (const inst of instances) {
+          const clampedStart = Math.max(fromMs, Date.parse(inst.startAt));
+          const clampedEnd = Math.min(toMs, Date.parse(inst.endAt));
+          if (clampedEnd > clampedStart) {
+            clampedIntervals.push({
+              startMs: clampedStart,
+              endMs: clampedEnd,
+              source,
+            });
+          }
+        }
+      } else {
+        const clampedStart = Math.max(fromMs, new Date(row.startAt).getTime());
+        const clampedEnd = Math.min(toMs, new Date(row.endAt).getTime());
+        if (clampedEnd > clampedStart) {
+          clampedIntervals.push({
+            startMs: clampedStart,
+            endMs: clampedEnd,
+            source,
+          });
+        }
       }
     }
 

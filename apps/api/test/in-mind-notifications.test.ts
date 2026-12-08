@@ -28,13 +28,17 @@ import {
   base64UrlEncode,
   computeNextBackoffDays,
   createNotificationsRoutes,
+  createNotificationsService,
   createVapidJwt,
+  getLocalDayBoundsUtc,
   isWithinQuietHours,
   nextActiveTimeAfterQuietHours,
   processDueJobsForUser,
   reconcileDueNotificationJobs,
   sendWebPushNotification,
 } from '../src/modules/notifications';
+import { zonedWallClockToUtc } from '../src/modules/notifications/service';
+import { MAX_WEB_PUSH_PAYLOAD_BYTES } from '../src/modules/notifications/web-push';
 
 vi.mock('cloudflare:workers', () => {
   class MockDurableObject<TEnv = unknown> {
@@ -1153,16 +1157,19 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
     });
 
     // Register & upsert push subscription
+    const deviceKeys1 = await generateTestSubscriberKeys();
+    const deviceKeys2 = await generateTestSubscriberKeys();
     const sub1Res = await h.request('/v1/notifications/push-subscriptions', {
       method: 'POST',
       userId: 'user-p',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         endpoint: 'https://push.example.test/device-1',
-        p256dh: 'p256dh-placeholder-key-value-1',
-        auth: 'auth-secret-1',
+        p256dh: deviceKeys1.p256dh,
+        auth: deviceKeys1.auth,
       }),
     });
+    expect(sub1Res.status).toBe(201);
     const sub1 = PushSubscriptionSummarySchema.parse(await sub1Res.json());
 
     const sub1UpsertRes = await h.request('/v1/notifications/push-subscriptions', {
@@ -1171,10 +1178,11 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         endpoint: 'https://push.example.test/device-1',
-        p256dh: 'p256dh-placeholder-key-value-2',
-        auth: 'auth-secret-2',
+        p256dh: deviceKeys2.p256dh,
+        auth: deviceKeys2.auth,
       }),
     });
+    expect(sub1UpsertRes.status).toBe(201);
     const sub1Upserted = PushSubscriptionSummarySchema.parse(await sub1UpsertRes.json());
     expect(sub1Upserted.id).toBe(sub1.id);
 
@@ -1797,5 +1805,336 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       new Date('2026-12-07T10:10:00.000Z'),
     );
     expect(secondPass).toEqual({ usersChecked: 1, processed: 1, deferred: 0 });
+  });
+
+  it('schedules daily_digest on updatePreferences, delivers localized digest with real counts, and atomically schedules next local day', async () => {
+    const vapid = await generateTestVapidKeys();
+    const subscriber = await generateTestSubscriberKeys();
+    // 2026-12-07 13:00Z = 07:00 America/Mexico_City (before 08:00 digest time)
+    const initialNow = new Date('2026-12-07T13:00:00.000Z');
+    const h = createHarness(openDbs, {
+      initialNow,
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+    });
+    await seedUser(h.d1, 'user-digest', 'digest@cedar.local', {
+      locale: 'en',
+      timezone: 'America/Mexico_City',
+    });
+
+    // Enable morning digest at 08:00 America/Mexico_City via NotificationsService (with hub)
+    const notifService = createNotificationsService({
+      d1: h.d1,
+      userHub: h.hub.binding,
+      now: () => new Date(initialNow.getTime()),
+    });
+    await notifService.updatePreferences('user-digest', {
+      morningDigestTime: '08:00',
+      morningDigestEmailEnabled: true,
+    });
+
+    // Pending daily_digest job enqueued for today 08:00 MX = 2026-12-07T14:00:00.000Z
+    const scheduledJobs = await h.d1
+      .prepare(
+        `SELECT id, kind, scheduled_for_utc, status FROM notification_jobs WHERE user_id = 'user-digest' AND kind = 'daily_digest'`,
+      )
+      .all<{ id: string; kind: string; scheduled_for_utc: string; status: string }>();
+    expect(scheduledJobs.results).toHaveLength(1);
+    expect(scheduledJobs.results[0]).toMatchObject({
+      kind: 'daily_digest',
+      scheduled_for_utc: '2026-12-07T14:00:00.000Z',
+      status: 'pending',
+    });
+    expect(h.hub.scheduleAlarm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-digest',
+        kind: 'daily_digest',
+        fireAtMs: Date.parse('2026-12-07T14:00:00.000Z'),
+      }),
+    );
+
+    // Seed 2 open tasks, 1 recurring daily event (anchored earlier), and 1 open in-mind item
+    const seedIso = '2026-12-01T12:00:00.000Z';
+    await h.d1
+      .prepare(
+        `INSERT INTO tasks (id, user_id, title, status, priority, due_at, created_at, updated_at)
+         VALUES
+           ('t-d1', 'user-digest', 'Task due today', 'todo', 'high', '2026-12-07T20:00:00.000Z', ?, ?),
+           ('t-d2', 'user-digest', 'Task unscheduled', 'in_progress', 'medium', NULL, ?, ?),
+           ('t-done', 'user-digest', 'Already done', 'done', 'low', NULL, ?, ?)`,
+      )
+      .bind(seedIso, seedIso, seedIso, seedIso, seedIso, seedIso)
+      .run();
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, title, start_at, end_at, timezone, status, recurrence_rule, created_at, updated_at
+         ) VALUES (
+           'e-d1', 'user-digest', 'Daily Standup',
+           '2026-12-01T16:00:00.000Z', '2026-12-01T16:30:00.000Z',
+           'UTC', 'confirmed', 'FREQ=DAILY', ?, ?
+         )`,
+      )
+      .bind(seedIso, seedIso)
+      .run();
+    await h.d1
+      .prepare(
+        `INSERT INTO in_mind_items (id, user_id, title, status, nudge_interval_days, created_at, updated_at)
+         VALUES ('im-d1', 'user-digest', 'Call dentist', 'active', 3, ?, ?)`,
+      )
+      .bind(seedIso, seedIso)
+      .run();
+
+    // Register a valid Web Push subscription so digest also delivers push
+    await h.request('/v1/notifications/push-subscriptions', {
+      method: 'POST',
+      userId: 'user-digest',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.test/digest-sub',
+        p256dh: subscriber.p256dh,
+        auth: subscriber.auth,
+      }),
+    });
+
+    const pushFetch: typeof fetch = vi.fn(async () => new Response(null, { status: 201 }));
+
+    // Process due digest at 2026-12-07T14:00:00.000Z (08:00 MX)
+    const digestRun = await processDueJobsForUser(
+      h.env,
+      'user-digest',
+      new Date('2026-12-07T14:00:00.000Z'),
+      { fetch: pushFetch },
+    );
+    expect(digestRun.processed).toBe(1);
+    expect(pushFetch).toHaveBeenCalledTimes(1);
+
+    // Check in-app digest notification has real counts
+    const inboxNotif = await h.d1
+      .prepare(
+        `SELECT kind, title, body, deep_link FROM notifications WHERE user_id = 'user-digest' ORDER BY created_at DESC LIMIT 1`,
+      )
+      .first<{ kind: string; title: string; body: string; deep_link: string | null }>();
+    expect(inboxNotif).toEqual({
+      kind: 'daily_digest',
+      title: 'Morning digest',
+      body: 'Today: 2 open tasks, 1 upcoming event, and 1 in-mind item.',
+      deep_link: '/inbox',
+    });
+
+    // Next local day's daily_digest job was atomically enqueued for 2026-12-08T14:00:00.000Z
+    const nextDigestJobs = await h.d1
+      .prepare(
+        `SELECT status, scheduled_for_utc FROM notification_jobs WHERE user_id = 'user-digest' AND kind = 'daily_digest' ORDER BY scheduled_for_utc ASC`,
+      )
+      .all<{ status: string; scheduled_for_utc: string }>();
+    expect(nextDigestJobs.results).toEqual([
+      { status: 'sent', scheduled_for_utc: '2026-12-07T14:00:00.000Z' },
+      { status: 'pending', scheduled_for_utc: '2026-12-08T14:00:00.000Z' },
+    ]);
+
+    // Disabling morningDigestEmailEnabled cancels pending daily_digest job cleanly
+    await notifService.updatePreferences('user-digest', { morningDigestEmailEnabled: false });
+    const pendingAfterDisable = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-digest' AND kind = 'daily_digest' AND status = 'pending'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(pendingAfterDisable?.count ?? 0)).toBe(0);
+  });
+
+  it('enforces the < 2 daily in_mind_nudge cap atomically in SQL even under concurrent alarm + cron races', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-race', 'race@cedar.local', { timezone: 'UTC' });
+
+    const runNow = new Date('2026-12-07T15:00:00.000Z');
+    const dueIso = '2026-12-07T14:55:00.000Z';
+
+    // Seed 1 already-sent in_mind_nudge today + 2 due pending in_mind_nudge jobs
+    await h.d1
+      .prepare(
+        `INSERT INTO in_mind_items (id, user_id, title, status, nudge_interval_days, next_nudge_at, created_at, updated_at)
+         VALUES
+           ('im-r1', 'user-race', 'Race item 1', 'active', 3, ?, ?, ?),
+           ('im-r2', 'user-race', 'Race item 2', 'active', 3, ?, ?, ?)`,
+      )
+      .bind(dueIso, dueIso, dueIso, dueIso, dueIso, dueIso)
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, sent_at, created_at, updated_at
+         ) VALUES
+           ('job-sent-0', 'user-race', 'in_mind_nudge', 'in_mind', NULL, '2026-12-07T09:00:00.000Z', 'sent', 1, '2026-12-07T09:00:00.000Z', '2026-12-07T08:00:00.000Z', '2026-12-07T09:00:00.000Z'),
+           ('job-race-1', 'user-race', 'in_mind_nudge', 'in_mind', 'im-r1', ?, 'pending', 0, NULL, ?, ?),
+           ('job-race-2', 'user-race', 'in_mind_nudge', 'in_mind', 'im-r2', ?, 'pending', 0, NULL, ?, ?)`,
+      )
+      .bind(dueIso, dueIso, dueIso, dueIso, dueIso, dueIso)
+      .run();
+
+    // Simulate a TOCTOU race where a concurrent worker marks a 2nd in_mind_nudge 'sent'
+    // RIGHT BEFORE processDueJobsForUser executes its claiming d1.batch!
+    const originalBatch = h.d1.batch.bind(h.d1);
+    let injectedConcurrentSend = false;
+    const batchSpy = vi.spyOn(h.d1, 'batch').mockImplementation(async (statements) => {
+      if (!injectedConcurrentSend) {
+        injectedConcurrentSend = true;
+        await h.d1
+          .prepare(
+            `INSERT INTO notification_jobs (
+               id, user_id, kind, entity_type, entity_id,
+               scheduled_for_utc, status, attempt_count, sent_at, created_at, updated_at
+             ) VALUES (
+               'job-concurrent-2', 'user-race', 'in_mind_nudge', 'in_mind', NULL,
+               '2026-12-07T14:59:59.000Z', 'sent', 1, '2026-12-07T14:59:59.000Z',
+               '2026-12-07T08:00:00.000Z', '2026-12-07T14:59:59.000Z'
+             )`,
+          )
+          .run();
+      }
+      return originalBatch(statements);
+    });
+
+    const result = await processDueJobsForUser(h.env, 'user-race', runNow);
+    batchSpy.mockRestore();
+
+    // Neither job-race-1 nor job-race-2 may send because the atomic SQL cap saw 2 already sent today!
+    expect(result.processed).toBe(0);
+    expect(result.deferred).toBe(2);
+
+    const totalSentToday = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-race' AND kind = 'in_mind_nudge' AND status = 'sent'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(totalSentToday?.count ?? 0)).toBe(2);
+
+    const leakedNotifs = await h.d1
+      .prepare(`SELECT COUNT(*) AS count FROM notifications WHERE user_id = 'user-race'`)
+      .first<{ count: number }>();
+    expect(Number(leakedNotifs?.count ?? 0)).toBe(0);
+  });
+
+  it('resolves midnight spring-forward DST gaps cleanly in zonedWallClockToUtc and getLocalDayBoundsUtc', () => {
+    // America/Havana springs forward at midnight 2026-03-08 00:00 -> 01:00 (UTC-5 -> UTC-4).
+    // 2026-03-08 00:00 does NOT exist; first valid instant is 2026-03-08T05:00:00.000Z (01:00 CDT), NOT 04:00Z (Mar 7 23:00)!
+    const havanaMidnight = zonedWallClockToUtc(2026, 3, 8, 0, 0, 'America/Havana');
+    expect(havanaMidnight.toISOString()).toBe('2026-03-08T05:00:00.000Z');
+    const havanaMidGap = zonedWallClockToUtc(2026, 3, 8, 0, 30, 'America/Havana');
+    expect(havanaMidGap.toISOString()).toBe('2026-03-08T05:00:00.000Z');
+
+    const havanaBounds = getLocalDayBoundsUtc(
+      new Date('2026-03-08T15:00:00.000Z'),
+      'America/Havana',
+    );
+    expect(havanaBounds).toEqual({
+      startUtcIso: '2026-03-08T05:00:00.000Z',
+      endUtcIso: '2026-03-09T04:00:00.000Z',
+    });
+
+    // America/Santiago springs forward at midnight 2026-09-06 00:00 -> 01:00 (UTC-4 -> UTC-3).
+    const santiagoMidnight = zonedWallClockToUtc(2026, 9, 6, 0, 0, 'America/Santiago');
+    expect(santiagoMidnight.toISOString()).toBe('2026-09-06T04:00:00.000Z');
+    const santiagoBounds = getLocalDayBoundsUtc(
+      new Date('2026-09-06T15:00:00.000Z'),
+      'America/Santiago',
+    );
+    expect(santiagoBounds).toEqual({
+      startUtcIso: '2026-09-06T04:00:00.000Z',
+      endUtcIso: '2026-09-07T03:00:00.000Z',
+    });
+
+    // Europe/Berlin valid pre-gap time 2026-03-29 01:30 (CET UTC+1 -> 00:30Z) and gap time 02:30 -> 01:00Z (03:00 CEST)
+    expect(zonedWallClockToUtc(2026, 3, 29, 1, 30, 'Europe/Berlin').toISOString()).toBe(
+      '2026-03-29T00:30:00.000Z',
+    );
+    expect(zonedWallClockToUtc(2026, 3, 29, 2, 30, 'Europe/Berlin').toISOString()).toBe(
+      '2026-03-29T01:00:00.000Z',
+    );
+  });
+
+  it('rejects Web Push sends with encryption_failed when receiver keys are missing/invalid and UTF-8 truncates oversized payloads to <= 3800 bytes', async () => {
+    const vapid = await generateTestVapidKeys();
+    const subscriber = await generateTestSubscriberKeys();
+    const fixedNow = new Date('2026-12-07T16:00:00.000Z');
+
+    // 1. Missing/invalid encryption keys MUST fail explicitly with error: 'encryption_failed' and NEVER send empty-body push
+    const neverCalledFetch: typeof fetch = vi.fn(async () => new Response(null, { status: 201 }));
+    const missingKeysResult = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/no-keys',
+      p256dh: null,
+      auth: null,
+      payload: { title: 'Reminder', body: 'Do not send empty!' },
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
+      now: fixedNow,
+      fetch: neverCalledFetch,
+    });
+    expect(missingKeysResult).toEqual({
+      ok: false,
+      gone: false,
+      status: 0,
+      error: 'encryption_failed',
+    });
+    expect(neverCalledFetch).not.toHaveBeenCalled();
+
+    const corruptKeysResult = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/bad-keys',
+      p256dh: 'not-valid-p256-key',
+      auth: 'short',
+      payload: JSON.stringify({ title: 'Reminder', body: 'Secret body' }),
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
+      now: fixedNow,
+      fetch: neverCalledFetch,
+    });
+    expect(corruptKeysResult).toEqual({
+      ok: false,
+      gone: false,
+      status: 0,
+      error: 'encryption_failed',
+    });
+    expect(neverCalledFetch).not.toHaveBeenCalled();
+
+    // 2. Oversized multi-byte JSON payload (> 3800 UTF-8 bytes with emoji & accents) is safely truncated <= 3800 plaintext bytes
+    let capturedCiphertextBytes = 0;
+    const captureFetch: typeof fetch = vi.fn(async (_input, init) => {
+      if (init?.body instanceof ArrayBuffer) {
+        capturedCiphertextBytes = init.body.byteLength;
+      }
+      return new Response(null, { status: 201 });
+    });
+
+    const hugeBody = '🔥 Revisión urgente de diseño — '.repeat(400); // > 14,000 UTF-8 bytes
+    const truncatedRes = await sendWebPushNotification({
+      endpoint: 'https://push.example.test/sub-large',
+      p256dh: subscriber.p256dh,
+      auth: subscriber.auth,
+      payload: JSON.stringify({
+        notificationId: 'notif-large-1',
+        kind: 'exact',
+        title: 'Recordatorio largo',
+        body: hugeBody,
+        deepLink: '/calendar',
+      }),
+      vapidPublicKey: vapid.publicKeyB64,
+      vapidPrivateKey: vapid.privateKeyB64,
+      vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
+      now: fixedNow,
+      fetch: captureFetch,
+    });
+    expect(truncatedRes).toEqual({ ok: true, gone: false, status: 201 });
+    // RFC 8291 aes128gcm overhead = 86-byte header + 1-byte delimiter + 16-byte GCM tag = 103 bytes
+    const plaintextByteLength = capturedCiphertextBytes - 103;
+    expect(plaintextByteLength).toBeGreaterThan(3_000);
+    expect(plaintextByteLength).toBeLessThanOrEqual(MAX_WEB_PUSH_PAYLOAD_BYTES);
   });
 });

@@ -101,6 +101,7 @@ export interface CreateNoteOptions {
 
 export interface UseNotesWorkspaceResult {
   readonly notes: readonly Note[];
+  readonly deletedNotes: readonly Note[];
   readonly selectedNoteId: string | null;
   readonly selectedNote: Note | null;
   readonly attachmentsByNoteId: Readonly<Record<string, readonly WorkspaceAttachment[]>>;
@@ -275,6 +276,12 @@ function sortNotesDescending(items: readonly Note[]): Note[] {
   });
 }
 
+function sortDeletedNotesDescending(items: readonly Note[]): Note[] {
+  return [...items].sort((a, b) =>
+    (b.deletedAt ?? b.updatedAt).localeCompare(a.deletedAt ?? a.updatedAt),
+  );
+}
+
 function ensurePreviewBlob(data: Blob | ArrayBuffer, mimeType: string): Blob {
   if (data instanceof Blob) {
     return data.type === mimeType ? data : new Blob([data], { type: mimeType });
@@ -300,6 +307,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const cachedMatchingOwnerId = auth.status === 'loading' ? readCachedMatchingSyncOwnerId() : null;
 
   const [notes, setNotes] = useState<Note[]>([]);
+  const [deletedNotes, setDeletedNotes] = useState<Note[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [attachmentsByNoteId, setAttachmentsByNoteId] = useState<
     Record<string, readonly WorkspaceAttachment[]>
@@ -311,6 +319,8 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const mountedRef = useRef(true);
   const notesRef = useRef<Note[]>([]);
   notesRef.current = notes;
+  const deletedNotesRef = useRef<Note[]>([]);
+  deletedNotesRef.current = deletedNotes;
   const attachmentsByNoteRef = useRef<Record<string, readonly WorkspaceAttachment[]>>({});
   attachmentsByNoteRef.current = attachmentsByNoteId;
 
@@ -391,7 +401,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
   const refreshFromStorage = useCallback(async (): Promise<void> => {
     const [storedNotes, uploadedAttachments, queuedAttachments] = await Promise.all([
-      syncEngine.storage.listNotes(),
+      syncEngine.storage.listNotes({ includeDeleted: true }),
       syncEngine.storage.listAttachments(),
       syncEngine.storage.listOutboxAttachments(),
     ]);
@@ -404,13 +414,17 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
     // Merge stored notes with any still-unflushed local drafts so active typing is preserved.
     const mergedById = new Map<string, Note>();
+    const deletedById = new Map<string, Note>();
     for (const note of storedNotes) {
       if (note.deletedAt === null) {
         mergedById.set(note.id, note);
+      } else {
+        deletedById.set(note.id, note);
       }
     }
     for (const [draftId, draftNote] of dirtyDraftsRef.current.entries()) {
       if (draftNote.deletedAt === null) {
+        deletedById.delete(draftId);
         const stored = mergedById.get(draftId);
         mergedById.set(draftId, {
           ...(stored ?? draftNote),
@@ -430,6 +444,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
     }
 
     const sortedNotes = sortNotesDescending(Array.from(mergedById.values()));
+    const sortedDeletedNotes = sortDeletedNotesDescending(Array.from(deletedById.values()));
 
     // Build unified attachments per note (uploaded + embedded note.attachments + queued offline).
     const grouped: Record<string, WorkspaceAttachment[]> = {};
@@ -513,8 +528,10 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
     }
 
     notesRef.current = sortedNotes;
+    deletedNotesRef.current = sortedDeletedNotes;
     attachmentsByNoteRef.current = grouped;
     setNotes(sortedNotes);
+    setDeletedNotes(sortedDeletedNotes);
     setAttachmentsByNoteId(grouped);
     setIsInitialLoading(false);
 
@@ -755,9 +772,21 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         return null;
       }
 
+      const deletedAt = new Date().toISOString();
+      const deletedSnapshot: Note = {
+        ...targetNote,
+        updatedAt: deletedAt,
+        deletedAt,
+      };
       const remaining = notesRef.current.filter((item) => item.id !== noteId);
+      const nextDeleted = sortDeletedNotesDescending([
+        deletedSnapshot,
+        ...deletedNotesRef.current.filter((item) => item.id !== noteId),
+      ]);
       notesRef.current = remaining;
+      deletedNotesRef.current = nextDeleted;
       setNotes(remaining);
+      setDeletedNotes(nextDeleted);
       setSelectedNoteId((current) => (current === noteId ? (remaining[0]?.id ?? null) : current));
 
       await enqueueWrite(async () => {
@@ -782,8 +811,11 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         restored,
         ...notesRef.current.filter((item) => item.id !== restored.id),
       ]);
+      const nextDeleted = deletedNotesRef.current.filter((item) => item.id !== restored.id);
       notesRef.current = nextNotes;
+      deletedNotesRef.current = nextDeleted;
       setNotes(nextNotes);
+      setDeletedNotes(nextDeleted);
       setSelectedNoteId(restored.id);
 
       await enqueueWrite(async () => {
@@ -1387,6 +1419,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
   return {
     notes,
+    deletedNotes,
     selectedNoteId,
     selectedNote,
     attachmentsByNoteId,

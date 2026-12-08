@@ -78,7 +78,8 @@ function collectBackgroundSiblings(containerEl: HTMLElement): HTMLElement[] {
         !(child instanceof HTMLElement) ||
         NON_CONTENT_TAGS.has(child.tagName) ||
         child.contains(containerEl) ||
-        child.hasAttribute('data-radix-popper-content-wrapper')
+        child.hasAttribute('data-radix-popper-content-wrapper') ||
+        child.hasAttribute('data-radix-portal')
       ) {
         continue;
       }

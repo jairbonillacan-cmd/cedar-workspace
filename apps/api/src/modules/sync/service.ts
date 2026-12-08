@@ -1,7 +1,9 @@
 import {
   type ApiErrorCode,
+  type CalendarEvent,
   CalendarEventStatusSchema,
   IdSchema,
+  type InMindStatus,
   InMindStatusSchema,
   IsoDateTimeSchema,
   NoteCaptureTypeSchema,
@@ -38,16 +40,31 @@ import {
   userSubscriptions,
   userSyncCursors,
 } from '../../db/schema';
+import type { AppEnv } from '../../env';
+import type { FetchLike } from '../../integrations/calendar';
 import { chunkArray } from '../../lib/d1-utils';
+import {
+  type CalendarConnectionsEnv,
+  createCalendarConnectionsService,
+  isGoogleCalendarConfigured,
+} from '../calendar/connections';
+import {
+  buildCalendarReminderJobStatements,
+  scheduleHubAlarmBestEffort,
+} from '../notifications/service';
 
 const DEFAULT_PULL_LIMIT = 100;
 const MIN_PULL_LIMIT = 1;
 const MAX_PULL_LIMIT = 200;
+const OPEN_IN_MIND_STATUSES = new Set<InMindStatus>(['active', 'snoozed', 'proposed']);
 
 export interface SyncServiceOptions {
   now?: () => Date;
   generateId?: () => string;
   mediaBucket?: R2Bucket;
+  userHub?: AppEnv['USER_HUB'];
+  calendarEnv?: CalendarConnectionsEnv;
+  calendarFetch?: FetchLike;
   waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -443,6 +460,25 @@ function serializeInMindRow(row: typeof inMindItems.$inferSelect): Record<string
   };
 }
 
+function normalizeIsoUtc(value: string): string {
+  return new Date(value).toISOString();
+}
+
+function normalizeNullableIsoUtc(value: string | null | undefined): string | null | undefined {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  return new Date(value).toISOString();
+}
+
+function buildInMindNudgeJobPayload(itemId: string, title: string, context: string | null): string {
+  return JSON.stringify({
+    title,
+    body: context ?? '',
+    deepLink: `/tasks?view=in_mind&nudge=${encodeURIComponent(itemId)}`,
+  });
+}
+
 function buildTaskFtsBody(
   description: string | null,
   embeddedNote: string | null,
@@ -468,7 +504,40 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
   const nowFn = options.now ?? (() => new Date());
   const generateId = options.generateId ?? (() => crypto.randomUUID());
   const mediaBucket = options.mediaBucket;
+  const userHub = options.userHub;
+  const calendarEnv = options.calendarEnv;
+  const calendarFetch = options.calendarFetch;
   const waitUntil = options.waitUntil;
+
+  async function runBestEffortBackground(promise: Promise<unknown>): Promise<void> {
+    const safePromise = promise.catch(() => undefined);
+    if (waitUntil) {
+      waitUntil(safePromise);
+    } else {
+      await safePromise;
+    }
+  }
+
+  async function scheduleGoogleCalendarPush(
+    userId: string,
+    event: CalendarEvent,
+    op: 'upsert' | 'delete',
+  ): Promise<void> {
+    if (!calendarEnv || !isGoogleCalendarConfigured(calendarEnv)) {
+      return;
+    }
+    const connectionsService = createCalendarConnectionsService({
+      d1,
+      env: calendarEnv,
+      userHub,
+      waitUntil,
+      fetch: calendarFetch,
+      now: nowFn,
+    });
+    await runBestEffortBackground(
+      connectionsService.pushEventToGoogleConnections(userId, event, op),
+    );
+  }
 
   async function getCurrentSeq(userId: string): Promise<number> {
     const row = await db
@@ -1458,8 +1527,15 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const status = payload.status ?? 'todo';
+      const normalizedDueAt = normalizeNullableIsoUtc(payload.dueAt) ?? null;
+      const normalizedScheduledStartAt = normalizeNullableIsoUtc(payload.scheduledStartAt) ?? null;
+      const normalizedScheduledEndAt = normalizeNullableIsoUtc(payload.scheduledEndAt) ?? null;
       const completedAt =
-        payload.completedAt !== undefined ? payload.completedAt : status === 'done' ? nowIso : null;
+        payload.completedAt !== undefined
+          ? (normalizeNullableIsoUtc(payload.completedAt) ?? null)
+          : status === 'done'
+            ? nowIso
+            : null;
       const serverVersion = 1;
       const description = payload.description ?? null;
       const sourceQuote = payload.sourceQuote ?? null;
@@ -1489,9 +1565,9 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
             description,
             status,
             payload.priority ?? 'medium',
-            payload.dueAt ?? null,
-            payload.scheduledStartAt ?? null,
-            payload.scheduledEndAt ?? null,
+            normalizedDueAt,
+            normalizedScheduledStartAt,
+            normalizedScheduledEndAt,
             payload.estimatedMinutes ?? null,
             payload.sourceNoteId ?? null,
             sourceQuote,
@@ -1552,12 +1628,25 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     const nextStatus = payload.status ?? existing.status;
     let nextCompletedAt = existing.completedAt;
     if (payload.completedAt !== undefined) {
-      nextCompletedAt = payload.completedAt;
+      nextCompletedAt = normalizeNullableIsoUtc(payload.completedAt) ?? null;
     } else if (nextStatus === 'done' && existing.completedAt === null) {
       nextCompletedAt = nowIso;
     } else if (nextStatus !== 'done' && payload.status !== undefined) {
       nextCompletedAt = null;
     }
+
+    const nextDueAt =
+      payload.dueAt !== undefined
+        ? (normalizeNullableIsoUtc(payload.dueAt) ?? null)
+        : existing.dueAt;
+    const nextScheduledStartAt =
+      payload.scheduledStartAt !== undefined
+        ? (normalizeNullableIsoUtc(payload.scheduledStartAt) ?? null)
+        : existing.scheduledStartAt;
+    const nextScheduledEndAt =
+      payload.scheduledEndAt !== undefined
+        ? (normalizeNullableIsoUtc(payload.scheduledEndAt) ?? null)
+        : existing.scheduledEndAt;
 
     const nextVersion = existing.version + 1;
     const nextTitle = payload.title ?? existing.title;
@@ -1597,11 +1686,9 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
           nextDescription,
           nextStatus,
           payload.priority ?? existing.priority,
-          payload.dueAt !== undefined ? payload.dueAt : existing.dueAt,
-          payload.scheduledStartAt !== undefined
-            ? payload.scheduledStartAt
-            : existing.scheduledStartAt,
-          payload.scheduledEndAt !== undefined ? payload.scheduledEndAt : existing.scheduledEndAt,
+          nextDueAt,
+          nextScheduledStartAt,
+          nextScheduledEndAt,
           payload.estimatedMinutes !== undefined
             ? payload.estimatedMinutes
             : existing.estimatedMinutes,
@@ -1964,6 +2051,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     userId: string,
     clientId: string | null,
     mutation: SyncMutation,
+    now: Date,
     nowIso: string,
   ): Promise<SyncPushServiceItemResult> {
     const existing = await db
@@ -1983,6 +2071,17 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
 
       const nextVersion = existing.version + 1;
       const deletedAt = existing.deletedAt ?? nowIso;
+      const cancelReminderPlan = buildCalendarReminderJobStatements(d1, {
+        userId,
+        eventId: existing.id,
+        title: existing.title,
+        startAt: existing.startAt,
+        status: 'cancelled',
+        reminderMinutesBefore: null,
+        deletedAt,
+        now,
+        generateId,
+      });
       const entityStatements: D1PreparedStatement[] = [
         d1
           .prepare(
@@ -1994,6 +2093,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
              WHERE id = ? AND user_id = ?`,
           )
           .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ...cancelReminderPlan.statements,
       ];
       appendEventFtsDelete(entityStatements, userId, existing.id);
 
@@ -2009,6 +2109,37 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
       }
+
+      await scheduleGoogleCalendarPush(
+        userId,
+        {
+          id: existing.id,
+          userId: existing.userId,
+          title: existing.title,
+          description: existing.description,
+          startAt: existing.startAt,
+          endAt: existing.endAt,
+          allDay: existing.allDay,
+          timezone: existing.timezone,
+          location: existing.location,
+          status: existing.status,
+          syncStatus: existing.syncStatus,
+          providerId: existing.providerId,
+          externalCalendarId: existing.externalCalendarId,
+          externalEventId: existing.externalEventId,
+          externalEtag: existing.externalEtag,
+          recurrenceRule: existing.recurrenceRule,
+          sourceNoteId: existing.sourceNoteId,
+          sourceQuote: existing.sourceQuote,
+          reminderMinutesBefore: existing.reminderMinutesBefore,
+          version: nextVersion,
+          syncSeq: batchOutcome.syncSeq,
+          createdAt: existing.createdAt,
+          updatedAt: nowIso,
+          deletedAt,
+        },
+        'delete',
+      );
 
       return {
         mutationId: mutation.mutationId,
@@ -2053,7 +2184,9 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         );
       }
 
-      if (Date.parse(payload.endAt) <= Date.parse(payload.startAt)) {
+      const startAt = normalizeIsoUtc(payload.startAt);
+      const endAt = normalizeIsoUtc(payload.endAt);
+      if (Date.parse(endAt) <= Date.parse(startAt)) {
         return makeRejectedResult(
           mutation,
           'VALIDATION_ERROR',
@@ -2063,8 +2196,26 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
 
       const serverVersion = 1;
       const description = payload.description ?? null;
+      const allDay = payload.allDay ?? false;
+      const timezone = payload.timezone ?? 'UTC';
       const location = payload.location ?? null;
+      const status = payload.status ?? 'confirmed';
+      const recurrenceRule = payload.recurrenceRule ?? null;
+      const sourceNoteId = payload.sourceNoteId ?? null;
       const sourceQuote = payload.sourceQuote ?? null;
+      const reminderMinutesBefore = payload.reminderMinutesBefore ?? null;
+      const reminderPlan = buildCalendarReminderJobStatements(d1, {
+        userId,
+        eventId: mutation.entityId,
+        title: payload.title,
+        startAt,
+        status,
+        reminderMinutesBefore,
+        deletedAt: null,
+        now,
+        generateId,
+      });
+
       const entityStatements: D1PreparedStatement[] = [
         d1
           .prepare(
@@ -2090,21 +2241,22 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
             payload.connectionId ?? null,
             payload.title,
             description,
-            payload.startAt,
-            payload.endAt,
-            payload.allDay ? 1 : 0,
-            payload.timezone ?? 'UTC',
+            startAt,
+            endAt,
+            allDay ? 1 : 0,
+            timezone,
             location,
-            payload.status ?? 'confirmed',
-            payload.recurrenceRule ?? null,
-            payload.sourceNoteId ?? null,
+            status,
+            recurrenceRule,
+            sourceNoteId,
             sourceQuote,
-            payload.reminderMinutesBefore ?? null,
+            reminderMinutesBefore,
             serverVersion,
             userId,
             nowIso,
             nowIso,
           ),
+        ...reminderPlan.statements,
       ];
       appendEventFtsUpsert(
         entityStatements,
@@ -2126,6 +2278,51 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
       }
+
+      if (reminderPlan.scheduledJob !== null) {
+        await runBestEffortBackground(
+          scheduleHubAlarmBestEffort(userHub, {
+            id: reminderPlan.scheduledJob.id,
+            userId,
+            kind: 'exact',
+            entityType: 'calendar_event',
+            entityId: mutation.entityId,
+            fireAtMs: reminderPlan.scheduledJob.fireAtMs,
+            payloadJson: reminderPlan.scheduledJob.payloadJson,
+          }),
+        );
+      }
+
+      await scheduleGoogleCalendarPush(
+        userId,
+        {
+          id: mutation.entityId,
+          userId,
+          title: payload.title,
+          description,
+          startAt,
+          endAt,
+          allDay,
+          timezone,
+          location,
+          status,
+          syncStatus: 'local_only',
+          providerId: null,
+          externalCalendarId: null,
+          externalEventId: null,
+          externalEtag: null,
+          recurrenceRule,
+          sourceNoteId,
+          sourceQuote,
+          reminderMinutesBefore,
+          version: serverVersion,
+          syncSeq: batchOutcome.syncSeq,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        },
+        'upsert',
+      );
 
       return {
         mutationId: mutation.mutationId,
@@ -2150,8 +2347,9 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       });
     }
 
-    const nextStartAt = payload.startAt ?? existing.startAt;
-    const nextEndAt = payload.endAt ?? existing.endAt;
+    const nextStartAt =
+      payload.startAt !== undefined ? normalizeIsoUtc(payload.startAt) : existing.startAt;
+    const nextEndAt = payload.endAt !== undefined ? normalizeIsoUtc(payload.endAt) : existing.endAt;
     if (Date.parse(nextEndAt) <= Date.parse(nextStartAt)) {
       return makeRejectedResult(
         mutation,
@@ -2164,9 +2362,32 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     const nextTitle = payload.title ?? existing.title;
     const nextDescription =
       payload.description !== undefined ? payload.description : existing.description;
+    const nextAllDay = payload.allDay ?? existing.allDay;
+    const nextTimezone = payload.timezone ?? existing.timezone;
     const nextLocation = payload.location !== undefined ? payload.location : existing.location;
+    const nextStatus = payload.status ?? existing.status;
+    const nextRecurrenceRule =
+      payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule;
+    const nextSourceNoteId =
+      payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId;
     const nextSourceQuote =
       payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote;
+    const nextReminderMinutesBefore =
+      payload.reminderMinutesBefore !== undefined
+        ? payload.reminderMinutesBefore
+        : existing.reminderMinutesBefore;
+
+    const reminderPlan = buildCalendarReminderJobStatements(d1, {
+      userId,
+      eventId: existing.id,
+      title: nextTitle,
+      startAt: nextStartAt,
+      status: nextStatus,
+      reminderMinutesBefore: nextReminderMinutesBefore,
+      deletedAt: null,
+      now,
+      generateId,
+    });
 
     const entityStatements: D1PreparedStatement[] = [
       d1
@@ -2197,22 +2418,21 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
           nextDescription,
           nextStartAt,
           nextEndAt,
-          (payload.allDay ?? existing.allDay) ? 1 : 0,
-          payload.timezone ?? existing.timezone,
+          nextAllDay ? 1 : 0,
+          nextTimezone,
           nextLocation,
-          payload.status ?? existing.status,
-          payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule,
-          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+          nextStatus,
+          nextRecurrenceRule,
+          nextSourceNoteId,
           nextSourceQuote,
-          payload.reminderMinutesBefore !== undefined
-            ? payload.reminderMinutesBefore
-            : existing.reminderMinutesBefore,
+          nextReminderMinutesBefore,
           nextVersion,
           userId,
           nowIso,
           existing.id,
           userId,
         ),
+      ...reminderPlan.statements,
     ];
     appendEventFtsUpsert(
       entityStatements,
@@ -2236,6 +2456,51 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     if (batchOutcome.duplicate) {
       return batchOutcome.result;
     }
+
+    if (reminderPlan.scheduledJob !== null) {
+      await runBestEffortBackground(
+        scheduleHubAlarmBestEffort(userHub, {
+          id: reminderPlan.scheduledJob.id,
+          userId,
+          kind: 'exact',
+          entityType: 'calendar_event',
+          entityId: existing.id,
+          fireAtMs: reminderPlan.scheduledJob.fireAtMs,
+          payloadJson: reminderPlan.scheduledJob.payloadJson,
+        }),
+      );
+    }
+
+    await scheduleGoogleCalendarPush(
+      userId,
+      {
+        id: existing.id,
+        userId: existing.userId,
+        title: nextTitle,
+        description: nextDescription,
+        startAt: nextStartAt,
+        endAt: nextEndAt,
+        allDay: nextAllDay,
+        timezone: nextTimezone,
+        location: nextLocation,
+        status: nextStatus,
+        syncStatus: existing.syncStatus,
+        providerId: existing.providerId,
+        externalCalendarId: existing.externalCalendarId,
+        externalEventId: existing.externalEventId,
+        externalEtag: existing.externalEtag,
+        recurrenceRule: nextRecurrenceRule,
+        sourceNoteId: nextSourceNoteId,
+        sourceQuote: nextSourceQuote,
+        reminderMinutesBefore: nextReminderMinutesBefore,
+        version: nextVersion,
+        syncSeq: batchOutcome.syncSeq,
+        createdAt: existing.createdAt,
+        updatedAt: nowIso,
+        deletedAt: null,
+      },
+      'upsert',
+    );
 
     return {
       mutationId: mutation.mutationId,
@@ -2289,6 +2554,17 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
                WHERE id = ? AND user_id = ?`,
             )
             .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+          d1
+            .prepare(
+              `UPDATE notification_jobs
+               SET status = 'cancelled', updated_at = ?
+               WHERE user_id = ?
+                 AND kind = 'in_mind_nudge'
+                 AND entity_type = 'in_mind'
+                 AND entity_id = ?
+                 AND status = 'pending'`,
+            )
+            .bind(nowIso, userId, existing.id),
         ],
       });
       if (batchOutcome.duplicate) {
@@ -2330,6 +2606,76 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const serverVersion = 1;
+      const context = payload.context ?? null;
+      const status = payload.status ?? 'active';
+      const nextNudgeAt = normalizeNullableIsoUtc(payload.nextNudgeAt) ?? null;
+
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `INSERT INTO in_mind_items (
+               id, user_id, title, context, status,
+               nudge_interval_days, next_nudge_at, nudge_count, ignored_nudge_count,
+               source_note_id, source_quote, version, sync_seq,
+               created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?,
+               ?, ?, ?, ?,
+               ?, ?, ?,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )`,
+          )
+          .bind(
+            mutation.entityId,
+            userId,
+            payload.title,
+            context,
+            status,
+            payload.nudgeIntervalDays ?? 3,
+            nextNudgeAt,
+            payload.nudgeCount ?? 0,
+            payload.ignoredNudgeCount ?? 0,
+            payload.sourceNoteId ?? null,
+            payload.sourceQuote ?? null,
+            serverVersion,
+            userId,
+            nowIso,
+            nowIso,
+          ),
+        d1
+          .prepare(
+            `UPDATE notification_jobs
+             SET status = 'cancelled', updated_at = ?
+             WHERE user_id = ?
+               AND kind = 'in_mind_nudge'
+               AND entity_type = 'in_mind'
+               AND entity_id = ?
+               AND status = 'pending'`,
+          )
+          .bind(nowIso, userId, mutation.entityId),
+      ];
+
+      let scheduledNudgeJob: { id: string; fireAtMs: number; payloadJson: string } | null = null;
+      if (OPEN_IN_MIND_STATUSES.has(status) && nextNudgeAt !== null) {
+        const fireAtMs = Date.parse(nextNudgeAt);
+        if (Number.isFinite(fireAtMs)) {
+          const jobId = generateId();
+          const payloadJson = buildInMindNudgeJobPayload(mutation.entityId, payload.title, context);
+          entityStatements.push(
+            d1
+              .prepare(
+                `INSERT INTO notification_jobs (
+                   id, user_id, kind, entity_type, entity_id,
+                   scheduled_for_utc, status, attempt_count, payload_json,
+                   last_error, sent_at, created_at, updated_at
+                 ) VALUES (?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?)`,
+              )
+              .bind(jobId, userId, mutation.entityId, nextNudgeAt, payloadJson, nowIso, nowIso),
+          );
+          scheduledNudgeJob = { id: jobId, fireAtMs, payloadJson };
+        }
+      }
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -2338,43 +2684,24 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: serverVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `INSERT INTO in_mind_items (
-                 id, user_id, title, context, status,
-                 nudge_interval_days, next_nudge_at, nudge_count, ignored_nudge_count,
-                 source_note_id, source_quote, version, sync_seq,
-                 created_at, updated_at, deleted_at
-               ) VALUES (
-                 ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?,
-                 ?, ?, ?,
-                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 ?, ?, NULL
-               )`,
-            )
-            .bind(
-              mutation.entityId,
-              userId,
-              payload.title,
-              payload.context ?? null,
-              payload.status ?? 'active',
-              payload.nudgeIntervalDays ?? 3,
-              payload.nextNudgeAt ?? null,
-              payload.nudgeCount ?? 0,
-              payload.ignoredNudgeCount ?? 0,
-              payload.sourceNoteId ?? null,
-              payload.sourceQuote ?? null,
-              serverVersion,
-              userId,
-              nowIso,
-              nowIso,
-            ),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
+      }
+
+      if (scheduledNudgeJob !== null) {
+        await runBestEffortBackground(
+          scheduleHubAlarmBestEffort(userHub, {
+            id: scheduledNudgeJob.id,
+            userId,
+            kind: 'in_mind_nudge',
+            entityType: 'in_mind',
+            entityId: mutation.entityId,
+            fireAtMs: scheduledNudgeJob.fireAtMs,
+            payloadJson: scheduledNudgeJob.payloadJson,
+          }),
+        );
       }
 
       return {
@@ -2401,6 +2728,82 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const nextVersion = existing.version + 1;
+    const nextTitle = payload.title ?? existing.title;
+    const nextContext = payload.context !== undefined ? payload.context : existing.context;
+    const nextStatus = payload.status ?? existing.status;
+    const nextNudgeAt =
+      payload.nextNudgeAt !== undefined
+        ? (normalizeNullableIsoUtc(payload.nextNudgeAt) ?? null)
+        : existing.nextNudgeAt;
+
+    const entityStatements: D1PreparedStatement[] = [
+      d1
+        .prepare(
+          `UPDATE in_mind_items
+           SET title = ?,
+               context = ?,
+               status = ?,
+               nudge_interval_days = ?,
+               next_nudge_at = ?,
+               nudge_count = ?,
+               ignored_nudge_count = ?,
+               source_note_id = ?,
+               source_quote = ?,
+               version = ?,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?,
+               deleted_at = NULL
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(
+          nextTitle,
+          nextContext,
+          nextStatus,
+          payload.nudgeIntervalDays ?? existing.nudgeIntervalDays,
+          nextNudgeAt,
+          payload.nudgeCount ?? existing.nudgeCount,
+          payload.ignoredNudgeCount ?? existing.ignoredNudgeCount,
+          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+          payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
+          nextVersion,
+          userId,
+          nowIso,
+          existing.id,
+          userId,
+        ),
+      d1
+        .prepare(
+          `UPDATE notification_jobs
+           SET status = 'cancelled', updated_at = ?
+           WHERE user_id = ?
+             AND kind = 'in_mind_nudge'
+             AND entity_type = 'in_mind'
+             AND entity_id = ?
+             AND status = 'pending'`,
+        )
+        .bind(nowIso, userId, existing.id),
+    ];
+
+    let scheduledNudgeJob: { id: string; fireAtMs: number; payloadJson: string } | null = null;
+    if (OPEN_IN_MIND_STATUSES.has(nextStatus) && nextNudgeAt !== null) {
+      const fireAtMs = Date.parse(nextNudgeAt);
+      if (Number.isFinite(fireAtMs)) {
+        const jobId = generateId();
+        const payloadJson = buildInMindNudgeJobPayload(existing.id, nextTitle, nextContext);
+        entityStatements.push(
+          d1
+            .prepare(
+              `INSERT INTO notification_jobs (
+                 id, user_id, kind, entity_type, entity_id,
+                 scheduled_for_utc, status, attempt_count, payload_json,
+                 last_error, sent_at, created_at, updated_at
+               ) VALUES (?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?)`,
+            )
+            .bind(jobId, userId, existing.id, nextNudgeAt, payloadJson, nowIso, nowIso),
+        );
+        scheduledNudgeJob = { id: jobId, fireAtMs, payloadJson };
+      }
+    }
 
     const batchOutcome = await executeAtomicMutationBatch({
       userId,
@@ -2409,45 +2812,24 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       status: 'applied',
       resultVersion: nextVersion,
       nowIso,
-      entityStatements: [
-        d1
-          .prepare(
-            `UPDATE in_mind_items
-             SET title = ?,
-                 context = ?,
-                 status = ?,
-                 nudge_interval_days = ?,
-                 next_nudge_at = ?,
-                 nudge_count = ?,
-                 ignored_nudge_count = ?,
-                 source_note_id = ?,
-                 source_quote = ?,
-                 version = ?,
-                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 updated_at = ?,
-                 deleted_at = NULL
-             WHERE id = ? AND user_id = ?`,
-          )
-          .bind(
-            payload.title ?? existing.title,
-            payload.context !== undefined ? payload.context : existing.context,
-            payload.status ?? existing.status,
-            payload.nudgeIntervalDays ?? existing.nudgeIntervalDays,
-            payload.nextNudgeAt !== undefined ? payload.nextNudgeAt : existing.nextNudgeAt,
-            payload.nudgeCount ?? existing.nudgeCount,
-            payload.ignoredNudgeCount ?? existing.ignoredNudgeCount,
-            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-            nextVersion,
-            userId,
-            nowIso,
-            existing.id,
-            userId,
-          ),
-      ],
+      entityStatements,
     });
     if (batchOutcome.duplicate) {
       return batchOutcome.result;
+    }
+
+    if (scheduledNudgeJob !== null) {
+      await runBestEffortBackground(
+        scheduleHubAlarmBestEffort(userHub, {
+          id: scheduledNudgeJob.id,
+          userId,
+          kind: 'in_mind_nudge',
+          entityType: 'in_mind',
+          entityId: existing.id,
+          fireAtMs: scheduledNudgeJob.fireAtMs,
+          payloadJson: scheduledNudgeJob.payloadJson,
+        }),
+      );
     }
 
     return {
@@ -2493,7 +2875,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
           itemResult = await handleSubtaskMutation(userId, clientId, mutation, nowIso);
           break;
         case 'calendar_event':
-          itemResult = await handleCalendarEventMutation(userId, clientId, mutation, nowIso);
+          itemResult = await handleCalendarEventMutation(userId, clientId, mutation, now, nowIso);
           break;
         case 'in_mind':
           itemResult = await handleInMindMutation(userId, clientId, mutation, nowIso);

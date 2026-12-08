@@ -478,7 +478,7 @@ function stripInlineMarkdown(raw: string): string {
 function cleanQuote(raw: string): string {
   const cleaned = stripInlineMarkdown(raw)
     .replace(/(?:\u200B|\u200C|\u200D|\uFEFF)/g, '')
-    .replace(/^\s*(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|>\s?|#{1,6}\s+)/, '')
+    .replace(/^\s*(?:[-*•]\s+(?:\[[ xX]\](?:\s+|$))?|\d+[.)]\s+|>\s?|#{1,6}\s+)/, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned.length <= 500) {
@@ -970,7 +970,7 @@ function parseMarkdownLines(markdown: string): ParsedSourceLine[] {
     const indent = indentMatch?.[1]?.replace(/\t/g, '  ').length ?? 0;
     const trimmed = raw.trim();
     const isHeading = /^#{1,6}\s+/.test(trimmed);
-    const isCompletedCheckbox = /^[-*•]\s+\[[xX]\]\s+/.test(trimmed);
+    const isCompletedCheckbox = /^[-*•]\s+\[[xX]\](?:\s+|$)/.test(trimmed);
     const isBullet = /^[-*•]\s+/.test(trimmed);
     const isNumbered = /^\d+[.)]\s+/.test(trimmed);
     const quote = cleanQuote(trimmed);

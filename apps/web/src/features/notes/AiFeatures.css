@@ -144,9 +144,54 @@
     margin-block-start: 0.125rem;
   }
 
+  .cedar-ai-tray__quota-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    flex: 1;
+  }
+
   .cedar-ai-tray__quota-text {
     min-inline-size: 0;
     text-wrap: pretty;
+  }
+
+  .cedar-ai-tray__quota-reset {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cedar-ai-tray__quota-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 1.75rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-ai-tray__quota-cta:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
   }
 
   .cedar-ai-tray__error-banner {
@@ -365,6 +410,57 @@
 
   .cedar-ai-proposal__meta-item[data-tone="warning"] {
     color: var(--status-warning);
+  }
+
+  /* ── Interactive Priority Cycle & 1-Click Alternative Slot Pill ── */
+  .cedar-ai-proposal__priority-btn {
+    padding: 0.125rem 0.4375rem;
+    margin-inline-start: -0.4375rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-ai-proposal__priority-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-ai-proposal__slot-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-block-size: 1.5rem;
+    padding: 0 0.5625rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-ai-proposal__slot-pill:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
   }
 
   .cedar-ai-tray__footnote {
@@ -1233,8 +1329,20 @@
 
   /* ── Pointer-gated hover states (zero sticky touch hover) ────── */
   @media (hover: hover) and (pointer: fine) {
-    .cedar-ai-tray__accept-all:hover {
+    .cedar-ai-tray__accept-all:hover,
+    .cedar-ai-tray__quota-cta:hover {
       background-color: var(--action-primary-hover);
+    }
+
+    .cedar-ai-proposal__priority-btn:hover {
+      background-color: var(--bg-surface-subtle);
+      border-color: var(--border-subtle);
+    }
+
+    .cedar-ai-proposal__slot-pill:hover {
+      background-color: var(--action-primary);
+      border-color: var(--action-primary);
+      color: var(--on-action-primary);
     }
 
     .cedar-ai-tray__icon-btn:hover:not(:disabled),
@@ -1285,9 +1393,11 @@
   /* ── Coarse pointer touch targets (>= 44px) ──────────────────── */
   @media (pointer: coarse) {
     .cedar-ai-tray__accept-all,
+    .cedar-ai-tray__quota-cta,
     .cedar-ai-tray__icon-btn,
     .cedar-ai-tray__error-retry,
     .cedar-ai-proposal__action,
+    .cedar-ai-proposal__slot-pill,
     .cedar-ai-activity__icon-btn,
     .cedar-ai-activity__mode-pill,
     .cedar-caret-feedback__trigger,
@@ -1313,6 +1423,8 @@
     .cedar-agent-confirm-bar,
     .cedar-agent-panel__composer,
     .cedar-ai-tray__quota-banner,
+    .cedar-ai-tray__quota-cta,
+    .cedar-ai-proposal__slot-pill,
     .cedar-ai-tray__error-banner,
     .cedar-ai-tray__error-retry {
       border: 1px solid CanvasText;
@@ -1337,11 +1449,14 @@
 /* ── Reduced motion overrides (system + explicit preference) ───── */
 [data-reduce-motion="true"] .cedar-ai-tray,
 [data-reduce-motion="true"] .cedar-ai-tray__accept-all,
+[data-reduce-motion="true"] .cedar-ai-tray__quota-cta,
 [data-reduce-motion="true"] .cedar-ai-tray__icon-btn,
 [data-reduce-motion="true"] .cedar-ai-tray__error-retry,
 [data-reduce-motion="true"] .cedar-ai-proposal,
 [data-reduce-motion="true"] .cedar-ai-proposal__title-input,
 [data-reduce-motion="true"] .cedar-ai-proposal__action,
+[data-reduce-motion="true"] .cedar-ai-proposal__priority-btn,
+[data-reduce-motion="true"] .cedar-ai-proposal__slot-pill,
 [data-reduce-motion="true"] .cedar-ai-activity,
 [data-reduce-motion="true"] .cedar-ai-activity__ambient::before,
 [data-reduce-motion="true"] .cedar-ai-activity__ambient::after,
@@ -1372,11 +1487,14 @@
 
   .cedar-ai-tray,
   .cedar-ai-tray__accept-all,
+  .cedar-ai-tray__quota-cta,
   .cedar-ai-tray__icon-btn,
   .cedar-ai-tray__error-retry,
   .cedar-ai-proposal,
   .cedar-ai-proposal__title-input,
   .cedar-ai-proposal__action,
+  .cedar-ai-proposal__priority-btn,
+  .cedar-ai-proposal__slot-pill,
   .cedar-ai-activity,
   .cedar-ai-activity__icon-btn,
   .cedar-caret-feedback__trigger,

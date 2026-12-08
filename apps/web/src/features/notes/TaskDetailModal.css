@@ -266,6 +266,63 @@
     outline: none;
   }
 
+  /* Quiet monochrome source-note provenance card (PRD RF-10) */
+  .cedar-task-inspector__source {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: 0.6875rem 0.875rem;
+    border-radius: var(--radius-input);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-low);
+  }
+
+  .cedar-task-inspector__source-caption {
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-regular);
+    color: var(--text-muted);
+  }
+
+  .cedar-task-inspector__source-quote {
+    margin: 0;
+    padding-inline-start: 0.625rem;
+    border-inline-start: 2px solid var(--border-strong);
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .cedar-task-inspector__source-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    align-self: flex-start;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-task-inspector__source-link:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   .cedar-task-inspector__subtasks-grid {
     display: grid;
     grid-template-rows: 0fr;
@@ -643,7 +700,8 @@
       min-inline-size: var(--tap-target-min);
     }
 
-    .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger {
+    .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger,
+    .cedar-task-inspector__source-link {
       min-block-size: var(--tap-target-min);
     }
 
@@ -679,12 +737,20 @@
       background-color: var(--bg-surface-hover);
       color: var(--text-primary);
     }
+
+    .cedar-task-inspector__source-link:hover {
+      background-color: var(--bg-surface-high);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
   }
 
   /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
   @media (forced-colors: active) {
     .cedar-task-inspector,
     .cedar-task-inspector__hero-card,
+    .cedar-task-inspector__source,
+    .cedar-task-inspector__source-link,
     .cedar-task-inspector__editor {
       border: 1px solid CanvasText;
     }
@@ -694,6 +760,7 @@
 /* ── Reduced motion overrides (system + in-app preference) ──────── */
 [data-reduce-motion="true"] .cedar-task-inspector__action-pill,
 [data-reduce-motion="true"] .cedar-task-inspector__icon-btn,
+[data-reduce-motion="true"] .cedar-task-inspector__source-link,
 [data-reduce-motion="true"] .cedar-task-inspector__subtasks-grid,
 [data-reduce-motion="true"] .cedar-task-inspector__subtask-row,
 [data-reduce-motion="true"] .cedar-task-inspector__subtask-actions,
@@ -707,6 +774,7 @@
 @media (prefers-reduced-motion: reduce) {
   .cedar-task-inspector__action-pill,
   .cedar-task-inspector__icon-btn,
+  .cedar-task-inspector__source-link,
   .cedar-task-inspector__subtasks-grid,
   .cedar-task-inspector__subtask-row,
   .cedar-task-inspector__subtask-actions,

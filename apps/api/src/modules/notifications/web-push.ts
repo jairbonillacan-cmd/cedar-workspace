@@ -8,6 +8,7 @@ const DEFAULT_TTL_SECONDS = 86_400;
 const DEFAULT_JWT_EXPIRY_SECONDS = 12 * 3_600;
 const MAX_JWT_EXPIRY_SECONDS = 24 * 3_600;
 const AES128GCM_RECORD_SIZE = 4_096;
+export const MAX_WEB_PUSH_PAYLOAD_BYTES = 3_800;
 
 const PRODUCTION_WEB_PUSH_HOST_EXACT = new Set([
   'fcm.googleapis.com',
@@ -413,11 +414,145 @@ async function tryEncryptWebPushPayload(
   }
 }
 
+function utf8ByteLength(text: string): number {
+  return TEXT_ENCODER.encode(text).byteLength;
+}
+
+function truncateUtf8StringToMaxBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) {
+    return '';
+  }
+  if (utf8ByteLength(text) <= maxBytes) {
+    return text;
+  }
+
+  const codePoints = Array.from(text);
+  const ellipsis = '…';
+  const useEllipsis = utf8ByteLength(ellipsis) <= maxBytes;
+  let lo = 0;
+  let hi = codePoints.length;
+  let best = '';
+
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const prefix = codePoints.slice(0, mid).join('');
+    const candidate = useEllipsis && mid < codePoints.length ? `${prefix}${ellipsis}` : prefix;
+    if (utf8ByteLength(candidate) <= maxBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return best;
+}
+
+function truncateJsonRecordFieldToFit(
+  record: Record<string, unknown>,
+  field: string,
+  maxBytes: number,
+): string {
+  const rawValue = record[field];
+  if (typeof rawValue !== 'string' || rawValue.length === 0) {
+    return JSON.stringify(record);
+  }
+
+  const codePoints = Array.from(rawValue);
+  const ellipsis = '…';
+  let lo = 0;
+  let hi = codePoints.length;
+  let bestValue = '';
+  let foundFitting = false;
+
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const prefix = codePoints.slice(0, mid).join('');
+    const candidate = mid < codePoints.length ? `${prefix}${ellipsis}` : prefix;
+    const serialized = JSON.stringify({ ...record, [field]: candidate });
+    if (utf8ByteLength(serialized) <= maxBytes) {
+      bestValue = candidate;
+      foundFitting = true;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (!foundFitting) {
+    // Check whether an empty string (without ellipsis) fits.
+    const emptySerialized = JSON.stringify({ ...record, [field]: '' });
+    if (utf8ByteLength(emptySerialized) <= maxBytes) {
+      record[field] = '';
+      return emptySerialized;
+    }
+    record[field] = '';
+    return emptySerialized;
+  }
+
+  record[field] = bestValue;
+  return JSON.stringify(record);
+}
+
+function fitRecordPayloadToMaxBytes(record: Record<string, unknown>, maxBytes: number): string {
+  const initial = JSON.stringify(record);
+  if (utf8ByteLength(initial) <= maxBytes) {
+    return initial;
+  }
+
+  const mutable: Record<string, unknown> = { ...record };
+  let serialized = initial;
+
+  if (typeof mutable.body === 'string') {
+    serialized = truncateJsonRecordFieldToFit(mutable, 'body', maxBytes);
+    if (utf8ByteLength(serialized) <= maxBytes) {
+      return serialized;
+    }
+  }
+
+  if (typeof mutable.title === 'string') {
+    serialized = truncateJsonRecordFieldToFit(mutable, 'title', maxBytes);
+    if (utf8ByteLength(serialized) <= maxBytes) {
+      return serialized;
+    }
+  }
+
+  // Fallback for any other oversized string fields while preserving valid JSON <= maxBytes.
+  for (const [key, value] of Object.entries(mutable)) {
+    if (key === 'body' || key === 'title' || typeof value !== 'string') {
+      continue;
+    }
+    serialized = truncateJsonRecordFieldToFit(mutable, key, maxBytes);
+    if (utf8ByteLength(serialized) <= maxBytes) {
+      return serialized;
+    }
+  }
+
+  return truncateUtf8StringToMaxBytes(serialized, maxBytes);
+}
+
 function serializePayload(payload: string | Record<string, unknown> | null | undefined): string {
   if (payload === undefined || payload === null) {
     return '';
   }
-  return typeof payload === 'string' ? payload : JSON.stringify(payload);
+  if (typeof payload !== 'string') {
+    return fitRecordPayloadToMaxBytes(payload, MAX_WEB_PUSH_PAYLOAD_BYTES);
+  }
+  if (utf8ByteLength(payload) <= MAX_WEB_PUSH_PAYLOAD_BYTES) {
+    return payload;
+  }
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return fitRecordPayloadToMaxBytes(
+        parsed as Record<string, unknown>,
+        MAX_WEB_PUSH_PAYLOAD_BYTES,
+      );
+    }
+  } catch {
+    // Non-JSON string payload -> truncate raw UTF-8 text cleanly below.
+  }
+  return truncateUtf8StringToMaxBytes(payload, MAX_WEB_PUSH_PAYLOAD_BYTES);
 }
 
 /**
@@ -498,11 +633,17 @@ export async function sendWebPushNotification(
       input.p256dh,
       input.auth,
     );
-    if (encrypted !== null) {
-      headers.set('Content-Encoding', 'aes128gcm');
-      headers.set('Content-Type', 'application/octet-stream');
-      body = toArrayBuffer(encrypted);
+    if (encrypted === null) {
+      return {
+        ok: false,
+        gone: false,
+        status: 0,
+        error: 'encryption_failed',
+      };
     }
+    headers.set('Content-Encoding', 'aes128gcm');
+    headers.set('Content-Type', 'application/octet-stream');
+    body = toArrayBuffer(encrypted);
   }
 
   const fetchImpl = input.fetch ?? fetch;

@@ -206,6 +206,22 @@ export { TAG_SLUG_MAX_LENGTH, TagSchema, TagSlugSchema, normalizeTagSlug } from 
 export type { Tag, TagSlug } from './tags';
 
 export {
+  expandPlainDateRecurrence,
+  expandRecurrenceWindow,
+  getWeekdayCodeForDateIso,
+  isRecurrenceRuleEndedBefore,
+  parseRecurrenceRule,
+} from './recurrence';
+export type {
+  ExpandedRecurrenceInstance,
+  ExpandPlainDateRecurrenceInput,
+  ExpandRecurrenceInput,
+  ParsedRecurrenceRule,
+  RecurrenceFrequency,
+  RecurrenceWeekday,
+} from './recurrence';
+
+export {
   CreateTaskInputSchema,
   SubtaskSchema,
   TaskPrioritySchema,

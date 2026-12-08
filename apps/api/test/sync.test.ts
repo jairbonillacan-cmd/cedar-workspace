@@ -2501,4 +2501,266 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
       .all<{ entity_id: string; entity_type: string }>();
     expect(remainingFts.results).toHaveLength(0);
   });
+
+  it('strips spoofed X-Cedar-Hub-Session-Id and forwards authenticated sessionId on /v1/sync/ws', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-ws-sid', 'wssid@cedar.local');
+    const mockHub = createMockUserHubBinding();
+
+    const app = new Hono<AppContextEnv>();
+    app.use('*', async (c, next) => {
+      c.set('requestId', 'req-ws-sid');
+      c.set('userId', 'user-ws-sid');
+      c.set('sessionId', 'sess-authentic-123');
+      c.set('sessionExpiresAt', '2026-12-09T00:00:00.000Z');
+      await next();
+    });
+    app.route('/v1/sync', createSyncRoutes());
+
+    const env = {
+      DB: d1,
+      USER_HUB: mockHub.binding,
+      APP_ENV: 'development',
+      WEB_URL: 'https://app.cedar.local',
+    } as unknown as AppEnv;
+
+    const res = await app.fetch(
+      new Request('https://api.cedar.local/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://app.cedar.local',
+          'X-Cedar-Hub-Session-Id': 'spoofed-attacker-session',
+        },
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(mockHub.fetch).toHaveBeenCalledTimes(1);
+    const forwardedReq = mockHub.fetch.mock.calls[0]?.[0] as Request;
+    expect(forwardedReq.headers.get('X-Cedar-Hub-Session-Id')).toBe('sess-authentic-123');
+    expect(forwardedReq.headers.get(HUB_SESSION_EXPIRES_AT_HEADER)).toBe(
+      '2026-12-09T00:00:00.000Z',
+    );
+  });
+
+  it('normalizes offset ISO datetimes to UTC, schedules in_mind/calendar reminder jobs, and triggers best-effort Google push on sync push', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-sync-norm', 'syncnorm@cedar.local');
+
+    const scheduleAlarm = vi.fn(async () => ({ scheduled: true as const, nextAlarmAtMs: null }));
+    const mockHubBinding = {
+      getByName: vi.fn(() => ({ scheduleAlarm })),
+    } as unknown as AppEnv['USER_HUB'];
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const fixedNow = new Date('2026-12-10T10:00:00.000Z');
+
+    // Seed an active Google Calendar connection to verify best-effort push on synced calendar_event
+    const { encryptSecretToken } = await import('../src/integrations/calendar');
+    const tokenKey = 'cedar-sync-gcal-test-key-at-least-32-chars';
+    const encAccess = await encryptSecretToken('sync-access-tok', tokenKey);
+    const expiresLater = new Date(fixedNow.getTime() + 3_600_000).toISOString();
+    await d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id, calendar_name,
+           access_token_encrypted, token_expires_at, status, created_at, updated_at
+         ) VALUES (
+           'conn-sync-push', 'user-sync-norm', 'google', 'primary', 'Primary',
+           ?, ?, 'active', ?, ?
+         )`,
+      )
+      .bind(encAccess, expiresLater, fixedNow.toISOString(), fixedNow.toISOString())
+      .run();
+
+    const pushedGoogleUrls: Array<{ method: string; url: string }> = [];
+    const mockCalFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      pushedGoogleUrls.push({ method, url });
+      if (method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'g-sync-created-1',
+          etag: '"etag-sync-1"',
+          status: 'confirmed',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const service = createSyncService(d1, {
+      now: () => new Date(fixedNow.getTime()),
+      userHub: mockHubBinding,
+      calendarEnv: {
+        API_URL: 'https://api.cedar.local',
+        WEB_URL: 'https://app.cedar.local',
+        GOOGLE_CLIENT_ID: 'sync-google-client-id',
+        GOOGLE_CLIENT_SECRET: 'sync-google-client-secret',
+        TOKEN_ENCRYPTION_KEY: tokenKey,
+        BETTER_AUTH_SECRET: 'sync-better-auth-secret-32-chars-min',
+      },
+      calendarFetch: mockCalFetch,
+      waitUntil: (promise) => {
+        waitUntilPromises.push(promise);
+      },
+    });
+
+    // 1. Push task, calendar_event (with reminder), and in_mind with non-UTC offsets (-06:00 / +05:30)
+    const pushRes = await service.pushMutations('user-sync-norm', {
+      clientId: 'mobile-client',
+      mutations: [
+        {
+          mutationId: 'norm-task-1',
+          entityType: 'task',
+          entityId: 'task-norm-1',
+          op: 'upsert',
+          payload: {
+            title: 'Submit quarterly filing',
+            dueAt: '2026-12-10T18:00:00-06:00',
+            scheduledStartAt: '2026-12-10T10:00:00-06:00',
+            scheduledEndAt: '2026-12-10T11:30:00-06:00',
+          },
+          clientUpdatedAt: '2026-12-10T10:00:00.000Z',
+        },
+        {
+          mutationId: 'norm-evt-1',
+          entityType: 'calendar_event',
+          entityId: 'evt-norm-1',
+          op: 'upsert',
+          payload: {
+            title: 'Board presentation',
+            startAt: '2026-12-10T09:00:00-06:00', // 15:00:00.000Z
+            endAt: '2026-12-10T10:00:00-06:00', // 16:00:00.000Z
+            reminderMinutesBefore: 20, // 14:40:00.000Z
+          },
+          clientUpdatedAt: '2026-12-10T10:00:01.000Z',
+        },
+        {
+          mutationId: 'norm-im-1',
+          entityType: 'in_mind',
+          entityId: 'im-norm-1',
+          op: 'upsert',
+          payload: {
+            title: 'Renew passport',
+            context: 'Check appointment slots',
+            status: 'active',
+            nextNudgeAt: '2026-12-13T14:30:00+05:30', // 09:00:00.000Z
+          },
+          clientUpdatedAt: '2026-12-10T10:00:02.000Z',
+        },
+      ],
+    });
+    expect(pushRes.results.every((r) => r.status === 'applied')).toBe(true);
+    await Promise.all(waitUntilPromises);
+
+    // Verify all timestamps were normalized to canonical UTC ISO strings in D1
+    const taskRow = await d1
+      .prepare('SELECT due_at, scheduled_start_at, scheduled_end_at FROM tasks WHERE id = ?')
+      .bind('task-norm-1')
+      .first<{ due_at: string; scheduled_start_at: string; scheduled_end_at: string }>();
+    expect(taskRow).toEqual({
+      due_at: '2026-12-11T00:00:00.000Z',
+      scheduled_start_at: '2026-12-10T16:00:00.000Z',
+      scheduled_end_at: '2026-12-10T17:30:00.000Z',
+    });
+
+    const evtRow = await d1
+      .prepare(
+        'SELECT start_at, end_at, external_event_id, sync_status FROM calendar_events WHERE id = ?',
+      )
+      .bind('evt-norm-1')
+      .first<{
+        start_at: string;
+        end_at: string;
+        external_event_id: string | null;
+        sync_status: string;
+      }>();
+    expect(evtRow).toEqual({
+      start_at: '2026-12-10T15:00:00.000Z',
+      end_at: '2026-12-10T16:00:00.000Z',
+      external_event_id: 'g-sync-created-1',
+      sync_status: 'synced',
+    });
+    expect(pushedGoogleUrls.some((c) => c.method === 'POST' && c.url.includes('/events'))).toBe(
+      true,
+    );
+
+    const imRow = await d1
+      .prepare('SELECT next_nudge_at FROM in_mind_items WHERE id = ?')
+      .bind('im-norm-1')
+      .first<{ next_nudge_at: string }>();
+    expect(imRow?.next_nudge_at).toBe('2026-12-13T09:00:00.000Z');
+
+    // Both notification_jobs rows were created atomically and UserHubDO alarms scheduled
+    const pendingJobs = await d1
+      .prepare(
+        `SELECT kind, entity_type, entity_id, scheduled_for_utc, status
+         FROM notification_jobs
+         WHERE user_id = 'user-sync-norm' AND status = 'pending'
+         ORDER BY kind ASC`,
+      )
+      .all<{
+        kind: string;
+        entity_type: string;
+        entity_id: string;
+        scheduled_for_utc: string;
+        status: string;
+      }>();
+    expect(pendingJobs.results).toEqual([
+      {
+        kind: 'exact',
+        entity_type: 'calendar_event',
+        entity_id: 'evt-norm-1',
+        scheduled_for_utc: '2026-12-10T14:40:00.000Z',
+        status: 'pending',
+      },
+      {
+        kind: 'in_mind_nudge',
+        entity_type: 'in_mind',
+        entity_id: 'im-norm-1',
+        scheduled_for_utc: '2026-12-13T09:00:00.000Z',
+        status: 'pending',
+      },
+    ]);
+    expect(scheduleAlarm).toHaveBeenCalledTimes(2);
+
+    // 2. Completing in_mind and deleting calendar_event cancel their pending jobs and push delete to Google
+    waitUntilPromises.length = 0;
+    const cancelRes = await service.pushMutations('user-sync-norm', {
+      clientId: 'mobile-client',
+      mutations: [
+        {
+          mutationId: 'norm-im-done',
+          entityType: 'in_mind',
+          entityId: 'im-norm-1',
+          op: 'upsert',
+          payload: { status: 'done' },
+          clientUpdatedAt: '2026-12-10T10:05:00.000Z',
+        },
+        {
+          mutationId: 'norm-evt-del',
+          entityType: 'calendar_event',
+          entityId: 'evt-norm-1',
+          op: 'delete',
+          clientUpdatedAt: '2026-12-10T10:05:01.000Z',
+        },
+      ],
+    });
+    expect(cancelRes.results.every((r) => r.status === 'applied')).toBe(true);
+    await Promise.all(waitUntilPromises);
+
+    const remainingPending = await d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM notification_jobs WHERE user_id = 'user-sync-norm' AND status = 'pending'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(remainingPending?.count ?? 0)).toBe(0);
+    expect(
+      pushedGoogleUrls.some((c) => c.method === 'DELETE' && c.url.includes('g-sync-created-1')),
+    ).toBe(true);
+  });
 });

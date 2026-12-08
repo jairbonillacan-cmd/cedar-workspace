@@ -15,8 +15,12 @@ import {
 } from '@cedar/ui';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
   CalendarClock,
   Check,
+  FileText,
   Flag,
   GripHorizontal,
   ListChecks,
@@ -39,6 +43,7 @@ import * as m from 'motion/react-m';
 import {
   type FormEvent,
   type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -58,6 +63,9 @@ import {
   liquidMorphEase,
 } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
+import { useInertBackground } from '../../lib/modal-inert';
+import { useOptionalRouter } from '../../lib/router';
+import { useCompactViewport } from '../../lib/use-compact-viewport';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
   type QuickPostponePreset,
@@ -86,6 +94,7 @@ export interface TaskDetailModalProps {
   readonly onToggleSubtask: (taskId: string, subtaskId: string) => void;
   readonly onAddSubtask: (taskId: string, title: string) => void;
   readonly onUpdateSubtask?: (taskId: string, subtaskId: string, title: string) => void;
+  readonly onReorderSubtasks?: (taskId: string, subtasks: readonly WorkspaceTaskSubtask[]) => void;
   readonly onDeleteSubtask?: (taskId: string, subtaskId: string) => void;
   readonly onArchiveTask: (taskId: string) => void;
   readonly onDeleteTask: (taskId: string) => void;
@@ -97,8 +106,6 @@ const DEFAULT_WIDTH = 496;
 const DEFAULT_HEIGHT = 576;
 const MIN_WIDTH = 280;
 const MIN_HEIGHT = 380;
-const MOBILE_MEDIA_QUERY = '(max-width: 59.99rem)';
-const MOBILE_MEDIA_QUERY_PX = '(max-width: 959px)';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -110,98 +117,8 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-function readIsMobileViewport(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false;
-  }
-  return (
-    window.matchMedia(MOBILE_MEDIA_QUERY).matches ||
-    window.matchMedia(MOBILE_MEDIA_QUERY_PX).matches
-  );
-}
-
-const INERT_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
-
-/**
- * Ref-counted background `inert` + `aria-hidden="true"` lock for desktop `<dialog open>` portals,
- * preventing screen-reader virtual cursors from escaping into sibling DOM while restoring cleanly
- * across nested or sequential modals.
- */
-function acquireBackgroundInert(
-  dialogEl: HTMLElement | null,
-  scrimEl: HTMLElement | null,
-): () => void {
-  if (typeof document === 'undefined' || !document.body) {
-    return () => undefined;
-  }
-
-  const locked: HTMLElement[] = [];
-  for (const child of Array.from(document.body.children)) {
-    if (!(child instanceof HTMLElement)) {
-      continue;
-    }
-    if (child === dialogEl || child === scrimEl) {
-      continue;
-    }
-    if (INERT_SKIP_TAGS.has(child.tagName)) {
-      continue;
-    }
-    if (
-      child.classList.contains('cedar-task-inspector') ||
-      child.classList.contains('cedar-task-inspector__scrim') ||
-      child.hasAttribute('data-radix-popper-content-wrapper') ||
-      child.hasAttribute('data-radix-portal')
-    ) {
-      continue;
-    }
-    if (dialogEl && child.contains(dialogEl)) {
-      continue;
-    }
-
-    const rawCount = Number(child.getAttribute('data-cedar-inert-count') ?? '0');
-    const prevCount = Number.isFinite(rawCount) && rawCount > 0 ? rawCount : 0;
-    if (prevCount === 0) {
-      const hadInert = child.hasAttribute('inert') || ('inert' in child && Boolean(child.inert));
-      const prevAriaHidden = child.getAttribute('aria-hidden');
-      child.setAttribute('data-cedar-prev-inert', hadInert ? '1' : '0');
-      child.setAttribute('data-cedar-prev-aria-hidden', prevAriaHidden ?? '__none__');
-      child.setAttribute('inert', '');
-      if ('inert' in child) {
-        child.inert = true;
-      }
-      child.setAttribute('aria-hidden', 'true');
-    }
-    child.setAttribute('data-cedar-inert-count', String(prevCount + 1));
-    locked.push(child);
-  }
-
-  return () => {
-    for (const el of locked) {
-      const rawCurrent = Number(el.getAttribute('data-cedar-inert-count') ?? '0');
-      const currentCount = Number.isFinite(rawCurrent) ? rawCurrent : 0;
-      const nextCount = Math.max(0, currentCount - 1);
-      if (nextCount > 0) {
-        el.setAttribute('data-cedar-inert-count', String(nextCount));
-        continue;
-      }
-      el.removeAttribute('data-cedar-inert-count');
-      const hadInert = el.getAttribute('data-cedar-prev-inert') === '1';
-      const prevAriaHidden = el.getAttribute('data-cedar-prev-aria-hidden');
-      el.removeAttribute('data-cedar-prev-inert');
-      el.removeAttribute('data-cedar-prev-aria-hidden');
-      if (!hadInert) {
-        el.removeAttribute('inert');
-        if ('inert' in el) {
-          el.inert = false;
-        }
-      }
-      if (prevAriaHidden === '__none__' || prevAriaHidden === null) {
-        el.removeAttribute('aria-hidden');
-      } else {
-        el.setAttribute('aria-hidden', prevAriaHidden);
-      }
-    }
-  };
+function isModifiedNavigationClick(event: ReactMouseEvent<HTMLAnchorElement>): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -335,11 +252,13 @@ export function TaskDetailModal({
   onToggleSubtask,
   onAddSubtask,
   onUpdateSubtask,
+  onReorderSubtasks,
   onDeleteSubtask,
   onArchiveTask,
   onDeleteTask,
 }: TaskDetailModalProps): ReactNode {
-  const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
+  const router = useOptionalRouter();
+  const isMobile = useCompactViewport(59.99);
   const [rect, setRect] = useState(computeInitialRect);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [titleDraft, setTitleDraft] = useState(task?.title ?? '');
@@ -374,6 +293,7 @@ export function TaskDetailModal({
   const rectRef = useRef(rect);
   rectRef.current = rect;
 
+  const portalLayerRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const confirmDialogRef = useRef<HTMLDivElement | null>(null);
@@ -398,35 +318,6 @@ export function TaskDetailModal({
 
   const reduceMotion = useReducedMotionConfig();
   const isReducedMotion = Boolean(reduceMotion) || isReduceMotionPreferred();
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return undefined;
-    }
-    const mqlRem = window.matchMedia(MOBILE_MEDIA_QUERY);
-    const mqlPx = window.matchMedia(MOBILE_MEDIA_QUERY_PX);
-    const sync = () => {
-      setIsMobile(mqlRem.matches || mqlPx.matches);
-    };
-    sync();
-    if (
-      typeof mqlRem.addEventListener === 'function' &&
-      typeof mqlPx.addEventListener === 'function'
-    ) {
-      mqlRem.addEventListener('change', sync);
-      mqlPx.addEventListener('change', sync);
-      return () => {
-        mqlRem.removeEventListener('change', sync);
-        mqlPx.removeEventListener('change', sync);
-      };
-    }
-    mqlRem.addListener(sync);
-    mqlPx.addListener(sync);
-    return () => {
-      mqlRem.removeListener(sync);
-      mqlPx.removeListener(sync);
-    };
-  }, []);
 
   const copy = useMemo(
     () =>
@@ -471,7 +362,11 @@ export function TaskDetailModal({
             addSubtask: 'Add subtask',
             editSubtask: 'Edit subtask',
             deleteSubtask: 'Delete subtask',
+            moveSubtaskUp: 'Move subtask up',
+            moveSubtaskDown: 'Move subtask down',
             subtaskPlaceholder: 'Write a subtask…',
+            sourceNoteCaption: 'Source note',
+            sourceNoteAction: 'View source note',
             notesPlaceholder: 'Start writing task notes…',
             toolbarLabel: 'Text formatting',
             textStyleLabel: 'Text style',
@@ -523,7 +418,11 @@ export function TaskDetailModal({
             addSubtask: 'Agregar subtarea',
             editSubtask: 'Editar subtarea',
             deleteSubtask: 'Eliminar subtarea',
+            moveSubtaskUp: 'Mover subtarea arriba',
+            moveSubtaskDown: 'Mover subtarea abajo',
             subtaskPlaceholder: 'Escribe una subtarea…',
+            sourceNoteCaption: 'Nota de origen',
+            sourceNoteAction: 'Ver nota de origen',
             notesPlaceholder: 'Empieza a escribir notas de la tarea…',
             toolbarLabel: 'Formato de texto',
             textStyleLabel: 'Estilo de texto',
@@ -663,13 +562,8 @@ export function TaskDetailModal({
     };
   }, []);
 
-  // Lock background siblings inert + aria-hidden while desktop modal dialog is open
-  useEffect(() => {
-    if (!isDesktopDialogReady) {
-      return undefined;
-    }
-    return acquireBackgroundInert(dialogRef.current, scrimRef.current);
-  }, [isDesktopDialogReady]);
+  // Lock background siblings inert + aria-hidden via shared ref-counted modal-inert helper
+  useInertBackground(isDesktopDialogReady, portalLayerRef);
 
   // Move focus to the Cancel button when inline archive/delete confirmation opens,
   // and restore focus to the triggering Archive/Delete control when dismissed.
@@ -972,6 +866,61 @@ export function TaskDetailModal({
         });
       }
       setLivePostponeMessage(copy.postponeAnnounced(presetLabel));
+    };
+
+    const sourceNoteId = activeTask.noteId?.trim() || null;
+    const sourceNoteHref = sourceNoteId ? `/notes?note=${encodeURIComponent(sourceNoteId)}` : null;
+
+    const handleOpenSourceNote = (clickEvent: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (!sourceNoteId || isModifiedNavigationClick(clickEvent)) {
+        return;
+      }
+      if (router) {
+        clickEvent.preventDefault();
+        handleClose();
+        router.push('/notes', { query: { note: sourceNoteId } });
+      } else {
+        handleClose();
+      }
+    };
+
+    const canReorderSubtasks = activeTask.subtasks.length > 1;
+    const handleMoveSubtask = (index: number, delta: -1 | 1) => {
+      const targetIndex = index + delta;
+      if (targetIndex < 0 || targetIndex >= activeTask.subtasks.length) {
+        return;
+      }
+      const nextSubtasks = [...activeTask.subtasks];
+      const [moved] = nextSubtasks.splice(index, 1);
+      if (!moved) {
+        return;
+      }
+      nextSubtasks.splice(targetIndex, 0, moved);
+      if (onReorderSubtasks) {
+        onReorderSubtasks(activeTask.id, nextSubtasks);
+      } else {
+        onUpdateTask(activeTask.id, { subtasks: nextSubtasks });
+      }
+      if (
+        (delta === -1 && targetIndex === 0) ||
+        (delta === 1 && targetIndex === nextSubtasks.length - 1)
+      ) {
+        const fallbackDir = delta === -1 ? 'down' : 'up';
+        window.requestAnimationFrame(() => {
+          const root = bodyScope.current ?? dialogRef.current;
+          if (!root) {
+            return;
+          }
+          const buttons = root.querySelectorAll<HTMLButtonElement>('[data-subtask-reorder-id]');
+          const nextFocus = Array.from(buttons).find(
+            (btn) =>
+              btn.dataset.subtaskReorderId === moved.id &&
+              btn.dataset.subtaskReorderDir === fallbackDir &&
+              !btn.disabled,
+          );
+          nextFocus?.focus({ preventScroll: true });
+        });
+      }
     };
 
     return (
@@ -1335,6 +1284,26 @@ export function TaskDetailModal({
             }}
             className="cedar-task-inspector__desc-input"
           />
+
+          {sourceNoteHref ? (
+            <div className="cedar-task-inspector__source" data-testid="task-detail-source-note">
+              <span className="cedar-task-inspector__source-caption">{copy.sourceNoteCaption}</span>
+              {activeTask.sourceQuote ? (
+                <blockquote className="cedar-task-inspector__source-quote">
+                  “{activeTask.sourceQuote}”
+                </blockquote>
+              ) : null}
+              <a
+                href={sourceNoteHref}
+                className="cedar-task-inspector__source-link cedar-pressable"
+                onClick={handleOpenSourceNote}
+              >
+                <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.sourceNoteAction}</span>
+                <ArrowUpRight size={14} strokeWidth={1.5} aria-hidden="true" />
+              </a>
+            </div>
+          ) : null}
         </div>
 
         {/* Connected external L-curve subtasks tree (CSS Grid disclosure wrapper) */}
@@ -1357,8 +1326,10 @@ export function TaskDetailModal({
                     className="cedar-task-inspector__subtasks-list"
                     onPointerLeave={() => setHoveredSubtaskId(null)}
                   >
-                    {activeTask.subtasks.map((sub) => {
+                    {activeTask.subtasks.map((sub, subIndex) => {
                       const isEditingSubtask = editingSubtaskId === sub.id;
+                      const isFirstSubtask = subIndex === 0;
+                      const isLastSubtask = subIndex === activeTask.subtasks.length - 1;
                       return (
                         <li
                           key={sub.id}
@@ -1434,8 +1405,36 @@ export function TaskDetailModal({
                                   )
                                 }
                               />
-                              {onUpdateSubtask || onDeleteSubtask ? (
+                              {canReorderSubtasks || onUpdateSubtask || onDeleteSubtask ? (
                                 <div className="cedar-task-inspector__subtask-actions">
+                                  {canReorderSubtasks ? (
+                                    <>
+                                      <IconButton
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={isFirstSubtask}
+                                        data-subtask-reorder-id={sub.id}
+                                        data-subtask-reorder-dir="up"
+                                        aria-label={`${copy.moveSubtaskUp}: ${sub.title}`}
+                                        title={copy.moveSubtaskUp}
+                                        icon={<ArrowUp size={13} strokeWidth={1.5} />}
+                                        className="cedar-task-card__tool-btn"
+                                        onClick={() => handleMoveSubtask(subIndex, -1)}
+                                      />
+                                      <IconButton
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={isLastSubtask}
+                                        data-subtask-reorder-id={sub.id}
+                                        data-subtask-reorder-dir="down"
+                                        aria-label={`${copy.moveSubtaskDown}: ${sub.title}`}
+                                        title={copy.moveSubtaskDown}
+                                        icon={<ArrowDown size={13} strokeWidth={1.5} />}
+                                        className="cedar-task-card__tool-btn"
+                                        onClick={() => handleMoveSubtask(subIndex, 1)}
+                                      />
+                                    </>
+                                  ) : null}
                                   {onUpdateSubtask ? (
                                     <IconButton
                                       variant="ghost"
@@ -1599,30 +1598,36 @@ export function TaskDetailModal({
   return createPortal(
     <AnimatePresence custom={exitOriginRef.current}>
       {isDesktopDialogReady && task ? (
-        <m.div
-          ref={scrimRef}
-          key="task-inspector-scrim"
-          aria-hidden="true"
-          className="cedar-task-inspector__scrim"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: isReducedMotion ? 0.1 : 0.22, ease: [0.22, 1, 0.36, 1] }}
-          onPointerDown={() => {
-            scrimBlockedByPopperRef.current = Boolean(
-              document.querySelector('[data-radix-popper-content-wrapper], [role="menu"]'),
-            );
-          }}
-          onClick={() => {
-            if (scrimBlockedByPopperRef.current) {
-              scrimBlockedByPopperRef.current = false;
-              return;
-            }
-            handleClose();
-          }}
-        />
+        <div
+          ref={portalLayerRef}
+          key="task-inspector-layer"
+          className="cedar-task-inspector__layer"
+        >
+          <m.div
+            ref={scrimRef}
+            key="task-inspector-scrim"
+            aria-hidden="true"
+            className="cedar-task-inspector__scrim"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: isReducedMotion ? 0.1 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+            onPointerDown={() => {
+              scrimBlockedByPopperRef.current = Boolean(
+                document.querySelector('[data-radix-popper-content-wrapper], [role="menu"]'),
+              );
+            }}
+            onClick={() => {
+              if (scrimBlockedByPopperRef.current) {
+                scrimBlockedByPopperRef.current = false;
+                return;
+              }
+              handleClose();
+            }}
+          />
+          {modalNode}
+        </div>
       ) : null}
-      {modalNode}
     </AnimatePresence>,
     document.body,
   );

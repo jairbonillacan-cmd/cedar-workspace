@@ -5,9 +5,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from '@cedar/ui';
-import Placeholder from '@tiptap/extension-placeholder';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import {
   Bold,
   ChevronDown,
@@ -21,6 +19,7 @@ import {
   Underline as UnderlineIcon,
 } from 'lucide-react';
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef } from 'react';
+import { createCedarEditorExtensions } from './editorExtensions';
 import { editorJsonToMarkdown, markdownToEditorHtml } from './noteMarkdown';
 
 type MiniBlockKind = 'paragraph' | 'h1' | 'h2';
@@ -80,19 +79,12 @@ export default function TaskDetailRichNoteEditor({
 
   const miniEditor = useEditor(
     {
-      extensions: [
-        StarterKit.configure({
-          heading: { levels: [1, 2] },
-          code: false,
-          codeBlock: false,
-          horizontalRule: false,
-          link: false,
-        }),
-        Placeholder.configure({
-          placeholder: () => notesPlaceholderRef.current,
-          showOnlyCurrent: true,
-        }),
-      ],
+      extensions: createCedarEditorExtensions({
+        headingLevels: [1, 2],
+        includeBlockquote: true,
+        includeTaskList: false,
+        placeholder: () => notesPlaceholderRef.current,
+      }),
       content: markdownToEditorHtml(notes),
       immediatelyRender: true,
       editorProps: {

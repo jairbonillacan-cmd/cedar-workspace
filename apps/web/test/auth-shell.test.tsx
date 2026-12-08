@@ -10,6 +10,7 @@ import { InMemorySyncStorage, type SyncListener, type SyncSnapshot } from '@ceda
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { type ReactNode, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readStoredAiSyncMode } from '../src/App';
 import { AppShell } from '../src/components/AppShell';
 import { LiquidMorphOverlay } from '../src/components/morph';
 import { AuthScreen, CLOUDFLARE_TEST_SITE_KEY, TURNSTILE_TEST_TOKEN } from '../src/features/auth';
@@ -22,7 +23,18 @@ import {
   OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
   OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
 } from '../src/lib/offline-entity-queue-meta';
+import {
+  type BeforeInstallPromptEvent,
+  resetPwaInstallPromptForTests,
+  usePwaInstallPrompt,
+} from '../src/lib/pwa-install';
 import { RouterProvider, useRouter } from '../src/lib/router';
+import {
+  isEditableElement,
+  isRecord,
+  normalizeSearchText,
+  resolveLocalTimezone,
+} from '../src/lib/runtime-utils';
 import {
   EDITOR_WIDTH_STORAGE_KEY,
   NAV_STYLE_STORAGE_KEY,
@@ -32,6 +44,7 @@ import {
   TEXT_SCALE_STORAGE_KEY,
   ThemeProvider,
 } from '../src/lib/theme';
+import { useCompactViewport } from '../src/lib/use-compact-viewport';
 
 const SAMPLE_USER: AuthUser = {
   id: 'user-elena',
@@ -1448,5 +1461,180 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     await waitFor(() => {
       expect(screen.getByText('Los movimientos de créditos aparecerán aquí')).toBeInTheDocument();
     });
+  });
+});
+
+describe('Core runtime utils, readStoredAiSyncMode, useCompactViewport, and usePwaInstallPrompt', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    installMatchMediaMock(false);
+    resetPwaInstallPromptForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPwaInstallPromptForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('defaults AI sync mode to review while honoring explicit auto preference', () => {
+    expect(readStoredAiSyncMode()).toBe('review');
+
+    window.localStorage.setItem('cedar-ai-sync-mode', 'auto');
+    expect(readStoredAiSyncMode()).toBe('auto');
+
+    window.localStorage.setItem('cedar-ai-sync-mode', 'review');
+    expect(readStoredAiSyncMode()).toBe('review');
+
+    window.localStorage.setItem('cedar-ai-sync-mode', 'unexpected-value');
+    expect(readStoredAiSyncMode()).toBe('review');
+  });
+
+  it('exports pure runtime-utils helpers (isRecord, resolveLocalTimezone, normalizeSearchText, isEditableElement)', () => {
+    expect(isRecord({ a: 1 })).toBe(true);
+    expect(isRecord(null)).toBe(false);
+    expect(isRecord([])).toBe(false);
+    expect(isRecord('text')).toBe(false);
+
+    const tz = resolveLocalTimezone();
+    expect(typeof tz).toBe('string');
+    expect(tz.length).toBeGreaterThan(0);
+
+    expect(normalizeSearchText('  Café & Reunión  ')).toBe('cafe & reunion');
+
+    const input = document.createElement('input');
+    const div = document.createElement('div');
+    const textbox = document.createElement('div');
+    textbox.setAttribute('role', 'textbox');
+    const nested = document.createElement('span');
+    textbox.append(nested);
+
+    expect(isEditableElement(input)).toBe(true);
+    expect(isEditableElement(div)).toBe(false);
+    expect(isEditableElement(textbox)).toBe(true);
+    expect(isEditableElement(nested)).toBe(true);
+    expect(isEditableElement(null)).toBe(false);
+  });
+
+  it('tracks compact viewport changes safely via useCompactViewport', () => {
+    let changeHandler: ((event: MediaQueryListEvent) => void) | null = null;
+    const mql: MediaQueryList = {
+      matches: true,
+      media: '(max-width: 60rem)',
+      onchange: null,
+      addEventListener: vi.fn((_type, listener) => {
+        changeHandler = listener as (event: MediaQueryListEvent) => void;
+      }),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+    };
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn(() => mql),
+    });
+
+    function ViewportProbe(): ReactNode {
+      const compact = useCompactViewport();
+      return <span data-testid="compact-probe">{compact ? 'compact' : 'wide'}</span>;
+    }
+
+    render(<ViewportProbe />);
+    expect(screen.getByTestId('compact-probe')).toHaveTextContent('compact');
+
+    act(() => {
+      changeHandler?.({ matches: false } as MediaQueryListEvent);
+    });
+    expect(screen.getByTestId('compact-probe')).toHaveTextContent('wide');
+  });
+
+  it('captures beforeinstallprompt and appinstalled events via usePwaInstallPrompt', async () => {
+    let latestOutcome: string | null = null;
+
+    function PwaProbe(): ReactNode {
+      const { canInstall, isInstalled, promptInstall } = usePwaInstallPrompt();
+      return (
+        <div>
+          <span data-testid="pwa-can-install">{String(canInstall)}</span>
+          <span data-testid="pwa-is-installed">{String(isInstalled)}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void promptInstall().then((outcome) => {
+                latestOutcome = outcome;
+              });
+            }}
+          >
+            Instalar
+          </button>
+        </div>
+      );
+    }
+
+    render(<PwaProbe />);
+    expect(screen.getByTestId('pwa-can-install')).toHaveTextContent('false');
+    expect(screen.getByTestId('pwa-is-installed')).toHaveTextContent('false');
+
+    // Calling promptInstall before event arrives returns unavailable
+    fireEvent.click(screen.getByRole('button', { name: 'Instalar' }));
+    await waitFor(() => {
+      expect(latestOutcome).toBe('unavailable');
+    });
+
+    // Dispatch synthetic beforeinstallprompt (dismissed)
+    const promptSpy = vi.fn(async () => undefined);
+    const dismissedEvent = new Event('beforeinstallprompt', {
+      cancelable: true,
+    }) as BeforeInstallPromptEvent;
+    Object.defineProperty(dismissedEvent, 'prompt', { value: promptSpy });
+    Object.defineProperty(dismissedEvent, 'userChoice', {
+      value: Promise.resolve({ outcome: 'dismissed' as const, platform: 'web' }),
+    });
+
+    act(() => {
+      window.dispatchEvent(dismissedEvent);
+    });
+    expect(dismissedEvent.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('pwa-can-install')).toHaveTextContent('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Instalar' }));
+    await waitFor(() => {
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+      expect(latestOutcome).toBe('dismissed');
+      expect(screen.getByTestId('pwa-can-install')).toHaveTextContent('false');
+      expect(screen.getByTestId('pwa-is-installed')).toHaveTextContent('false');
+    });
+
+    // Dispatch second prompt (accepted) -> marks installed
+    const acceptPromptSpy = vi.fn(async () => undefined);
+    const acceptedEvent = new Event('beforeinstallprompt', {
+      cancelable: true,
+    }) as BeforeInstallPromptEvent;
+    Object.defineProperty(acceptedEvent, 'prompt', { value: acceptPromptSpy });
+    Object.defineProperty(acceptedEvent, 'userChoice', {
+      value: Promise.resolve({ outcome: 'accepted' as const, platform: 'web' }),
+    });
+
+    act(() => {
+      window.dispatchEvent(acceptedEvent);
+    });
+    expect(screen.getByTestId('pwa-can-install')).toHaveTextContent('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Instalar' }));
+    await waitFor(() => {
+      expect(acceptPromptSpy).toHaveBeenCalledTimes(1);
+      expect(latestOutcome).toBe('accepted');
+      expect(screen.getByTestId('pwa-is-installed')).toHaveTextContent('true');
+      expect(screen.getByTestId('pwa-can-install')).toHaveTextContent('false');
+    });
+
+    // appinstalled event also marks installed
+    resetPwaInstallPromptForTests();
+    act(() => {
+      window.dispatchEvent(new Event('appinstalled'));
+    });
+    expect(screen.getByTestId('pwa-is-installed')).toHaveTextContent('true');
   });
 });

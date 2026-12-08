@@ -63,6 +63,104 @@ async function extractTurnstileToken(request: Request): Promise<string | null> {
 }
 
 const SIGN_OUT_PATHS = ['/sign-out', '/api/auth/sign-out'] as const;
+const CHANGE_PASSWORD_PATHS = ['/change-password', '/api/auth/change-password'] as const;
+const RESET_PASSWORD_PATHS = ['/reset-password', '/api/auth/reset-password'] as const;
+const REVOKE_SESSIONS_PATHS = ['/revoke-sessions', '/api/auth/revoke-sessions'] as const;
+const REVOKE_OTHER_SESSIONS_PATHS = [
+  '/revoke-other-sessions',
+  '/api/auth/revoke-other-sessions',
+] as const;
+const REVOKE_SESSION_PATHS = ['/revoke-session', '/api/auth/revoke-session'] as const;
+
+type HubTeardownAction =
+  | { mode: 'all'; reason: string }
+  | { mode: 'session'; sessionId: string | null; reason: string }
+  | { mode: 'other'; exceptSessionId: string | null; reason: string };
+
+async function readClonedJsonRecord(request: Request): Promise<Record<string, unknown> | null> {
+  const contentType = request.headers.get('content-type')?.toLowerCase() ?? '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = await request.clone().json();
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function getSessionSnapshot(
+  auth: ReturnType<typeof createAuth>,
+  headers: Headers,
+): Promise<{ userId: string | null; sessionId: string | null }> {
+  try {
+    const sessionData = await auth.api.getSession({ headers });
+    return {
+      userId: sessionData?.user?.id ?? null,
+      sessionId: sessionData?.session?.id ?? null,
+    };
+  } catch {
+    return { userId: null, sessionId: null };
+  }
+}
+
+function scheduleHubTeardown(
+  c: Context<AppContextEnv>,
+  userId: string | null,
+  action: HubTeardownAction,
+): void {
+  if (userId === null || c.env.USER_HUB === undefined) {
+    return;
+  }
+  const hub = c.env.USER_HUB;
+  safeWaitUntil(
+    c,
+    (async () => {
+      try {
+        if (!hub || typeof hub.getByName !== 'function') {
+          return;
+        }
+        const stub = hub.getByName(userId);
+        if (!stub) {
+          return;
+        }
+
+        if (action.mode === 'session') {
+          if (action.sessionId !== null && typeof stub.closeWebSocketsForSession === 'function') {
+            await stub.closeWebSocketsForSession(action.sessionId, action.reason, 4401);
+            return;
+          }
+          if (typeof stub.closeWebSockets === 'function') {
+            await stub.closeWebSockets(action.reason, 4401);
+          }
+          return;
+        }
+
+        if (action.mode === 'other') {
+          if (action.exceptSessionId !== null && typeof stub.closeOtherWebSockets === 'function') {
+            await stub.closeOtherWebSockets(action.exceptSessionId, action.reason, 4401);
+            return;
+          }
+          if (typeof stub.closeWebSockets === 'function') {
+            await stub.closeWebSockets(action.reason, 4401);
+          }
+          return;
+        }
+
+        if (typeof stub.closeWebSockets === 'function') {
+          await stub.closeWebSockets(action.reason, 4401);
+        }
+      } catch {
+        // Best-effort live socket teardown on session/credential revocation.
+      }
+    })(),
+  );
+}
 
 async function forwardToBetterAuth(c: Context<AppContextEnv>): Promise<Response> {
   const auth = createAuth(c.env);
@@ -71,37 +169,149 @@ async function forwardToBetterAuth(c: Context<AppContextEnv>): Promise<Response>
 
 async function handleSignOut(c: Context<AppContextEnv>): Promise<Response> {
   const auth = createAuth(c.env);
-  let userIdToDisconnect: string | null = null;
-  try {
-    const sessionData = await auth.api.getSession({
-      headers: c.req.raw.headers,
+  const { userId, sessionId } = await getSessionSnapshot(auth, c.req.raw.headers);
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userId !== null) {
+    scheduleHubTeardown(c, userId, {
+      mode: 'session',
+      sessionId,
+      reason: 'Signed out',
     });
-    userIdToDisconnect = sessionData?.user?.id ?? null;
-  } catch {
-    userIdToDisconnect = null;
+  }
+
+  return response;
+}
+
+async function handleChangePassword(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  const [{ userId, sessionId }, body] = await Promise.all([
+    getSessionSnapshot(auth, c.req.raw.headers),
+    readClonedJsonRecord(c.req.raw),
+  ]);
+  const revokeOtherSessions = body?.revokeOtherSessions;
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userId !== null && revokeOtherSessions !== false) {
+    scheduleHubTeardown(
+      c,
+      userId,
+      sessionId !== null
+        ? { mode: 'other', exceptSessionId: sessionId, reason: 'Password changed' }
+        : { mode: 'all', reason: 'Password changed' },
+    );
+  }
+
+  return response;
+}
+
+async function handleResetPassword(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  const body = await readClonedJsonRecord(c.req.raw);
+  const bodyToken = typeof body?.token === 'string' ? body.token.trim() : '';
+  const queryToken = c.req.query('token')?.trim() ?? '';
+  const resetToken = bodyToken || queryToken;
+
+  let userId: string | null = null;
+  if (resetToken.length > 0 && c.env.DB !== undefined) {
+    try {
+      const row = await c.env.DB.prepare(
+        'SELECT value FROM verification WHERE identifier = ? LIMIT 1',
+      )
+        .bind(`reset-password:${resetToken}`)
+        .first<{ value?: string }>();
+      const candidate = typeof row?.value === 'string' ? row.value.trim() : '';
+      userId = candidate.length > 0 ? candidate : null;
+    } catch {
+      userId = null;
+    }
+  }
+
+  if (userId === null) {
+    const snapshot = await getSessionSnapshot(auth, c.req.raw.headers);
+    userId = snapshot.userId;
   }
 
   const response = await auth.handler(c.req.raw);
 
-  if (response.ok && userIdToDisconnect !== null && c.env.USER_HUB !== undefined) {
-    const userId = userIdToDisconnect;
-    safeWaitUntil(
+  if (response.ok && userId !== null) {
+    scheduleHubTeardown(c, userId, {
+      mode: 'all',
+      reason: 'Password reset',
+    });
+  }
+
+  return response;
+}
+
+async function handleRevokeSessions(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  const { userId } = await getSessionSnapshot(auth, c.req.raw.headers);
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userId !== null) {
+    scheduleHubTeardown(c, userId, {
+      mode: 'all',
+      reason: 'Sessions revoked',
+    });
+  }
+
+  return response;
+}
+
+async function handleRevokeOtherSessions(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  const { userId, sessionId } = await getSessionSnapshot(auth, c.req.raw.headers);
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userId !== null) {
+    scheduleHubTeardown(
       c,
-      (async () => {
-        try {
-          const hub = c.env.USER_HUB;
-          if (!hub || typeof hub.getByName !== 'function') {
-            return;
-          }
-          const stub = hub.getByName(userId);
-          if (stub && typeof stub.closeWebSockets === 'function') {
-            await stub.closeWebSockets('Signed out', 4401);
-          }
-        } catch {
-          // Best-effort live socket teardown on sign-out.
-        }
-      })(),
+      userId,
+      sessionId !== null
+        ? { mode: 'other', exceptSessionId: sessionId, reason: 'Other sessions revoked' }
+        : { mode: 'all', reason: 'Other sessions revoked' },
     );
+  }
+
+  return response;
+}
+
+async function handleRevokeSession(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  const [{ userId }, body] = await Promise.all([
+    getSessionSnapshot(auth, c.req.raw.headers),
+    readClonedJsonRecord(c.req.raw),
+  ]);
+
+  const targetToken = typeof body?.token === 'string' ? body.token.trim() : '';
+  let targetSessionId: string | null = null;
+  if (userId !== null && targetToken.length > 0 && c.env.DB !== undefined) {
+    try {
+      const row = await c.env.DB.prepare(
+        'SELECT id FROM session WHERE token = ? AND user_id = ? LIMIT 1',
+      )
+        .bind(targetToken, userId)
+        .first<{ id?: string }>();
+      const candidate = typeof row?.id === 'string' ? row.id.trim() : '';
+      targetSessionId = candidate.length > 0 ? candidate : null;
+    } catch {
+      targetSessionId = null;
+    }
+  }
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userId !== null) {
+    scheduleHubTeardown(c, userId, {
+      mode: 'session',
+      sessionId: targetSessionId,
+      reason: 'Session revoked',
+    });
   }
 
   return response;
@@ -160,6 +370,26 @@ export function createAuthRoutes(options: AuthRoutesOptions = {}): Hono<AppConte
 
   for (const path of SIGN_OUT_PATHS) {
     app.post(path, handleSignOut);
+  }
+
+  for (const path of CHANGE_PASSWORD_PATHS) {
+    app.post(path, handleChangePassword);
+  }
+
+  for (const path of RESET_PASSWORD_PATHS) {
+    app.post(path, handleResetPassword);
+  }
+
+  for (const path of REVOKE_SESSIONS_PATHS) {
+    app.post(path, handleRevokeSessions);
+  }
+
+  for (const path of REVOKE_OTHER_SESSIONS_PATHS) {
+    app.post(path, handleRevokeOtherSessions);
+  }
+
+  for (const path of REVOKE_SESSION_PATHS) {
+    app.post(path, handleRevokeSession);
   }
 
   app.all('*', forwardToBetterAuth);

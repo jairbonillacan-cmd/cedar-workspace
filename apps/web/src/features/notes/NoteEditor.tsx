@@ -1,43 +1,18 @@
 import type { Note } from '@cedar/domain';
 import { TAG_SLUG_MAX_LENGTH, normalizeTagSlug } from '@cedar/domain/constants';
-import { type SupportedLocale, formatStorageBytes } from '@cedar/i18n';
 import type { SyncSnapshot } from '@cedar/sync-core';
-import {
-  AttachmentCard,
-  type AttachmentCardLabels,
-  Badge,
-  type BadgeTone,
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  IconButton,
-  ModalDialog,
-  Skeleton,
-  Textarea,
-  ThinkingStatus,
-  cn,
-} from '@cedar/ui';
-import Placeholder from '@tiptap/extension-placeholder';
+import { Badge, type BadgeTone, Button, IconButton, Skeleton, ThinkingStatus, cn } from '@cedar/ui';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
   Archive,
   ArchiveRestore,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Download,
-  FilePlus2,
-  Image as ImageIcon,
   MoreHorizontal,
   Pin,
   PinOff,
   Plus,
   Quote,
-  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -63,16 +38,22 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { useAuthState } from '../../lib/auth-context';
+import { useAuthState, useCredits } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
+import { useOptionalRouter } from '../../lib/router';
 import { addDaysToDateIso, toLocalDateIso } from '../calendar/calendar-date-utils';
 import type { AiSelectionBarProps, SelectionAnchorRect } from './AiSelectionBar';
+import type { NoteAttachmentsSectionProps } from './NoteAttachmentsSection';
 import type { NoteCaretFeedbackProps } from './NoteCaretFeedback';
+import type { NoteEditorDialogsProps } from './NoteEditorDialogs';
 import { NoteFormattingToolbar } from './NoteFormattingToolbar';
+import type { NoteMoreActionsMenuProps } from './NoteMoreActionsMenu';
+import type { NoteTranscriptSectionProps } from './NoteTranscriptSection';
 import type { NoteVoiceDockProps, VoicePlayRequest } from './NoteVoiceDock';
 import { appendLocalAiActivity } from './aiActivityStorage';
 import { type SelectionQuickActionType, isAiQuotaError, isAiRemoteError } from './aiErrors';
+import { createCedarEditorExtensions } from './editorExtensions';
 import {
   composeInitialNoteMarkdown,
   deriveNoteTitle,
@@ -139,6 +120,117 @@ const loadAiExtractionEngine = () => {
   }
   return aiExtractionEnginePromise;
 };
+
+let noteMoreActionsMenuPromise: Promise<{
+  default: ComponentType<NoteMoreActionsMenuProps>;
+}> | null = null;
+const loadNoteMoreActionsMenu = () => {
+  if (!noteMoreActionsMenuPromise) {
+    noteMoreActionsMenuPromise = import('./NoteMoreActionsMenu').then((module) => ({
+      default: module.NoteMoreActionsMenu,
+    }));
+  }
+  return noteMoreActionsMenuPromise;
+};
+const LazyNoteMoreActionsMenu = lazy(loadNoteMoreActionsMenu);
+
+const LazyNoteEditorDialogs = lazy(() =>
+  import('./NoteEditorDialogs').then((module) => ({
+    default: module.NoteEditorDialogs as ComponentType<NoteEditorDialogsProps>,
+  })),
+);
+
+const LazyNoteTranscriptSection = lazy(() =>
+  import('./NoteTranscriptSection').then((module) => ({
+    default: module.NoteTranscriptSection as ComponentType<NoteTranscriptSectionProps>,
+  })),
+);
+
+const LazyNoteAttachmentsSection = lazy(() =>
+  import('./NoteAttachmentsSection').then((module) => ({
+    default: module.NoteAttachmentsSection as ComponentType<NoteAttachmentsSectionProps>,
+  })),
+);
+
+const docWordCountCache = new WeakMap<ProseMirrorNode, number>();
+
+function getDocWordCount(doc: ProseMirrorNode): number {
+  const cached = docWordCountCache.get(doc);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const plain = doc.textBetween(0, doc.content.size, ' ', ' ');
+  const count = countWordsFromText(plain);
+  docWordCountCache.set(doc, count);
+  return count;
+}
+
+function formatQuotaResetHint(
+  resetAt: string | null | undefined,
+  locale: 'es' | 'en',
+): string | null {
+  if (!resetAt) {
+    return null;
+  }
+  const date = new Date(resetAt);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const formatted = getShortDateFormatter(locale).format(date).replace(/\.$/, '');
+  return locale === 'en' ? `Resets ${formatted}` : `Se renuevan el ${formatted}`;
+}
+
+const NoteQuotaBlockedBanner = memo(function NoteQuotaBlockedBanner({
+  locale,
+  bannerText,
+  noCreditsChip,
+  viewCreditsLabel,
+}: {
+  readonly locale: 'es' | 'en';
+  readonly bannerText: string;
+  readonly noCreditsChip: string;
+  readonly viewCreditsLabel: string;
+}): ReactNode {
+  const credits = useCredits();
+  const router = useOptionalRouter();
+  const resetHint = formatQuotaResetHint(credits?.resetAt, locale);
+
+  return (
+    <output
+      aria-live="polite"
+      data-testid="quota-blocked-banner"
+      className="cedar-notes-editor__notice cedar-notes-editor__notice--warning cedar-flow-in"
+    >
+      <AlertCircle
+        size={16}
+        strokeWidth={1.5}
+        aria-hidden="true"
+        className="cedar-notes-editor__notice-icon"
+      />
+      <span className="cedar-notes-editor__notice-text">
+        <span>{bannerText}</span>
+        {resetHint ? (
+          <span className="cedar-notes-editor__notice-reset" data-testid="quota-reset-hint">
+            {resetHint}
+          </span>
+        ) : null}
+      </span>
+      <span className="cedar-notes-editor__quota-actions">
+        <Badge size="sm" tone="warning">
+          {noCreditsChip}
+        </Badge>
+        <button
+          type="button"
+          data-testid="quota-view-credits-btn"
+          className="cedar-notes-editor__quota-cta cedar-pressable"
+          onClick={() => router?.push('/settings', { query: { tab: 'credits' } })}
+        >
+          {viewCreditsLabel}
+        </button>
+      </span>
+    </output>
+  );
+});
 
 const NOOP_HOVER_SUBSCRIBE = () => () => undefined;
 
@@ -251,13 +343,7 @@ const NoteStatsFooter = memo(function NoteStatsFooter({
         if (!activeEditor || activeEditor.isDestroyed) {
           return countWordsFromText(fallbackText);
         }
-        const plain = activeEditor.state.doc.textBetween(
-          0,
-          activeEditor.state.doc.content.size,
-          ' ',
-          ' ',
-        );
-        return countWordsFromText(plain);
+        return getDocWordCount(activeEditor.state.doc);
       },
     }) ?? countWordsFromText(fallbackText);
 
@@ -355,47 +441,6 @@ interface SyncBadgeDisplay {
   readonly tone: BadgeTone;
   readonly state: 'saved' | 'saving' | 'processing' | 'offline' | 'pending' | 'error';
 }
-
-const ATTACHMENT_CARD_LABELS: Readonly<Record<SupportedLocale, AttachmentCardLabels>> = {
-  es: {
-    openLabel: (fileName) => `Abrir ${fileName}`,
-    removeLabel: (fileName) => `Eliminar ${fileName}`,
-    imagePreviewAlt: (fileName) => `Vista previa de ${fileName}`,
-    pagesLabel: (pageCount) => (pageCount === 1 ? '1 página' : `${pageCount} páginas`),
-    kindLabels: {
-      audio: 'Audio',
-      image: 'Imagen',
-      pdf: 'PDF',
-    },
-    statusLabels: {
-      pending: 'Pendiente',
-      uploading: 'Subiendo…',
-      uploaded: 'Subido',
-      processed: 'Procesado',
-      failed: 'Error al subir',
-      quota_blocked: 'Sin créditos IA',
-    },
-  },
-  en: {
-    openLabel: (fileName) => `Open ${fileName}`,
-    removeLabel: (fileName) => `Remove ${fileName}`,
-    imagePreviewAlt: (fileName) => `Preview of ${fileName}`,
-    pagesLabel: (pageCount) => (pageCount === 1 ? '1 page' : `${pageCount} pages`),
-    kindLabels: {
-      audio: 'Audio',
-      image: 'Image',
-      pdf: 'PDF',
-    },
-    statusLabels: {
-      pending: 'Pending',
-      uploading: 'Uploading…',
-      uploaded: 'Uploaded',
-      processed: 'Processed',
-      failed: 'Upload failed',
-      quota_blocked: 'No AI credits',
-    },
-  },
-};
 
 function getSyncBadge(
   syncState: SyncSnapshot['state'],
@@ -647,6 +692,9 @@ export const NoteEditor = memo(function NoteEditor({
   const [previewAttachment, setPreviewAttachment] = useState<WorkspaceAttachment | null>(null);
   const [previewImageError, setPreviewImageError] = useState(false);
   const [conflictDialogOpen, setConflictDialogOpen] = useState(false);
+  const [dialogsMounted, setDialogsMounted] = useState(false);
+  const [moreActionsMounted, setMoreActionsMounted] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const lastRecordedVoiceRef = useRef<{
@@ -670,6 +718,7 @@ export const NoteEditor = memo(function NoteEditor({
   const tagInputRef = useRef<HTMLInputElement | null>(null);
   const addTagTriggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelTagBlurCommitRef = useRef(false);
+  const pendingTagTriggerFocusRef = useRef(false);
 
   const [transcriptDraft, setTranscriptDraft] = useState<string>(note?.transcript ?? '');
   const [transcriptCollapsed, setTranscriptCollapsed] = useState(false);
@@ -716,6 +765,8 @@ export const NoteEditor = memo(function NoteEditor({
             aiShortLabel: 'AI',
             quotaBannerText: 'No credits available — your note was saved',
             noCreditsChip: 'No credits',
+            viewCreditsAction: 'View credits',
+            conflictAppendHeading: 'Conflict backup copy',
             aiStripLabel: 'Plan with AI enabled',
             aiStripActiveDesc: 'Suggestions appear in the right panel as you edit or re-analyze.',
             attachmentsHeading: 'Attachments',
@@ -764,6 +815,8 @@ export const NoteEditor = memo(function NoteEditor({
             aiShortLabel: 'IA',
             quotaBannerText: 'Sin créditos disponibles — tu nota se guardó',
             noCreditsChip: 'Sin créditos',
+            viewCreditsAction: 'Ver créditos',
+            conflictAppendHeading: 'Copia de conflicto',
             aiStripLabel: 'Planear con IA activo',
             aiStripActiveDesc:
               'Las sugerencias aparecen en el panel derecho al editar o re-analizar.',
@@ -885,16 +938,11 @@ export const NoteEditor = memo(function NoteEditor({
   const editor = useEditor(
     {
       extensions: [
-        StarterKit.configure({
-          heading: { levels: [1, 2, 3] },
-          code: false,
-          codeBlock: false,
-          horizontalRule: false,
-          link: false,
-        }),
-        Placeholder.configure({
+        ...createCedarEditorExtensions({
+          headingLevels: [1, 2, 3],
+          includeBlockquote: true,
+          includeTaskList: true,
           placeholder: () => placeholderRef.current,
-          showOnlyCurrent: true,
         }),
         SourceQuotesExtension.configure({
           getItems: () => linkedQuoteItemsRef.current,
@@ -1370,6 +1418,7 @@ export const NoteEditor = memo(function NoteEditor({
         setConflictDialogOpen(false);
         setSelectionState(null);
         setSelectionStatusMessage(null);
+        pendingTagTriggerFocusRef.current = false;
         setIsAddingTag(false);
         setTagDraft('');
         setTranscriptCollapsed(false);
@@ -1588,6 +1637,9 @@ export const NoteEditor = memo(function NoteEditor({
   useEffect(() => {
     if (isAddingTag) {
       tagInputRef.current?.focus();
+    } else if (pendingTagTriggerFocusRef.current) {
+      pendingTagTriggerFocusRef.current = false;
+      addTagTriggerRef.current?.focus();
     }
   }, [isAddingTag]);
 
@@ -1621,8 +1673,8 @@ export const NoteEditor = memo(function NoteEditor({
             setIsAddingTag(false);
           }
         } else if (event.key === 'Enter') {
+          pendingTagTriggerFocusRef.current = true;
           setIsAddingTag(false);
-          addTagTriggerRef.current?.focus();
         }
         return;
       }
@@ -1637,9 +1689,9 @@ export const NoteEditor = memo(function NoteEditor({
       if (event.key === 'Escape') {
         event.preventDefault();
         cancelTagBlurCommitRef.current = true;
+        pendingTagTriggerFocusRef.current = true;
         setTagDraft('');
         setIsAddingTag(false);
-        addTagTriggerRef.current?.focus();
       }
     },
     [commitTagsFromRawInput, handleRemoveTag, noteTags, tagDraft],
@@ -1712,7 +1764,14 @@ export const NoteEditor = memo(function NoteEditor({
       link.click();
       document.body.removeChild(link);
     } finally {
-      URL.revokeObjectURL(url);
+      // Defer revocation so Safari/WebKit can start reading the blob download cleanly
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, 1000);
+      } else {
+        URL.revokeObjectURL(url);
+      }
     }
     const exportedMsg = copy.markdownExportedNotice(fileName);
     setExportStatusAnnouncement(exportedMsg);
@@ -2043,7 +2102,7 @@ export const NoteEditor = memo(function NoteEditor({
         : composeInitialNoteMarkdown(note);
     const nextMarkdown =
       currentMarkdown.trim().length > 0
-        ? `${currentMarkdown.trimEnd()}\n\n---\n\n${conflictText}`
+        ? `${currentMarkdown.trimEnd()}\n\n### ${copy.conflictAppendHeading}\n${conflictText}`
         : conflictText;
 
     if (editor && !editor.isDestroyed) {
@@ -2062,6 +2121,7 @@ export const NoteEditor = memo(function NoteEditor({
     setConflictDialogOpen(false);
     onNotify?.({ tone: 'success', title: copy.conflictAppendedNotice });
   }, [
+    copy.conflictAppendHeading,
     copy.conflictAppendedNotice,
     editor,
     flushPendingSerialization,
@@ -2429,8 +2489,66 @@ export const NoteEditor = memo(function NoteEditor({
     }
 
     setPreviewImageError(false);
+    setDialogsMounted(true);
     setPreviewAttachment(attachment);
   }, []);
+
+  const handleClosePreviewDialog = useCallback(() => {
+    setPreviewAttachment(null);
+    setPreviewImageError(false);
+  }, []);
+
+  const handleOpenConflictDialog = useCallback(() => {
+    setDialogsMounted(true);
+    setConflictDialogOpen(true);
+  }, []);
+
+  const handlePrewarmMoreActions = useCallback(() => {
+    void loadNoteMoreActionsMenu();
+  }, []);
+
+  const handleActivateMoreActions = useCallback(() => {
+    setMoreActionsMounted(true);
+    setMoreActionsOpen(true);
+  }, []);
+
+  const handleMoreActionsPlainKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        setMoreActionsMounted(true);
+        setMoreActionsOpen(true);
+      }
+    },
+    [],
+  );
+
+  const handleCopyMarkdownSelect = useCallback(() => {
+    void handleCopyMarkdown();
+  }, [handleCopyMarkdown]);
+
+  const handleCopyConflictSelect = useCallback(() => {
+    void handleCopyConflictText();
+  }, [handleCopyConflictText]);
+
+  const handleToggleTranscriptCollapsed = useCallback(() => {
+    setTranscriptCollapsed((prev) => !prev);
+  }, []);
+
+  const handleTranscriptFocus = useCallback(() => {
+    setTranscriptFocused(true);
+  }, []);
+
+  const hasConfirmedAttachments = useMemo(
+    () =>
+      attachments.some(
+        (item) =>
+          item.source === 'uploaded' && (item.status === 'uploaded' || item.status === 'processed'),
+      ),
+    [attachments],
+  );
+
+  const shouldMountDialogs = dialogsMounted || previewAttachment !== null || conflictDialogOpen;
 
   const syncBadge = getSyncBadge(
     resolvedSyncState,
@@ -2577,38 +2695,53 @@ export const NoteEditor = memo(function NoteEditor({
             }}
           />
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                shape="squircle"
+          {moreActionsMounted ? (
+            <Suspense
+              fallback={
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  shape="squircle"
+                  disabled={note === null}
+                  data-testid="note-more-actions-trigger"
+                  aria-label={copy.moreActionsLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={moreActionsOpen}
+                  title={copy.moreActionsLabel}
+                  icon={<MoreHorizontal size={15} strokeWidth={1.5} />}
+                />
+              }
+            >
+              <LazyNoteMoreActionsMenu
+                open={moreActionsOpen}
+                onOpenChange={setMoreActionsOpen}
                 disabled={note === null}
-                data-testid="note-more-actions-trigger"
-                aria-label={copy.moreActionsLabel}
-                title={copy.moreActionsLabel}
-                icon={<MoreHorizontal size={15} strokeWidth={1.5} />}
+                hasExportableContent={hasExportableContent}
+                moreActionsLabel={copy.moreActionsLabel}
+                copyMarkdownLabel={copy.copyMarkdownAction}
+                exportMarkdownLabel={copy.exportMarkdownAction}
+                onCopyMarkdown={handleCopyMarkdownSelect}
+                onExportMarkdown={handleExportMarkdown}
               />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                icon={<Copy size={15} strokeWidth={1.5} />}
-                disabled={!hasExportableContent}
-                data-testid="note-copy-markdown-item"
-                onSelect={() => void handleCopyMarkdown()}
-              >
-                {copy.copyMarkdownAction}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Download size={15} strokeWidth={1.5} />}
-                disabled={!hasExportableContent}
-                data-testid="note-export-markdown-item"
-                onSelect={handleExportMarkdown}
-              >
-                {copy.exportMarkdownAction}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            </Suspense>
+          ) : (
+            <IconButton
+              variant="ghost"
+              size="sm"
+              shape="squircle"
+              disabled={note === null}
+              data-testid="note-more-actions-trigger"
+              aria-label={copy.moreActionsLabel}
+              aria-haspopup="menu"
+              aria-expanded={false}
+              title={copy.moreActionsLabel}
+              icon={<MoreHorizontal size={15} strokeWidth={1.5} />}
+              onPointerEnter={handlePrewarmMoreActions}
+              onFocus={handlePrewarmMoreActions}
+              onClick={handleActivateMoreActions}
+              onKeyDown={handleMoreActionsPlainKeyDown}
+            />
+          )}
         </div>
       </header>
 
@@ -2651,22 +2784,12 @@ export const NoteEditor = memo(function NoteEditor({
         ) : (
           <div className="cedar-note-canvas__inner">
             {note?.aiStatus === 'quota_blocked' ? (
-              <output
-                aria-live="polite"
-                data-testid="quota-blocked-banner"
-                className="cedar-notes-editor__notice cedar-notes-editor__notice--warning cedar-flow-in"
-              >
-                <AlertCircle
-                  size={16}
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                  className="cedar-notes-editor__notice-icon"
-                />
-                <span className="cedar-notes-editor__notice-text">{copy.quotaBannerText}</span>
-                <Badge size="sm" tone="warning">
-                  {copy.noCreditsChip}
-                </Badge>
-              </output>
+              <NoteQuotaBlockedBanner
+                locale={locale}
+                bannerText={copy.quotaBannerText}
+                noCreditsChip={copy.noCreditsChip}
+                viewCreditsLabel={copy.viewCreditsAction}
+              />
             ) : null}
 
             {note?.conflictCopyBody ? (
@@ -2683,7 +2806,7 @@ export const NoteEditor = memo(function NoteEditor({
                 <span className="cedar-notes-editor__notice-text">
                   {t('notes.conflictBackupLabel')}
                 </span>
-                <Button variant="secondary" size="sm" onClick={() => setConflictDialogOpen(true)}>
+                <Button variant="secondary" size="sm" onClick={handleOpenConflictDialog}>
                   {copy.viewConflictCopy}
                 </Button>
               </output>
@@ -2775,75 +2898,27 @@ export const NoteEditor = memo(function NoteEditor({
             ) : null}
 
             {showTranscriptSection ? (
-              <section
-                className="cedar-notes-editor__transcript cedar-flow-in"
-                data-testid="note-transcript-section"
-                aria-label={copy.transcriptHeading}
-              >
-                <div className="cedar-notes-editor__transcript-header">
-                  <button
-                    type="button"
-                    className="cedar-notes-editor__transcript-toggle"
-                    aria-expanded={!transcriptCollapsed}
-                    aria-controls={transcriptBodyId}
-                    onClick={() => setTranscriptCollapsed((prev) => !prev)}
-                  >
-                    {transcriptCollapsed ? (
-                      <ChevronRight size={14} strokeWidth={1.6} aria-hidden="true" />
-                    ) : (
-                      <ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" />
-                    )}
-                    <span className="cedar-notes-editor__section-label">
-                      {copy.transcriptHeading}
-                    </span>
-                  </button>
-                </div>
-
-                {!transcriptCollapsed ? (
-                  <div id={transcriptBodyId} className="cedar-notes-editor__transcript-body">
-                    <Textarea
-                      variant="borderless"
-                      autoGrow
-                      minRows={3}
-                      maxRows={10}
-                      aria-label={copy.transcriptHeading}
-                      placeholder={copy.transcriptPlaceholder}
-                      data-testid="note-transcript-editor"
-                      className="cedar-notes-editor__transcript-field"
-                      textareaClassName="cedar-notes-editor__transcript-textarea"
-                      value={transcriptDraft}
-                      onFocus={() => setTranscriptFocused(true)}
-                      onChange={handleTranscriptChange}
-                      onBlur={handleTranscriptBlur}
-                    />
-                    <div className="cedar-notes-editor__transcript-actions">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={transcriptDraft.trim().length === 0}
-                        leftIcon={<FilePlus2 size={14} strokeWidth={1.5} aria-hidden="true" />}
-                        onClick={handleInsertTranscriptIntoNote}
-                      >
-                        {copy.insertTranscriptAction}
-                      </Button>
-                      {onReanalyzeNote ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={
-                            isAiAnalyzing ||
-                            (transcriptDraft.trim().length === 0 && !hasExportableContent)
-                          }
-                          leftIcon={<RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />}
-                          onClick={handleReanalyzeTranscript}
-                        >
-                          {copy.reanalyzeWithAiAction}
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : null}
-              </section>
+              <Suspense fallback={null}>
+                <LazyNoteTranscriptSection
+                  transcriptBodyId={transcriptBodyId}
+                  transcriptDraft={transcriptDraft}
+                  transcriptCollapsed={transcriptCollapsed}
+                  isAiAnalyzing={isAiAnalyzing}
+                  canReanalyze={
+                    transcriptDraft.trim().length > 0 ||
+                    hasExportableContent ||
+                    hasConfirmedAttachments
+                  }
+                  hasReanalyzeHandler={Boolean(onReanalyzeNote)}
+                  copy={copy}
+                  onToggleCollapsed={handleToggleTranscriptCollapsed}
+                  onFocus={handleTranscriptFocus}
+                  onChange={handleTranscriptChange}
+                  onBlur={handleTranscriptBlur}
+                  onInsertIntoNote={handleInsertTranscriptIntoNote}
+                  onReanalyze={handleReanalyzeTranscript}
+                />
+              </Suspense>
             ) : null}
 
             {showVoiceCapsule ? (
@@ -2871,34 +2946,16 @@ export const NoteEditor = memo(function NoteEditor({
             ) : null}
 
             {attachments.length > 0 ? (
-              <section
-                className="cedar-notes-editor__attachments cedar-flow-in"
-                aria-labelledby={attachmentsHeadingId}
-              >
-                <p id={attachmentsHeadingId} className="cedar-notes-editor__section-label">
-                  {copy.attachmentsHeading}
-                </p>
-                <div className="cedar-notes-editor__attachments-grid">
-                  {attachments.map((attachment) => (
-                    <AttachmentCard
-                      key={attachment.id}
-                      kind={attachment.kind}
-                      fileName={attachment.fileName}
-                      sizeBytes={attachment.sizeBytes}
-                      status={attachment.status}
-                      previewUrl={attachment.kind === 'image' ? attachment.contentUrl : undefined}
-                      pageCount={attachment.pageCount}
-                      durationSeconds={attachment.durationSeconds}
-                      locale={locale}
-                      labels={ATTACHMENT_CARD_LABELS[locale]}
-                      onOpen={() => handleOpenAttachment(attachment)}
-                      onRemove={() => {
-                        handleRemoveAttachmentWithUndo(attachment);
-                      }}
-                    />
-                  ))}
-                </div>
-              </section>
+              <Suspense fallback={null}>
+                <LazyNoteAttachmentsSection
+                  headingId={attachmentsHeadingId}
+                  headingLabel={copy.attachmentsHeading}
+                  attachments={attachments}
+                  locale={locale}
+                  onOpenAttachment={handleOpenAttachment}
+                  onRemoveAttachment={handleRemoveAttachmentWithUndo}
+                />
+              </Suspense>
             ) : null}
 
             {note?.aiEnabled ? (
@@ -2936,100 +2993,25 @@ export const NoteEditor = memo(function NoteEditor({
         </Suspense>
       ) : null}
 
-      <ModalDialog
-        open={previewAttachment !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setPreviewAttachment(null);
-            setPreviewImageError(false);
-          }
-        }}
-        size="lg"
-        title={previewAttachment?.fileName ?? ''}
-        description={
-          previewAttachment ? formatStorageBytes(previewAttachment.sizeBytes, locale) : undefined
-        }
-        closeLabel={t('common.close')}
-      >
-        {previewAttachment?.kind === 'image' && previewAttachment.contentUrl ? (
-          previewImageError ? (
-            <output className="cedar-notes-editor__preview-fallback">
-              <ImageIcon size={24} strokeWidth={1.5} aria-hidden="true" />
-              <p className="cedar-notes-editor__preview-fallback-title">
-                {copy.imagePreviewErrorTitle}
-              </p>
-              <p className="cedar-notes-editor__preview-pdf-meta">
-                {previewAttachment.fileName} ·{' '}
-                {formatStorageBytes(previewAttachment.sizeBytes, locale)}
-              </p>
-              <Button variant="secondary" size="sm" onClick={() => setPreviewImageError(false)}>
-                {copy.imagePreviewRetry}
-              </Button>
-            </output>
-          ) : (
-            <img
-              src={previewAttachment.contentUrl}
-              alt={previewAttachment.fileName}
-              width={previewAttachment.widthPx ?? 800}
-              height={previewAttachment.heightPx ?? 600}
-              decoding="async"
-              className="cedar-notes-editor__preview-img"
-              onError={() => setPreviewImageError(true)}
-            />
-          )
-        ) : previewAttachment?.kind === 'pdf' && previewAttachment.contentUrl ? (
-          <div className="cedar-notes-editor__preview-pdf">
-            <p className="cedar-notes-editor__preview-pdf-meta">
-              {previewAttachment.fileName} ·{' '}
-              {formatStorageBytes(previewAttachment.sizeBytes, locale)}
-            </p>
-            <a
-              href={previewAttachment.contentUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="cedar-notes-editor__preview-link"
-            >
-              {copy.openExternalLabel}
-            </a>
-          </div>
-        ) : null}
-      </ModalDialog>
-
-      <ModalDialog
-        open={conflictDialogOpen && Boolean(note?.conflictCopyBody)}
-        onOpenChange={setConflictDialogOpen}
-        size="lg"
-        title={copy.conflictDialogTitle}
-        description={copy.conflictDialogDesc}
-        closeLabel={t('common.close')}
-      >
-        <div className="cedar-conflict-dialog">
-          <pre className="cedar-conflict-dialog__body cedar-scroll-contain">
-            {note?.conflictCopyBody ?? ''}
-          </pre>
-          <div className="cedar-conflict-dialog__actions">
-            <Button
-              variant="secondary"
-              size="sm"
-              leftIcon={<Copy size={14} strokeWidth={1.5} aria-hidden="true" />}
-              onClick={() => void handleCopyConflictText()}
-            >
-              {copy.copyConflictAction}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<FilePlus2 size={14} strokeWidth={1.5} aria-hidden="true" />}
-              onClick={handleAppendConflictToNote}
-            >
-              {copy.appendConflictAction}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={handleDismissConflictNotice}>
-              {copy.dismissConflictAction}
-            </Button>
-          </div>
-        </div>
-      </ModalDialog>
+      {shouldMountDialogs ? (
+        <Suspense fallback={null}>
+          <LazyNoteEditorDialogs
+            locale={locale}
+            closeLabel={t('common.close')}
+            previewAttachment={previewAttachment}
+            previewImageError={previewImageError}
+            onClosePreview={handleClosePreviewDialog}
+            onPreviewImageError={setPreviewImageError}
+            conflictDialogOpen={conflictDialogOpen}
+            conflictCopyBody={note?.conflictCopyBody ?? null}
+            onConflictOpenChange={setConflictDialogOpen}
+            onCopyConflict={handleCopyConflictSelect}
+            onAppendConflict={handleAppendConflictToNote}
+            onDismissConflict={handleDismissConflictNotice}
+            copy={copy}
+          />
+        </Suspense>
+      ) : null}
     </section>
   );
 });

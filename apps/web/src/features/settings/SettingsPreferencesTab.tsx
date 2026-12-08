@@ -22,6 +22,7 @@ import {
   SegmentedTabs,
   Skeleton,
   Toggle,
+  cn,
 } from '@cedar/ui';
 import {
   AlertCircle,
@@ -30,6 +31,8 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  Clock,
+  Download,
   Link2,
   Monitor,
   Moon,
@@ -45,6 +48,8 @@ import {
 import {
   type FormEvent,
   type ReactNode,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useId,
@@ -52,7 +57,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AppearancePopover } from '../../components/AppearancePopover';
 import { useAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useApiClient } from '../../lib/clients';
 import { readDefaultAiPreference, writeDefaultAiPreference } from '../../lib/default-ai';
@@ -65,8 +69,9 @@ import {
   subscribeBrowserWebPush,
   unsubscribeBrowserWebPush,
 } from '../../lib/push-notifications';
+import { usePwaInstallPrompt } from '../../lib/pwa-install';
 import { isThemeMode, useThemeActions, useThemeMode } from '../../lib/theme';
-import { TimePickerPopover } from '../notes/DateTimePickers';
+import type { TimePickerPopoverProps } from '../notes/TimePickerPopover';
 import {
   AI_SYNC_MODE_STORAGE_KEY,
   type AiSyncMode,
@@ -80,6 +85,97 @@ import {
   normalizeTimeOfDayInput,
   resolveBrowserTimezone,
 } from './settings-shared';
+
+const loadAppearancePopover = () =>
+  import('../../components/AppearancePopover').then((module) => ({
+    default: module.AppearancePopover,
+  }));
+const LazyAppearancePopover = lazy(loadAppearancePopover);
+
+function prewarmAppearancePopover(): void {
+  void loadAppearancePopover();
+}
+
+const loadTimePickerPopover = () =>
+  import('../notes/TimePickerPopover').then((module) => ({
+    default: module.TimePickerPopover,
+  }));
+const LazyTimePickerPopover = lazy(loadTimePickerPopover);
+
+function prewarmTimePickerPopover(): void {
+  void loadTimePickerPopover();
+}
+
+function DeferredTimePickerPopover({
+  id,
+  value,
+  onChange,
+  locale,
+  placeholder,
+  ariaLabel,
+  ariaLabelledBy,
+  className,
+  align = 'end',
+  leadingIcon,
+}: Omit<TimePickerPopoverProps, 'defaultOpen'>): ReactNode {
+  const [hydrated, setHydrated] = useState(false);
+  const triggerValueId = `${useId()}-trigger-value`;
+  const triggerFallback = placeholder ?? (locale === 'en' ? 'Time' : 'Hora');
+
+  const fallbackTrigger = (
+    <button
+      id={id}
+      type="button"
+      data-selected={value ? 'true' : undefined}
+      aria-haspopup="dialog"
+      aria-expanded={false}
+      aria-labelledby={ariaLabelledBy ? `${ariaLabelledBy} ${triggerValueId}` : undefined}
+      aria-label={
+        ariaLabelledBy
+          ? undefined
+          : (ariaLabel ?? (value ? `${triggerFallback}: ${value}` : triggerFallback))
+      }
+      className={cn('cedar-picker-trigger cedar-pressable', className)}
+      onPointerEnter={prewarmTimePickerPopover}
+      onFocus={prewarmTimePickerPopover}
+      onClick={() => {
+        prewarmTimePickerPopover();
+        setHydrated(true);
+      }}
+    >
+      {leadingIcon !== undefined ? (
+        leadingIcon
+      ) : (
+        <Clock size={14} strokeWidth={1.5} aria-hidden="true" />
+      )}
+      <span id={triggerValueId} className="cedar-tabular">
+        {value || triggerFallback}
+      </span>
+    </button>
+  );
+
+  if (!hydrated) {
+    return fallbackTrigger;
+  }
+
+  return (
+    <Suspense fallback={fallbackTrigger}>
+      <LazyTimePickerPopover
+        id={id}
+        value={value}
+        onChange={onChange}
+        locale={locale}
+        placeholder={placeholder}
+        ariaLabel={ariaLabel}
+        ariaLabelledBy={ariaLabelledBy}
+        className={className}
+        align={align}
+        leadingIcon={leadingIcon}
+        defaultOpen
+      />
+    </Suspense>
+  );
+}
 
 const DEFAULT_MORNING_DIGEST_TIME = '08:00';
 
@@ -149,6 +245,12 @@ interface PreferencesTabCopy {
   readonly saveNotificationPrefsButton: string;
   readonly unsavedNotificationChanges: string;
   readonly notificationPrefsSavedNotice: string;
+  readonly pwaInstallTitle: string;
+  readonly pwaInstallDescription: string;
+  readonly pwaInstallButton: string;
+  readonly pwaInstalledBadge: string;
+  readonly pwaInstallAcceptedNotice: string;
+  readonly pwaInstallDismissedNotice: string;
 }
 
 const PREFERENCES_COPY: Readonly<Record<SupportedLocale, PreferencesTabCopy>> = {
@@ -225,6 +327,12 @@ const PREFERENCES_COPY: Readonly<Record<SupportedLocale, PreferencesTabCopy>> = 
     saveNotificationPrefsButton: 'Guardar preferencias',
     unsavedNotificationChanges: 'Cambios sin guardar',
     notificationPrefsSavedNotice: 'Preferencias de notificación guardadas.',
+    pwaInstallTitle: 'Instalar aplicación',
+    pwaInstallDescription: 'Acceso rápido offline desde tu pantalla de inicio',
+    pwaInstallButton: 'Instalar',
+    pwaInstalledBadge: 'App instalada',
+    pwaInstallAcceptedNotice: 'Aplicación instalada en este dispositivo.',
+    pwaInstallDismissedNotice: 'Instalación cancelada. Puedes intentarlo cuando quieras.',
   },
   en: {
     preferencesTitle: 'Preferences & AI',
@@ -293,6 +401,12 @@ const PREFERENCES_COPY: Readonly<Record<SupportedLocale, PreferencesTabCopy>> = 
     saveNotificationPrefsButton: 'Save preferences',
     unsavedNotificationChanges: 'Unsaved changes',
     notificationPrefsSavedNotice: 'Notification preferences saved.',
+    pwaInstallTitle: 'Install app',
+    pwaInstallDescription: 'Fast offline access from your home screen',
+    pwaInstallButton: 'Install',
+    pwaInstalledBadge: 'Installed',
+    pwaInstallAcceptedNotice: 'App installed on this device.',
+    pwaInstallDismissedNotice: 'Installation dismissed. You can install it anytime.',
   },
 };
 
@@ -423,6 +537,7 @@ export function SettingsPreferencesTab({
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { status } = useAuthState();
   const apiClient = useApiClient();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstallPrompt();
 
   const copy = PREFERENCES_COPY[locale];
   const browserTimezone = useMemo(() => resolveBrowserTimezone(), []);
@@ -433,6 +548,10 @@ export function SettingsPreferencesTab({
   );
   const [aiSyncMode, setAiSyncMode] = useState<AiSyncMode>(() => readAiSyncMode());
   const [appearancePopoverOpen, setAppearancePopoverOpen] = useState(false);
+  const [appearanceMounted, setAppearanceMounted] = useState(false);
+  const appearanceAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const [isPromptingInstall, setIsPromptingInstall] = useState(false);
+  const [installFeedback, setInstallFeedback] = useState<'accepted' | 'dismissed' | null>(null);
 
   // Connected calendars state
   const [calendarConnections, setCalendarConnections] = useState<
@@ -1070,6 +1189,27 @@ export function SettingsPreferencesTab({
     }
   }, [apiClient, browserPushEndpoint, copy.pushDisabledNotice, isUpdatingPush, pushSubscriptions]);
 
+  const handleInstallPwa = useCallback(async () => {
+    if (isPromptingInstall) {
+      return;
+    }
+    setIsPromptingInstall(true);
+    setInstallFeedback(null);
+    try {
+      const outcome = await promptInstall();
+      if (!mountedRef.current) {
+        return;
+      }
+      if (outcome === 'accepted' || outcome === 'dismissed') {
+        setInstallFeedback(outcome);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsPromptingInstall(false);
+      }
+    }
+  }, [isPromptingInstall, promptInstall]);
+
   const handleToggleMorningDigest = useCallback(
     async (checked: boolean) => {
       dirtyPrefsRef.current.add('morningDigestEmailEnabled');
@@ -1356,23 +1496,41 @@ export function SettingsPreferencesTab({
             <p className="cedar-settings__control-desc">{copy.appearanceDescription}</p>
           </div>
 
-          <AppearancePopover
-            open={appearancePopoverOpen}
-            onOpenChange={setAppearancePopoverOpen}
-            side="bottom"
-            align="end"
-            trigger={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                pill
-                leftIcon={<Palette size={15} strokeWidth={1.5} />}
-              >
-                <span>{copy.customizeAppearance}</span>
-              </Button>
-            }
-          />
+          <span
+            ref={appearanceAnchorRef}
+            className="cedar-morph-anchor cedar-settings__appearance-anchor"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              pill
+              leftIcon={<Palette size={15} strokeWidth={1.5} />}
+              aria-haspopup="dialog"
+              aria-expanded={appearancePopoverOpen}
+              onPointerEnter={prewarmAppearancePopover}
+              onFocus={prewarmAppearancePopover}
+              onClick={() => {
+                prewarmAppearancePopover();
+                setAppearanceMounted(true);
+                setAppearancePopoverOpen((prev) => !prev);
+              }}
+            >
+              <span>{copy.customizeAppearance}</span>
+            </Button>
+          </span>
+
+          {appearanceMounted ? (
+            <Suspense fallback={null}>
+              <LazyAppearancePopover
+                open={appearancePopoverOpen}
+                onOpenChange={setAppearancePopoverOpen}
+                anchorRef={appearanceAnchorRef}
+                side="bottom"
+                align="end"
+              />
+            </Suspense>
+          ) : null}
         </div>
 
         <div className="cedar-settings__theme-bar">
@@ -1701,12 +1859,68 @@ export function SettingsPreferencesTab({
               {copy.notificationsTitle}
             </h3>
           </div>
-          {isAuthenticated && activePushCount > 0 ? (
-            <Badge size="sm" tone="success">
-              {activePushCountLabel}
-            </Badge>
+          {isInstalled || (isAuthenticated && activePushCount > 0) ? (
+            <div className="cedar-settings__card-badges">
+              {isInstalled ? (
+                <Badge
+                  size="sm"
+                  tone="neutral"
+                  icon={<CheckCircle2 size={14} strokeWidth={1.5} />}
+                  data-testid="settings-pwa-installed-badge"
+                >
+                  {copy.pwaInstalledBadge}
+                </Badge>
+              ) : null}
+              {isAuthenticated && activePushCount > 0 ? (
+                <Badge size="sm" tone="success">
+                  {activePushCountLabel}
+                </Badge>
+              ) : null}
+            </div>
           ) : null}
         </div>
+
+        {canInstall && !isInstalled ? (
+          <div className="cedar-settings__integration-item" data-testid="settings-pwa-install-row">
+            <div className="cedar-settings__integration-info">
+              <span className="cedar-settings__integration-name">{copy.pwaInstallTitle}</span>
+              <p className="cedar-settings__control-desc">{copy.pwaInstallDescription}</p>
+            </div>
+            <div className="cedar-settings__integration-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                pill
+                leftIcon={<Download size={15} strokeWidth={1.5} />}
+                loading={isPromptingInstall}
+                loadingLabel={t('common.loading')}
+                data-testid="settings-pwa-install-btn"
+                onClick={() => void handleInstallPwa()}
+              >
+                {copy.pwaInstallButton}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {installFeedback !== null ? (
+          <output
+            data-testid="settings-pwa-install-feedback"
+            className={
+              installFeedback === 'accepted'
+                ? 'cedar-settings__status-banner cedar-settings__status-banner--success'
+                : 'cedar-settings__status-banner cedar-settings__status-banner--neutral'
+            }
+          >
+            <CheckCircle2 size={15} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              {installFeedback === 'accepted'
+                ? copy.pwaInstallAcceptedNotice
+                : copy.pwaInstallDismissedNotice}
+            </span>
+          </output>
+        ) : null}
 
         {/* Clear inline privacy explanation shown before requesting browser Push permission */}
         <p className="cedar-settings__privacy-note">
@@ -1902,7 +2116,7 @@ export function SettingsPreferencesTab({
                       {copy.quietHoursStartLabel}
                     </label>
                     <div className="cedar-settings__time-control">
-                      <TimePickerPopover
+                      <DeferredTimePickerPopover
                         id={quietStartId}
                         ariaLabelledBy={quietStartLabelId}
                         value={quietHoursStart}
@@ -1942,7 +2156,7 @@ export function SettingsPreferencesTab({
                       {copy.quietHoursEndLabel}
                     </label>
                     <div className="cedar-settings__time-control">
-                      <TimePickerPopover
+                      <DeferredTimePickerPopover
                         id={quietEndId}
                         ariaLabelledBy={quietEndLabelId}
                         value={quietHoursEnd}

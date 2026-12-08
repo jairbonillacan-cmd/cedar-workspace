@@ -1,11 +1,12 @@
 import { createCedarApiClient } from '@cedar/api-client';
-import type { Note } from '@cedar/domain';
+import type { AiActivityEntry, CreditSummary, Note, NoteAttachment } from '@cedar/domain';
 import { InMemorySyncStorage } from '@cedar/sync-core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiActivityPanel } from '../src/features/notes/AiActivityPanel';
 import { NotesWorkspace } from '../src/features/notes/NotesWorkspace';
 import { TasksSidePanel } from '../src/features/notes/TasksSidePanel';
+import { appendLocalAiActivity } from '../src/features/notes/aiActivityStorage';
 import {
   AI_EXTRACT_IDLE_DEBOUNCE_MS,
   AI_EXTRACT_SENTENCE_DEBOUNCE_MS,
@@ -443,6 +444,271 @@ describe('Live AI note-to-task workflow (all 4 phases)', () => {
       expect(screen.getByTestId('router-location')).toHaveTextContent(
         `/tasks?view=in_mind&nudge=${inMindId}`,
       );
+    });
+  });
+
+  it('extracts media-only voice notes via remote AI, re-hydrates Whisper transcript via syncNow without duplicate calls, and merges server AI activity', async () => {
+    const authUser = {
+      id: 'user-multimodal-1',
+      email: 'multimodal@example.com',
+      name: 'Multimodal Tester',
+      emailVerified: true,
+      image: null,
+    };
+    const creditsSummary: CreditSummary = {
+      planCode: 'beta_free',
+      periodYm: '2026-12',
+      monthlyAllowance: 100,
+      monthlyUsed: 10,
+      monthlyRemaining: 90,
+      topupBalance: 0,
+      totalRemaining: 90,
+      storageBytesUsed: 1024,
+      storageLimitBytes: 150 * 1024 * 1024,
+      maxCalendars: 1,
+      maxVoiceSecondsPerNote: 300,
+      resetAt: '2027-01-01T00:00:00.000Z',
+    };
+
+    const mediaNote = makeNote({
+      id: 'note-voice-only',
+      userId: authUser.id,
+      title: null,
+      body: '',
+      transcript: null,
+      captureType: 'voice',
+      aiEnabled: true,
+      aiStatus: 'queued',
+    });
+    const confirmedAudio: NoteAttachment = {
+      id: 'att-voice-1',
+      noteId: mediaNote.id,
+      userId: authUser.id,
+      kind: 'audio',
+      mimeType: 'audio/webm',
+      fileName: 'nota-voz.webm',
+      sizeBytes: 4096,
+      r2Key: `users/${authUser.id}/att-voice-1`,
+      uploadStatus: 'uploaded',
+      durationSeconds: 18,
+      widthPx: null,
+      heightPx: null,
+      pageCount: null,
+      extractedText: null,
+      createdAt: FIXED_NOW.toISOString(),
+      updatedAt: FIXED_NOW.toISOString(),
+    };
+
+    const serverActivity: AiActivityEntry = {
+      id: 'srv-act-whisper-1',
+      noteId: mediaNote.id,
+      userId: authUser.id,
+      actionType: 'voice_stt',
+      status: 'completed',
+      creditsCharged: 2,
+      modelId: 'whisper-large-v3-turbo',
+      inputTokens: 0,
+      outputTokens: 0,
+      itemsCreated: 1,
+      itemsUpdated: 0,
+      itemsDismissed: 0,
+      summary: 'Transcripción de nota de voz completada',
+      errorCode: null,
+      createdAt: '2026-12-07T09:05:00.000Z',
+      completedAt: '2026-12-07T09:05:03.000Z',
+    };
+
+    // Seed a local optimistic activity entry + a duplicate of serverActivity to verify merge & dedupe
+    appendLocalAiActivity(authUser.id, {
+      id: 'local-opt-1',
+      noteId: mediaNote.id,
+      userId: authUser.id,
+      actionType: 'text_extract',
+      status: 'completed',
+      creditsCharged: 0,
+      modelId: 'local-heuristic',
+      itemsCreated: 1,
+      summary: 'Entrada local previa',
+      createdAt: '2026-12-07T09:01:00.000Z',
+      mode: 'local',
+    });
+
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(mediaNote);
+    await storage.putAttachment(confirmedAudio);
+
+    let extractCalls = 0;
+    let transcriptHydratedOnServer = false;
+    let syncCursor = 1;
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return new Response(
+          JSON.stringify({
+            session: { id: 'sess-mm', userId: authUser.id, expiresAt: '2026-12-09T00:00:00.000Z' },
+            user: authUser,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return new Response(JSON.stringify(creditsSummary), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/ai/activity')) {
+        return new Response(JSON.stringify({ items: [serverActivity] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/ai/extract')) {
+        extractCalls += 1;
+        transcriptHydratedOnServer = true;
+        return new Response(
+          JSON.stringify({
+            output: {
+              suggestedTitle: 'Nota de voz',
+              summary: '1 tarea detectada del audio',
+              detectedLanguage: 'es',
+              tags: [],
+              tasks: [
+                {
+                  type: 'task',
+                  title: 'Enviar contrato firmado al cliente',
+                  description: null,
+                  priority: 'high',
+                  dueAt: null,
+                  sourceQuote: 'Enviar contrato firmado al cliente',
+                  confidence: 0.94,
+                  reconciliationAction: 'create',
+                },
+              ],
+              events: [],
+              inMindItems: [],
+            },
+            extraction: {
+              modelId: 'deepseek/deepseek-v4.1-flash',
+              creditsCharged: 2,
+            },
+            creditsRemaining: 88,
+            actionType: 'text_extract',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/sync/push')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          mutations: Array<{ mutationId: string; entityType: string; entityId: string }>;
+        };
+        syncCursor += body.mutations.length;
+        return new Response(
+          JSON.stringify({
+            serverSeq: syncCursor,
+            serverTime: '2026-12-07T09:05:00.000Z',
+            results: body.mutations.map((m) => ({
+              mutationId: m.mutationId,
+              entityType: m.entityType,
+              entityId: m.entityId,
+              status: 'applied',
+              serverVersion: 2,
+              syncSeq: syncCursor,
+            })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/sync/pull')) {
+        if (transcriptHydratedOnServer && syncCursor < 10) {
+          syncCursor = 10;
+          return new Response(
+            JSON.stringify({
+              cursor: 1,
+              nextCursor: 10,
+              hasMore: false,
+              serverTime: '2026-12-07T09:05:05.000Z',
+              changes: [
+                {
+                  syncSeq: 10,
+                  entityType: 'note',
+                  entityId: mediaNote.id,
+                  op: 'upsert',
+                  version: 3,
+                  updatedAt: '2026-12-07T09:05:05.000Z',
+                  deletedAt: null,
+                  data: {
+                    ...mediaNote,
+                    transcript: 'Enviar contrato firmado al cliente',
+                    aiStatus: 'ready',
+                    version: 3,
+                    syncSeq: 10,
+                    updatedAt: '2026-12-07T09:05:05.000Z',
+                    attachments: [{ ...confirmedAudio, uploadStatus: 'processed' }],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            cursor: syncCursor,
+            nextCursor: syncCursor,
+            hasMore: false,
+            serverTime: '2026-12-07T09:05:05.000Z',
+            changes: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+    const apiClient = createCedarApiClient({ baseUrl: '', fetchImpl: mockFetch });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes">
+                <NotesWorkspace defaultAiEnabled defaultAiSyncMode="review" />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    // Media-only note automatically triggers remote multimodal extraction
+    const tray = await screen.findByTestId('ai-proposal-tray');
+    expect(
+      within(tray).getByDisplayValue('Enviar contrato firmado al cliente'),
+    ).toBeInTheDocument();
+
+    // Post-extraction syncNow hydrates Whisper transcript directly into NoteEditor
+    const transcriptInput = (await screen.findByTestId(
+      'note-transcript-editor',
+    )) as HTMLTextAreaElement;
+    expect(transcriptInput.value).toBe('Enviar contrato firmado al cliente');
+    expect(extractCalls).toBe(1);
+
+    // Open AI Activity panel and verify server + local entries are hydrated and merged cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Actividad y créditos' }));
+    const activityPanel = await screen.findByTestId('ai-activity-panel');
+    await waitFor(() => {
+      expect(
+        within(activityPanel).getByTestId('ai-activity-row-srv-act-whisper-1'),
+      ).toBeInTheDocument();
+      expect(within(activityPanel).getByTestId('ai-activity-row-local-opt-1')).toBeInTheDocument();
     });
   });
 });

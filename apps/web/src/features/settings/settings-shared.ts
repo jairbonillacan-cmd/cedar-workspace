@@ -1,6 +1,7 @@
 import { isCedarApiError } from '@cedar/api-client/lite';
 import type { TranslateFn, TranslationKey } from '@cedar/i18n';
 import { readDefaultAiPreference, writeDefaultAiPreference } from '../../lib/default-ai';
+import { resolveLocalTimezone } from '../../lib/runtime-utils';
 
 export const DEFAULT_AI_STORAGE_KEY = 'cedar-default-ai';
 
@@ -59,17 +60,7 @@ export function mapApiErrorMessage(error: unknown, t: TranslateFn): string {
 }
 
 export function resolveBrowserTimezone(): string {
-  try {
-    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (typeof tz === 'string' && tz.trim().length > 0) {
-        return tz.trim().slice(0, 64);
-      }
-    }
-  } catch {
-    // Fall back to UTC if browser Intl lacks timezone support.
-  }
-  return 'UTC';
+  return resolveLocalTimezone();
 }
 
 export function normalizeTimeOfDayInput(raw: string): string | null {

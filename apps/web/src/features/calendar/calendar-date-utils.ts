@@ -1,4 +1,8 @@
 import type { CalendarEvent } from '@cedar/api-client/lite';
+import { expandPlainDateRecurrence, parseRecurrenceRule } from '@cedar/domain/constants';
+import { isRecord, resolveLocalTimezone } from '../../lib/runtime-utils';
+
+export { resolveLocalTimezone };
 
 export type CalendarEventMinute = 0 | 15 | 30 | 45;
 export type CalendarEventTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
@@ -11,6 +15,7 @@ export interface WorkspaceCalendarEvent {
   readonly startMinute: CalendarEventMinute;
   readonly durationMinutes: number;
   readonly allDay?: boolean;
+  readonly spanDays?: number;
   readonly notes?: string | null;
   readonly location?: string | null;
   readonly colorTone?: CalendarEventTone;
@@ -22,6 +27,16 @@ export interface WorkspaceCalendarEvent {
   readonly updatedAt: string;
 }
 
+export interface MaterializedCalendarEvent {
+  readonly occurrenceKey: string;
+  readonly masterEvent: WorkspaceCalendarEvent;
+  readonly dateIso: string;
+  readonly occurrenceStartDateIso: string;
+  readonly isRecurring: boolean;
+  readonly spanDayNumber: number;
+  readonly spanTotalDays: number;
+}
+
 export interface CreateWorkspaceEventInput {
   readonly title: string;
   readonly dateIso: string;
@@ -29,6 +44,7 @@ export interface CreateWorkspaceEventInput {
   readonly startMinute?: CalendarEventMinute;
   readonly durationMinutes?: number;
   readonly allDay?: boolean;
+  readonly spanDays?: number;
   readonly notes?: string | null;
   readonly location?: string | null;
   readonly colorTone?: CalendarEventTone;
@@ -45,6 +61,7 @@ export interface UpdateWorkspaceEventPatch {
   readonly startMinute?: CalendarEventMinute;
   readonly durationMinutes?: number;
   readonly allDay?: boolean;
+  readonly spanDays?: number;
   readonly notes?: string | null;
   readonly location?: string | null;
   readonly colorTone?: CalendarEventTone;
@@ -58,6 +75,7 @@ export const EVENTS_STORAGE_PREFIX = 'cedar-workspace-events-v1';
 export const EVENTS_SYNC_EVENT = 'cedar-workspace-events-updated';
 export const HYDRATION_WINDOW_DAYS = 180;
 export const ALL_DAY_DURATION_THRESHOLD_MINUTES = 23 * 60;
+export const MAX_ALL_DAY_SPAN_DAYS = 60;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -142,6 +160,21 @@ export function addDaysToDateIso(dateIso: string, deltaDays: number): string {
   return toLocalDateIso(next);
 }
 
+/**
+ * Computes the signed whole-day difference (`toIso - fromIso`) using UTC midnight
+ * coordinates so DST transitions never cause off-by-one drift.
+ */
+export function diffDateIsoDays(fromIso: string, toIso: string): number {
+  const from = parseLocalDateIso(fromIso);
+  const to = parseLocalDateIso(toIso);
+  if (!from || !to) {
+    return 0;
+  }
+  const fromUtc = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
+  const toUtc = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((toUtc - fromUtc) / MS_PER_DAY);
+}
+
 export function snapMinuteToQuarter(minute: number): CalendarEventMinute {
   if (!Number.isFinite(minute)) {
     return 0;
@@ -166,10 +199,36 @@ export function clampHour(hour: number): number {
   return Math.max(0, Math.min(23, Math.trunc(hour)));
 }
 
+export function normalizeSpanDays(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.max(1, Math.min(MAX_ALL_DAY_SPAN_DAYS, Math.round(value)));
+}
+
 export function isAllDayEvent(
-  event: Pick<WorkspaceCalendarEvent, 'allDay' | 'durationMinutes'>,
+  event: Pick<WorkspaceCalendarEvent, 'allDay' | 'durationMinutes' | 'spanDays'>,
 ): boolean {
-  return Boolean(event.allDay) || event.durationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+  return (
+    Boolean(event.allDay) ||
+    (typeof event.spanDays === 'number' && event.spanDays > 1) ||
+    event.durationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES
+  );
+}
+
+export function getAllDaySpanDays(
+  event: Pick<WorkspaceCalendarEvent, 'allDay' | 'durationMinutes' | 'spanDays'>,
+): number {
+  if (!isAllDayEvent(event)) {
+    return 1;
+  }
+  if (typeof event.spanDays === 'number' && Number.isFinite(event.spanDays)) {
+    return normalizeSpanDays(event.spanDays);
+  }
+  if (event.durationMinutes > 1440) {
+    return normalizeSpanDays(Math.round(event.durationMinutes / 1440));
+  }
+  return 1;
 }
 
 export function clampDurationMinutes(duration: number): number {
@@ -181,10 +240,6 @@ export function clampDurationMinutes(duration: number): number {
 
 export function formatEventTime24(hour: number, minute: number): string {
   return `${String(clampHour(hour)).padStart(2, '0')}:${String(Math.max(0, Math.min(59, Math.trunc(minute)))).padStart(2, '0')}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 export function isCalendarEventTone(value: unknown): value is CalendarEventTone {
@@ -232,25 +287,11 @@ export function normalizeSourceQuote(value: unknown): string | null {
   return trimmed.slice(0, MAX_SOURCE_QUOTE_LENGTH);
 }
 
-export function resolveLocalTimezone(): string {
-  try {
-    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (typeof tz === 'string' && tz.trim().length > 0) {
-        return tz.trim().slice(0, 64);
-      }
-    }
-  } catch {
-    // Fall back to UTC if environment Intl lacks timezone support.
-  }
-  return 'UTC';
-}
-
 /**
  * Builds canonical ISO start/end timestamps for API & Google Calendar persistence.
  * All-day events always serialize as UTC midnight (`YYYY-MM-DDT00:00:00.000Z` ->
- * next day `T00:00:00.000Z`, timezone `'UTC'`) so local display and Google
- * Calendar date-only sync both land on the exact intended day with zero 1-day shift.
+ * `anchorDate + spanDays` `T00:00:00.000Z`, timezone `'UTC'`) so local display and
+ * date-only sync land on the exact intended day(s) with zero 1-day shift.
  */
 export function buildEventIsoWindow(
   dateIso: string,
@@ -258,17 +299,24 @@ export function buildEventIsoWindow(
   startMinute: number,
   durationMinutes: number,
   allDay = false,
+  spanDays?: number,
 ): { readonly startAt: string; readonly endAt: string; readonly timezone: string } | null {
   const baseDate = parseLocalDateIso(dateIso);
   if (baseDate === null) {
     return null;
   }
   if (allDay) {
+    const resolvedSpanDays =
+      typeof spanDays === 'number' && Number.isFinite(spanDays)
+        ? normalizeSpanDays(spanDays)
+        : durationMinutes > 1440
+          ? normalizeSpanDays(Math.round(durationMinutes / 1440))
+          : 1;
     const year = baseDate.getFullYear();
     const monthIndex = baseDate.getMonth();
     const day = baseDate.getDate();
     const startUtc = new Date(Date.UTC(year, monthIndex, day, 0, 0, 0, 0));
-    const endUtc = new Date(Date.UTC(year, monthIndex, day + 1, 0, 0, 0, 0));
+    const endUtc = new Date(Date.UTC(year, monthIndex, day + resolvedSpanDays, 0, 0, 0, 0));
     return {
       startAt: startUtc.toISOString(),
       endAt: endUtc.toISOString(),
@@ -313,12 +361,16 @@ export function mapApiEventToWorkspaceEvent(
     return null;
   }
   const endDate = new Date(apiEvent.endAt);
-  const rawDurationMinutes =
-    !Number.isNaN(endDate.getTime()) && endDate.getTime() > startDate.getTime()
-      ? Math.round((endDate.getTime() - startDate.getTime()) / 60_000)
-      : 60;
+  const hasValidEnd = !Number.isNaN(endDate.getTime()) && endDate.getTime() > startDate.getTime();
+  const rawDurationMs = hasValidEnd ? endDate.getTime() - startDate.getTime() : 60 * 60_000;
+  const rawDurationMinutes = Math.round(rawDurationMs / 60_000);
   const allDay =
     Boolean(apiEvent.allDay) || rawDurationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+  const spanDays = allDay
+    ? hasValidEnd
+      ? Math.max(1, Math.min(MAX_ALL_DAY_SPAN_DAYS, Math.round(rawDurationMs / MS_PER_DAY)))
+      : 1
+    : 1;
   const utcDatePrefix = apiEvent.startAt.slice(0, 10);
   const resolvedDateIso =
     allDay &&
@@ -333,8 +385,8 @@ export function mapApiEventToWorkspaceEvent(
     dateIso: resolvedDateIso,
     startHour: allDay ? 0 : clampHour(startDate.getHours()),
     startMinute: allDay ? 0 : snapMinuteToQuarter(startDate.getMinutes()),
-    durationMinutes: allDay ? 1440 : clampDurationMinutes(rawDurationMinutes),
-    ...(allDay ? { allDay: true } : {}),
+    durationMinutes: allDay ? spanDays * 1440 : clampDurationMinutes(rawDurationMinutes),
+    ...(allDay ? { allDay: true, spanDays } : {}),
     notes:
       typeof apiEvent.description === 'string' && apiEvent.description.trim().length > 0
         ? apiEvent.description.trim()
@@ -367,9 +419,23 @@ export function sanitizeEvent(raw: unknown): WorkspaceCalendarEvent | null {
   if (typeof raw.dateIso !== 'string' || parseLocalDateIso(raw.dateIso) === null) {
     return null;
   }
-  const durationMinutes =
-    typeof raw.durationMinutes === 'number' ? clampDurationMinutes(raw.durationMinutes) : 60;
-  const allDay = raw.allDay === true || durationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+  const rawDurationMinutes =
+    typeof raw.durationMinutes === 'number' && Number.isFinite(raw.durationMinutes)
+      ? raw.durationMinutes
+      : 60;
+  const explicitSpanDays =
+    typeof raw.spanDays === 'number' && Number.isFinite(raw.spanDays)
+      ? normalizeSpanDays(raw.spanDays)
+      : undefined;
+  const allDay =
+    raw.allDay === true ||
+    (explicitSpanDays !== undefined && explicitSpanDays > 1) ||
+    rawDurationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+  const spanDays = allDay
+    ? (explicitSpanDays ??
+      (rawDurationMinutes > 1440 ? normalizeSpanDays(Math.round(rawDurationMinutes / 1440)) : 1))
+    : 1;
+  const durationMinutes = allDay ? spanDays * 1440 : clampDurationMinutes(rawDurationMinutes);
   const startHour = allDay ? 0 : typeof raw.startHour === 'number' ? clampHour(raw.startHour) : 9;
   const startMinute = allDay
     ? 0
@@ -391,8 +457,8 @@ export function sanitizeEvent(raw: unknown): WorkspaceCalendarEvent | null {
     dateIso: raw.dateIso.trim(),
     startHour,
     startMinute,
-    durationMinutes: allDay ? Math.max(durationMinutes, 1440) : durationMinutes,
-    ...(allDay ? { allDay: true } : {}),
+    durationMinutes,
+    ...(allDay ? { allDay: true, spanDays } : {}),
     notes,
     location,
     colorTone,
@@ -403,6 +469,122 @@ export function sanitizeEvent(raw: unknown): WorkspaceCalendarEvent | null {
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
   };
+}
+
+/**
+ * Materializes all calendar event occurrences (including RRULE expansion and
+ * multi-day all-day spans) overlapping `[windowStartIso, windowEndIso]` (inclusive).
+ */
+export function expandWorkspaceEventsForWindow(
+  events: readonly WorkspaceCalendarEvent[],
+  windowStartIso: string,
+  windowEndIso: string,
+): readonly MaterializedCalendarEvent[] {
+  if (windowEndIso < windowStartIso) {
+    return [];
+  }
+  const materialized: MaterializedCalendarEvent[] = [];
+
+  for (const event of events) {
+    const allDay = isAllDayEvent(event);
+    const spanTotalDays = allDay ? getAllDaySpanDays(event) : 1;
+    const isRecurring = parseRecurrenceRule(event.recurrenceRule) !== null;
+    const searchStartIso =
+      spanTotalDays > 1 ? addDaysToDateIso(windowStartIso, -(spanTotalDays - 1)) : windowStartIso;
+
+    const occurrenceStartDates = expandPlainDateRecurrence({
+      anchorDateIso: event.dateIso,
+      recurrenceRule: event.recurrenceRule,
+      windowStartIso: searchStartIso,
+      windowEndIso,
+    });
+
+    if (occurrenceStartDates.length === 0) {
+      continue;
+    }
+
+    const seenDayIsos = spanTotalDays > 1 ? new Set<string>() : null;
+    for (const occStartIso of occurrenceStartDates) {
+      for (let offset = 0; offset < spanTotalDays; offset += 1) {
+        const dayIso = offset === 0 ? occStartIso : addDaysToDateIso(occStartIso, offset);
+        if (dayIso < windowStartIso || dayIso > windowEndIso) {
+          continue;
+        }
+        if (seenDayIsos) {
+          if (seenDayIsos.has(dayIso)) {
+            continue;
+          }
+          seenDayIsos.add(dayIso);
+        }
+        materialized.push({
+          occurrenceKey: `${event.id}::${dayIso}`,
+          masterEvent: event,
+          dateIso: dayIso,
+          occurrenceStartDateIso: occStartIso,
+          isRecurring,
+          spanDayNumber: offset + 1,
+          spanTotalDays,
+        });
+      }
+    }
+  }
+
+  return materialized;
+}
+
+/**
+ * Materializes Agenda occurrences starting at `agendaStartIso`:
+ * - Recurring events expand across `[agendaStartIso, recurringHorizonEndIso]`.
+ * - Non-recurring events (including multi-day all-day spans) render whenever
+ *   any spanned day lands on or after `agendaStartIso` (preserving far-future one-off events).
+ */
+export function expandWorkspaceEventsForAgenda(
+  events: readonly WorkspaceCalendarEvent[],
+  agendaStartIso: string,
+  recurringHorizonEndIso: string,
+): readonly MaterializedCalendarEvent[] {
+  const materialized: MaterializedCalendarEvent[] = [];
+
+  for (const event of events) {
+    const allDay = isAllDayEvent(event);
+    const spanTotalDays = allDay ? getAllDaySpanDays(event) : 1;
+    const isRecurring = parseRecurrenceRule(event.recurrenceRule) !== null;
+
+    if (isRecurring) {
+      const expanded = expandWorkspaceEventsForWindow(
+        [event],
+        agendaStartIso,
+        recurringHorizonEndIso,
+      );
+      for (const entry of expanded) {
+        materialized.push(entry);
+      }
+      continue;
+    }
+
+    const lastDayIso =
+      spanTotalDays > 1 ? addDaysToDateIso(event.dateIso, spanTotalDays - 1) : event.dateIso;
+    if (lastDayIso < agendaStartIso) {
+      continue;
+    }
+    for (let offset = 0; offset < spanTotalDays; offset += 1) {
+      const dayIso = offset === 0 ? event.dateIso : addDaysToDateIso(event.dateIso, offset);
+      if (dayIso < agendaStartIso) {
+        continue;
+      }
+      materialized.push({
+        occurrenceKey: `${event.id}::${dayIso}`,
+        masterEvent: event,
+        dateIso: dayIso,
+        occurrenceStartDateIso: event.dateIso,
+        isRecurring: false,
+        spanDayNumber: offset + 1,
+        spanTotalDays,
+      });
+    }
+  }
+
+  return materialized;
 }
 
 export function sortEventsChronologically(

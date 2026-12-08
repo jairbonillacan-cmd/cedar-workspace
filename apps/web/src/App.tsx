@@ -12,13 +12,13 @@ import { useVisualViewportCssVars } from './lib/visual-viewport';
 
 const loadMotionFeatures = () => import('./lib/motion-features').then((mod) => mod.domMax);
 
-function readStoredAiSyncMode(): 'auto' | 'review' {
+export function readStoredAiSyncMode(): 'auto' | 'review' {
   try {
     const raw =
       typeof window !== 'undefined' ? window.localStorage?.getItem('cedar-ai-sync-mode') : null;
-    return raw === 'review' ? 'review' : 'auto';
+    return raw === 'auto' ? 'auto' : 'review';
   } catch {
-    return 'auto';
+    return 'review';
   }
 }
 

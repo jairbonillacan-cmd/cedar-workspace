@@ -1,8 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteFormattingToolbar } from '../src/features/notes/NoteFormattingToolbar';
+import { createCedarEditorExtensions } from '../src/features/notes/editorExtensions';
+import {
+  deriveNoteTitle,
+  editorJsonToMarkdown,
+  markdownToEditorHtml,
+} from '../src/features/notes/noteMarkdown';
 import {
   getNormalizedDocIndex,
   hasInlineQuoteMatch,
@@ -11,15 +16,11 @@ import { I18nProvider } from '../src/lib/i18n';
 
 function createTestEditor(content = '<p>Hola mundo</p>'): Editor {
   return new Editor({
-    extensions: [
-      StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
-        code: false,
-        codeBlock: false,
-        horizontalRule: false,
-        link: false,
-      }),
-    ],
+    extensions: createCedarEditorExtensions({
+      headingLevels: [1, 2, 3],
+      includeBlockquote: true,
+      includeTaskList: true,
+    }),
     content,
   });
 }
@@ -153,5 +154,101 @@ describe('sourceQuotesExtension WeakMap doc-index caching', () => {
     const updatedIndex = getNormalizedDocIndex(updatedDoc);
     expect(updatedIndex).not.toBe(firstIndex);
     expect(updatedIndex.text).toContain('extra');
+  });
+});
+
+describe('Explicit TipTap interactive checklists (- [ ] / - [x]) and lazy block format menu', () => {
+  const editorsToDestroy: Editor[] = [];
+
+  afterEach(() => {
+    cleanup();
+    while (editorsToDestroy.length > 0) {
+      editorsToDestroy.pop()?.destroy();
+    }
+  });
+
+  it('parses flat and nested - [ ] / - [x] checklists into TipTap taskList HTML, toggles via toolbar, and round-trips cleanly to Markdown', () => {
+    const sourceMarkdown = [
+      '- [ ] Comprar café',
+      '  - [x] Molido fino',
+      '- [x] Enviar presupuesto',
+      '- Elemento de viñeta normal',
+    ].join('\n');
+
+    const html = markdownToEditorHtml(sourceMarkdown);
+    expect(html).toContain('<ul data-type="taskList">');
+    expect(html).toContain('<li data-type="taskItem" data-checked="false"><p>Comprar café</p>');
+    expect(html).toContain('<li data-type="taskItem" data-checked="true"><p>Molido fino</p></li>');
+    expect(html).toContain(
+      '<li data-type="taskItem" data-checked="true"><p>Enviar presupuesto</p></li>',
+    );
+    expect(html).toContain('<ul><li><p>Elemento de viñeta normal</p></li></ul>');
+
+    expect(deriveNoteTitle('- [ ] Comprar café')).toBe('Comprar café');
+    expect(deriveNoteTitle('- [x] Enviar presupuesto')).toBe('Enviar presupuesto');
+
+    const editor = createTestEditor(html);
+    editorsToDestroy.push(editor);
+
+    const roundTripped = editorJsonToMarkdown(editor.getJSON());
+    expect(roundTripped).toBe(sourceMarkdown);
+
+    // Toolbar checklist toggle button converts a plain paragraph into an interactive taskList
+    const plainEditor = createTestEditor('<p>Revisar diseños</p>');
+    editorsToDestroy.push(plainEditor);
+
+    render(
+      <I18nProvider initialLocale="es">
+        <NoteFormattingToolbar
+          editor={plainEditor}
+          editorRegionId="checklist-editor"
+          imageCount={0}
+          isRecordingOrPaused={false}
+          onImageFileChange={vi.fn()}
+          onPdfFileChange={vi.fn()}
+          onPrewarmVoiceDock={vi.fn()}
+          onToggleVoiceRecording={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const checklistBtn = screen.getByRole('button', { name: 'Lista de tareas' });
+    expect(checklistBtn).toHaveAttribute('data-toolbar-item', 'task-list');
+    expect(checklistBtn).toHaveAttribute('aria-pressed', 'false');
+
+    act(() => {
+      fireEvent.click(checklistBtn);
+    });
+
+    expect(checklistBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(editorJsonToMarkdown(plainEditor.getJSON())).toBe('- [ ] Revisar diseños');
+  });
+
+  it('lazy-mounts the block format menu on keyboard activation and applies heading styles', async () => {
+    const editor = createTestEditor('<p>Sección principal</p>');
+    editorsToDestroy.push(editor);
+
+    render(
+      <I18nProvider initialLocale="es">
+        <NoteFormattingToolbar
+          editor={editor}
+          editorRegionId="block-menu-editor"
+          imageCount={0}
+          isRecordingOrPaused={false}
+          onImageFileChange={vi.fn()}
+          onPdfFileChange={vi.fn()}
+          onPrewarmVoiceDock={vi.fn()}
+          onToggleVoiceRecording={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const blockTrigger = screen.getByRole('button', { name: 'Formato de bloque' });
+    fireEvent.keyDown(blockTrigger, { key: 'Enter' });
+
+    const headingItem = await screen.findByRole('menuitem', { name: /Título/i });
+    fireEvent.click(headingItem);
+
+    expect(editorJsonToMarkdown(editor.getJSON())).toBe('# Sección principal');
   });
 });

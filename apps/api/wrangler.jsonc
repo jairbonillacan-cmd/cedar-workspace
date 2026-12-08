@@ -86,7 +86,7 @@
         "AI_FALLBACK_MODEL": "anthropic/claude-haiku-5.5"
       }
     }
-  }
+  },
 
   // Production-only remote bindings (intentionally commented during Sprints 0-2
   // so `wrangler dev --local` starts cleanly with zero remote Cloudflare auth).
@@ -132,7 +132,7 @@
   //     "name": "TRANSACTIONAL_EMAIL"
   //   }
   // ],
-  // "triggers": {
-  //   "crons": ["*/30 * * * *", "0 3 * * *"]
-  // }
+  "triggers": {
+    "crons": ["*/30 * * * *", "0 3 * * *"]
+  }
 }

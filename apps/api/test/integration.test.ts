@@ -581,7 +581,8 @@ describe('Cedar API end-to-end integration', () => {
 
     // 4a. POST /v1/attachments/presign (authenticated)
     const audioBytes = new Uint8Array(100);
-    for (let index = 0; index < audioBytes.length; index += 1) {
+    audioBytes.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+    for (let index = 4; index < audioBytes.length; index += 1) {
       audioBytes[index] = index;
     }
 
@@ -1203,7 +1204,7 @@ describe('Cedar API end-to-end integration', () => {
     expect(h.hub.fetch).toHaveBeenCalledTimes(1);
 
     // 7. HMAC PUT /v1/attachments/:id/upload remains exempted from session + JSON CSRF middleware
-    const audioPayload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const audioPayload = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02]);
     const presignRes = await h.request('/v1/attachments/presign', {
       method: 'POST',
       headers: {

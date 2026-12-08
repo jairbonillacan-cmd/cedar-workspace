@@ -3,7 +3,14 @@ import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import type { AppContextEnv } from '../../env';
-import { createGoogleCalendarAdapter, decryptSecretToken } from '../../integrations/calendar';
+import {
+  CalendarProviderAuthError,
+  type FetchLike,
+  type GoogleCalendarAdapter,
+  createGoogleCalendarAdapter,
+  decryptSecretToken,
+  refreshGoogleAccessToken,
+} from '../../integrations/calendar';
 import { requireAuth } from '../auth';
 import {
   AccountError,
@@ -21,6 +28,8 @@ export interface CreateAccountRoutesOptions {
   now?: () => Date;
   revokeCalendarToken?: RevokeCalendarTokenFn;
   exportLimits?: ExportAccountDataLimits;
+  googleAdapter?: GoogleCalendarAdapter;
+  fetch?: FetchLike;
 }
 
 function errorResponse(
@@ -138,18 +147,131 @@ export function createAccountRoutes(options: CreateAccountRoutesOptions = {}): H
       const revokeCalendarToken: RevokeCalendarTokenFn | undefined =
         options.revokeCalendarToken ??
         (c.env.TOKEN_ENCRYPTION_KEY?.trim()
-          ? async (accessTokenEncrypted, refreshTokenEncrypted) => {
+          ? async (accessTokenEncrypted, refreshTokenEncrypted, connection) => {
               const keyMaterial = c.env.TOKEN_ENCRYPTION_KEY?.trim();
               if (!keyMaterial) {
                 return;
               }
-              const encrypted = refreshTokenEncrypted ?? accessTokenEncrypted;
-              if (!encrypted) {
+              const getNow = options.now ?? (() => new Date());
+              const adapter =
+                options.googleAdapter ??
+                createGoogleCalendarAdapter({
+                  fetch: options.fetch,
+                  now: getNow,
+                });
+
+              let plaintextRefresh: string | null = null;
+              if (refreshTokenEncrypted) {
+                try {
+                  plaintextRefresh = await decryptSecretToken(refreshTokenEncrypted, keyMaterial);
+                } catch {
+                  plaintextRefresh = null;
+                }
+              }
+
+              let plaintextAccess: string | null = null;
+              if (accessTokenEncrypted) {
+                try {
+                  plaintextAccess = await decryptSecretToken(accessTokenEncrypted, keyMaterial);
+                } catch {
+                  plaintextAccess = null;
+                }
+              }
+
+              // Best-effort stop any active Google watch channel BEFORE revoking OAuth tokens.
+              if (
+                connection?.providerId === 'google' &&
+                connection.watchChannelId &&
+                connection.watchResourceId &&
+                typeof adapter.stopWatch === 'function'
+              ) {
+                try {
+                  const nowMs = getNow().getTime();
+                  const tokenExpiresAtMs = connection.tokenExpiresAt
+                    ? Date.parse(connection.tokenExpiresAt)
+                    : Number.NaN;
+                  const needsRefresh =
+                    !plaintextAccess ||
+                    (Number.isFinite(tokenExpiresAtMs) && tokenExpiresAtMs <= nowMs + 60_000);
+                  const googleClientId = c.env.GOOGLE_CLIENT_ID?.trim();
+                  const googleClientSecret = c.env.GOOGLE_CLIENT_SECRET?.trim();
+                  const canRefresh = Boolean(
+                    plaintextRefresh && googleClientId && googleClientSecret,
+                  );
+                  let refreshedForWatch = false;
+
+                  if (
+                    needsRefresh &&
+                    canRefresh &&
+                    plaintextRefresh &&
+                    googleClientId &&
+                    googleClientSecret
+                  ) {
+                    try {
+                      const refreshed = await refreshGoogleAccessToken(
+                        {
+                          refreshToken: plaintextRefresh,
+                          clientId: googleClientId,
+                          clientSecret: googleClientSecret,
+                          now: getNow,
+                        },
+                        options.fetch,
+                      );
+                      plaintextAccess = refreshed.accessToken;
+                      refreshedForWatch = true;
+                    } catch {
+                      // Fall back to existing decrypted access token if refresh fails.
+                    }
+                  }
+
+                  if (plaintextAccess) {
+                    const watchInput = {
+                      channelId: connection.watchChannelId,
+                      resourceId: connection.watchResourceId,
+                    };
+                    const buildWatchConn = (accessToken: string) => ({
+                      id: connection.id,
+                      userId: connection.userId,
+                      providerId: 'google' as const,
+                      externalCalendarId: connection.externalCalendarId,
+                      accessToken,
+                    });
+                    try {
+                      await adapter.stopWatch(buildWatchConn(plaintextAccess), watchInput);
+                    } catch (watchErr) {
+                      if (
+                        watchErr instanceof CalendarProviderAuthError &&
+                        !refreshedForWatch &&
+                        canRefresh &&
+                        plaintextRefresh &&
+                        googleClientId &&
+                        googleClientSecret
+                      ) {
+                        const refreshed = await refreshGoogleAccessToken(
+                          {
+                            refreshToken: plaintextRefresh,
+                            clientId: googleClientId,
+                            clientSecret: googleClientSecret,
+                            now: getNow,
+                          },
+                          options.fetch,
+                        );
+                        await adapter.stopWatch(buildWatchConn(refreshed.accessToken), watchInput);
+                      } else {
+                        throw watchErr;
+                      }
+                    }
+                  }
+                } catch {
+                  // Best-effort watch teardown: never block token revocation or account deletion.
+                }
+              }
+
+              const tokenToRevoke = plaintextRefresh ?? plaintextAccess;
+              if (!tokenToRevoke) {
                 return;
               }
-              const plaintext = await decryptSecretToken(encrypted, keyMaterial);
-              const adapter = createGoogleCalendarAdapter();
-              await adapter.revokeToken(plaintext);
+              await adapter.revokeToken(tokenToRevoke);
             }
           : undefined);
 

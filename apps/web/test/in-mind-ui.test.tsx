@@ -1,5 +1,5 @@
-import { createCedarApiClient } from '@cedar/api-client';
-import type { Note } from '@cedar/domain';
+import { type AuthUser, createCedarApiClient } from '@cedar/api-client';
+import type { CreditSummary, Note } from '@cedar/domain';
 import { InMemorySyncStorage } from '@cedar/sync-core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -16,6 +16,7 @@ import {
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
+import { readOfflineEntityQueue } from '../src/lib/offline-entity-queue';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 import WorkspacePlaceholderRoute from '../src/routes/WorkspacePlaceholderRoute';
@@ -56,13 +57,14 @@ function makeNote(overrides: Partial<Note> = {}): Note {
 interface RenderOptions {
   readonly initialUrl?: string;
   readonly locale?: 'es' | 'en';
+  readonly fetchImpl?: typeof fetch;
 }
 
 function renderWithProviders(ui: ReactNode, options: RenderOptions = {}) {
   const storage = new InMemorySyncStorage();
   const apiClient = createCedarApiClient({
     baseUrl: 'https://api.example.com',
-    fetchImpl: async () => jsonResponse(null),
+    fetchImpl: options.fetchImpl ?? (async () => jsonResponse(null)),
   });
   const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
 
@@ -383,5 +385,227 @@ describe('En mente UI on /tasks and TasksSidePanel AI proposals', () => {
       expect(storedTasks).toHaveLength(1);
       expect(storedTasks[0]?.title).toMatch(/Enviar minutas/i);
     });
+  });
+
+  it('supports 1d/3d/1w snooze strip, inline edit, delete with Undo, and source-note link on In-Mind cards', async () => {
+    const now = Date.now();
+    writeStoredInMindItems('local', [
+      {
+        id: 'inmind-craft-1',
+        title: 'Evaluar motor local',
+        context: 'Notas iniciales de arquitectura',
+        status: 'active',
+        nudgeIntervalDays: 3,
+        nextNudgeAt: new Date(now + 3 * 86_400_000).toISOString(),
+        nudgeCount: 0,
+        ignoredNudgeCount: 0,
+        sourceNoteId: 'note-source-99',
+        sourceQuote: 'Evaluar motor local',
+        createdAt: new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+      },
+    ]);
+
+    function LocationProbe(): ReactNode {
+      const router = useRouter();
+      return (
+        <span data-testid="inmind-router-loc">
+          {router.pathname}
+          {router.search}
+        </span>
+      );
+    }
+
+    renderWithProviders(
+      <>
+        <WorkspacePlaceholderRoute section="tasks" />
+        <LocationProbe />
+      </>,
+      { initialUrl: '/tasks?view=in_mind' },
+    );
+
+    const inMindView = screen.getByTestId('tasks-in-mind-view');
+    const card = inMindView.querySelector<HTMLElement>(
+      '[data-in-mind-id="inmind-craft-1"]',
+    ) as HTMLElement;
+
+    // 1. Custom 1d and 1 sem (7d) quick-snooze buttons
+    fireEvent.click(within(card).getByRole('button', { name: 'Posponer 1 día' }));
+    await waitFor(() => {
+      expect(readStoredInMindItems('local')[0]?.nudgeIntervalDays).toBe(1);
+      expect(within(card).getByRole('button', { name: 'Posponer 1 semana' })).not.toBeDisabled();
+    });
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Posponer 1 semana' }));
+    await waitFor(() => {
+      expect(readStoredInMindItems('local')[0]?.nudgeIntervalDays).toBe(7);
+    });
+
+    // 2. Inline edit updates both title and context
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Editar elemento: Evaluar motor local' }),
+    );
+    const titleField = within(card).getByLabelText('Título');
+    const contextField = within(card).getByLabelText('Contexto');
+    fireEvent.change(titleField, { target: { value: 'Evaluar motor local v2' } });
+    fireEvent.change(contextField, { target: { value: 'Benchmarks de escritura offline' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Guardar' }));
+
+    expect(within(card).getByText('Evaluar motor local v2')).toBeInTheDocument();
+    expect(within(card).getByText('Benchmarks de escritura offline')).toBeInTheDocument();
+    expect(readStoredInMindItems('local')[0]).toMatchObject({
+      title: 'Evaluar motor local v2',
+      context: 'Benchmarks de escritura offline',
+    });
+
+    // 3. Quiet source-note link navigates to /notes?note=<id>
+    const sourceLink = within(card).getByRole('link', { name: /Ver nota de origen/i });
+    expect(sourceLink).toHaveAttribute('href', '/notes?note=note-source-99');
+    fireEvent.click(sourceLink);
+    expect(screen.getByTestId('inmind-router-loc')).toHaveTextContent('/notes?note=note-source-99');
+
+    // 4. Delete action removes item and Undo restores it
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Eliminar elemento: Evaluar motor local v2' }),
+    );
+    await waitFor(() => {
+      expect(readStoredInMindItems('local')).toHaveLength(0);
+    });
+
+    const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
+    expect(await within(toastRegion).findByText('Eliminado de En mente')).toBeInTheDocument();
+    fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+
+    await waitFor(() => {
+      expect(readStoredInMindItems('local')).toHaveLength(1);
+      expect(readStoredInMindItems('local')[0]?.title).toBe('Evaluar motor local v2');
+    });
+  });
+
+  it('creates an optimistic local task when scheduling In-Mind for today while authenticated offline, with clean Undo', async () => {
+    const authUser: AuthUser = {
+      id: 'user-offline-inmind',
+      email: 'offline@example.com',
+      name: 'Offline Tester',
+      emailVerified: true,
+      image: null,
+    };
+    const creditSummary: CreditSummary = {
+      planCode: 'beta_free',
+      periodYm: '2026-12',
+      monthlyAllowance: 100,
+      monthlyUsed: 10,
+      monthlyRemaining: 90,
+      topupBalance: 0,
+      totalRemaining: 90,
+      storageBytesUsed: 512,
+      storageLimitBytes: 150 * 1024 * 1024,
+      maxCalendars: 1,
+      maxVoiceSecondsPerNote: 300,
+      resetAt: '2027-01-01T00:00:00.000Z',
+    };
+
+    const now = Date.now();
+    const seededItem = {
+      id: 'inmind-offline-1',
+      title: 'Revisar presupuesto anual',
+      context: 'Tomado de la nota de cierre',
+      status: 'active' as const,
+      nudgeIntervalDays: 3,
+      nextNudgeAt: new Date(now + 3 * 86_400_000).toISOString(),
+      nudgeCount: 0,
+      ignoredNudgeCount: 0,
+      sourceNoteId: 'note-budget-1',
+      sourceQuote: 'Revisar presupuesto anual antes del viernes',
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    writeStoredInMindItems(authUser.id, [seededItem]);
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          user: authUser,
+          session: {
+            id: 'sess-offline',
+            userId: authUser.id,
+            expiresAt: '2027-01-01T00:00:00.000Z',
+          },
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(creditSummary);
+      }
+      if (url.includes('/v1/in-mind') && url.includes('/schedule-today')) {
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.includes('/v1/in-mind')) {
+        return jsonResponse({
+          items: [
+            {
+              ...seededItem,
+              userId: authUser.id,
+              version: 1,
+              syncSeq: 1,
+              deletedAt: null,
+            },
+          ],
+        });
+      }
+      return jsonResponse({ tasks: [], items: [], nextCursor: null });
+    };
+
+    renderWithProviders(<WorkspacePlaceholderRoute section="tasks" />, {
+      initialUrl: '/tasks?view=in_mind',
+      fetchImpl,
+    });
+
+    const cardTitle = await screen.findByText('Revisar presupuesto anual');
+    const card = cardTitle.closest('article') as HTMLElement;
+
+    // Go offline right before scheduling
+    const onlineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      fireEvent.click(within(card).getByRole('button', { name: 'Agendar hoy' }));
+
+      await waitFor(() => {
+        expect(readStoredInMindItems(authUser.id)).toHaveLength(0);
+        expect(readStoredWorkspaceTasks(authUser.id)).toHaveLength(1);
+      });
+
+      const optimisticTask = readStoredWorkspaceTasks(authUser.id)[0];
+      expect(optimisticTask).toMatchObject({
+        title: 'Revisar presupuesto anual',
+        description: 'Tomado de la nota de cierre',
+        dueLabel: 'Hoy',
+        noteId: 'note-budget-1',
+        sourceQuote: 'Revisar presupuesto anual antes del viernes',
+      });
+
+      // Queued in_mind.scheduleToday exists, and NO duplicate task.create was queued
+      const queue = readOfflineEntityQueue(authUser.id);
+      expect(queue.some((e) => e.domain === 'in_mind' && e.op === 'scheduleToday')).toBe(true);
+      expect(queue.some((e) => e.domain === 'task' && e.op === 'create')).toBe(false);
+
+      // Switching to List view immediately shows the optimistic task
+      fireEvent.click(screen.getByRole('button', { name: 'Ver lista' }));
+      expect(screen.getByText('Revisar presupuesto anual')).toBeInTheDocument();
+
+      // Clicking Undo removes the optimistic task (with no bogus task.delete queued) and restores the In-Mind item
+      const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
+      fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+
+      await waitFor(() => {
+        expect(readStoredWorkspaceTasks(authUser.id)).toHaveLength(0);
+        expect(readStoredInMindItems(authUser.id)).toHaveLength(1);
+        expect(readStoredInMindItems(authUser.id)[0]?.title).toBe('Revisar presupuesto anual');
+      });
+      expect(
+        readOfflineEntityQueue(authUser.id).some((e) => e.domain === 'task' && e.op === 'delete'),
+      ).toBe(false);
+    } finally {
+      onlineSpy.mockRestore();
+    }
   });
 });

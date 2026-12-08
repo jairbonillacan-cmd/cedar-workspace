@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ATTACHMENT_LIMITS,
   type ApiErrorResponse,
@@ -17,7 +20,10 @@ import {
   signUploadToken,
   verifyUploadToken,
 } from '../src/modules/attachments';
-import { cleanupExpiredPendingAttachments } from '../src/modules/attachments/service';
+import {
+  cleanupExpiredPendingAttachments,
+  matchesAttachmentMagicBytes,
+} from '../src/modules/attachments/service';
 import { NotesError, createNotesRoutes, createNotesService } from '../src/modules/notes';
 
 interface StoredR2Entry {
@@ -85,9 +91,17 @@ function createMockR2Bucket(): {
   bucket: R2Bucket;
   store: Map<string, StoredR2Entry>;
   putStreamCalls: number;
+  putCalls: number;
+  deleteCalls: string[];
+  setBeforePutHook: (hook: ((key: string) => Promise<void>) | null) => void;
 } {
   const store = new Map<string, StoredR2Entry>();
-  const tracker = { putStreamCalls: 0 };
+  const tracker = {
+    putStreamCalls: 0,
+    putCalls: 0,
+    deleteCalls: [] as string[],
+    beforePutHook: null as ((key: string) => Promise<void>) | null,
+  };
 
   function makeR2Object(entry: StoredR2Entry, range?: R2Range): R2Object {
     return {
@@ -208,11 +222,24 @@ function createMockR2Bucket(): {
       key: string,
       value: ReadableStream | ArrayBuffer | ArrayBufferView | string | null | Blob,
       options?: R2PutOptions,
-    ): Promise<R2Object> {
+    ): Promise<R2Object | null> {
+      tracker.putCalls += 1;
       if (value instanceof ReadableStream) {
         tracker.putStreamCalls += 1;
       }
+      if (tracker.beforePutHook) {
+        await tracker.beforePutHook(key);
+      }
       const data = await readValueToBytes(value);
+      const onlyIf = options?.onlyIf;
+      if (
+        onlyIf &&
+        !(onlyIf instanceof Headers) &&
+        onlyIf.etagDoesNotMatch === '*' &&
+        store.has(key)
+      ) {
+        return null;
+      }
       const entry: StoredR2Entry = {
         key,
         data,
@@ -228,6 +255,7 @@ function createMockR2Bucket(): {
     async delete(keys: string | string[]): Promise<void> {
       const list = Array.isArray(keys) ? keys : [keys];
       for (const key of list) {
+        tracker.deleteCalls.push(key);
         store.delete(key);
       }
     },
@@ -255,6 +283,15 @@ function createMockR2Bucket(): {
     store,
     get putStreamCalls() {
       return tracker.putStreamCalls;
+    },
+    get putCalls() {
+      return tracker.putCalls;
+    },
+    get deleteCalls() {
+      return tracker.deleteCalls;
+    },
+    setBeforePutHook(hook: ((key: string) => Promise<void>) | null) {
+      tracker.beforePutHook = hook;
     },
   };
 }
@@ -658,6 +695,7 @@ describe('Notes CRUD, cross-user isolation, FTS5 sync, and R2 cascade purge', ()
 
     const payload = new Uint8Array(2048);
     payload.fill(42);
+    payload.set([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a], 0); // %PDF-1.4\n
 
     const presigned = PresignAttachmentResponseSchema.parse(
       await (
@@ -771,11 +809,12 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
       ).json(),
     );
 
-    // Deterministic audio bytes: 0, 1, 2, ..., 99
+    // Deterministic WebM audio bytes: EBML header at 0..3, then 4, 5, ..., 99
     const audioBytes = new Uint8Array(100);
     for (let i = 0; i < audioBytes.length; i += 1) {
       audioBytes[i] = i;
     }
+    audioBytes.set([0x1a, 0x45, 0xdf, 0xa3], 0);
 
     // Presign with malicious path traversal filename -> r2Key must contain ZERO user path segments!
     const presignRes = await h.request('/v1/attachments/presign', {
@@ -1412,7 +1451,7 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
       ).json(),
     );
 
-    const originalBytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]);
+    const originalBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const presigned = PresignAttachmentResponseSchema.parse(
       await (
         await h.request('/v1/attachments/presign', {
@@ -1516,7 +1555,12 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
           return;
         }
         chunksPulled += 1;
-        controller.enqueue(new Uint8Array(16).fill(chunksPulled));
+        const chunk = new Uint8Array(16).fill(chunksPulled);
+        if (chunksPulled === 1) {
+          // Valid RIFF....WEBP header on chunk 1 so stream passes magic-byte check and hits 413 on chunk 3
+          chunk.set([0x52, 0x49, 0x46, 0x46, 0x20, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50], 0);
+        }
+        controller.enqueue(chunk);
       },
     });
 
@@ -1661,6 +1705,7 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
     }
 
     const payload = new Uint8Array(uploadSize).fill(7);
+    payload.set([0x25, 0x50, 0x44, 0x46, 0x2d], 0); // %PDF-
     const raceResponses = await Promise.all(
       uploadUrls.map(async (entry) => ({
         entry,
@@ -2068,7 +2113,7 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
       new Request(pFresh.uploadUrl, {
         method: 'PUT',
         headers: { 'content-type': 'audio/webm' },
-        body: new Uint8Array([9, 8, 7, 6]),
+        body: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 9, 8, 7, 6]),
       }),
       envWithHub,
       ctx,
@@ -2103,5 +2148,580 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
     const deleteAttJson = (await deleteAttRes.json()) as { deleted: true; syncSeq: number };
     await Promise.all(waitUntilPromises);
     expect(notifySyncHint).toHaveBeenCalledWith(deleteAttJson.syncSeq, 'note');
+  });
+
+  it('prevents concurrent same-attachment PUT upload races with atomic uploading claim and non-destructive R2 precondition', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-conc', 'conc@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-conc',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Race lock', body: 'Concurrent PUT upload' }),
+        })
+      ).json(),
+    );
+
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 11, 22, 33, 44,
+    ]);
+    const presigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-conc',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'image',
+            fileName: 'race.png',
+            mimeType: 'image/png',
+            sizeBytes: pngBytes.byteLength,
+          }),
+        })
+      ).json(),
+    );
+
+    // Pause the winning R2 put mid-flight so the second concurrent PUT arrives while upload_status = 'uploading'
+    let releasePut!: () => void;
+    let enteredPut!: () => void;
+    const putEntered = new Promise<void>((resolve) => {
+      enteredPut = resolve;
+    });
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+
+    h.r2.setBeforePutHook(async () => {
+      enteredPut();
+      await putGate;
+    });
+
+    const firstReq = h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(pngBytes.byteLength),
+      },
+      body: pngBytes.slice(0),
+    });
+
+    await putEntered;
+
+    // While first upload is in-flight ('uploading'):
+    // 1. Concurrent second PUT for the SAME attachment fails immediately with 409 CONFLICT without touching R2
+    const secondPayload = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 99, 99, 99, 99,
+    ]);
+    const secondRes = await h.request(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(secondPayload.byteLength),
+      },
+      body: secondPayload,
+    });
+    expect(secondRes.status).toBe(409);
+    expect(((await secondRes.json()) as ApiErrorResponse).error.code).toBe('CONFLICT');
+
+    // 2. GET /content refuses serving while upload_status = 'uploading'
+    const midFlightContent = await h.request(`/v1/attachments/${presigned.attachmentId}/content`, {
+      method: 'GET',
+      userId: 'user-conc',
+    });
+    expect(midFlightContent.status).toBe(404);
+
+    // Release first R2 put and verify it completes cleanly
+    releasePut();
+    h.r2.setBeforePutHook(null);
+    const firstRes = await firstReq;
+    expect(firstRes.status).toBe(200);
+
+    // R2 was written ONCE, never deleted, and holds the winning bytes; quota charged ONCE
+    expect(h.r2.putCalls).toBe(1);
+    expect(h.r2.deleteCalls).toEqual([]);
+    expect(Array.from(h.r2.store.get(presigned.r2Key)?.data ?? [])).toEqual(Array.from(pngBytes));
+
+    const balanceRow = await h.d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ?')
+      .bind('user-conc')
+      .first<{ storage_bytes_used: number }>();
+    expect(balanceRow?.storage_bytes_used).toBe(pngBytes.byteLength);
+
+    // Pre-existing R2 object under a pending attachment triggers R2 onlyIf etagDoesNotMatch:'*' -> 409 without deleting!
+    const presigned2 = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-conc',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'image',
+            fileName: 'preexisting.png',
+            mimeType: 'image/png',
+            sizeBytes: pngBytes.byteLength,
+          }),
+        })
+      ).json(),
+    );
+
+    const existingBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7, 7,
+    ]);
+    await h.r2.bucket.put(presigned2.r2Key, existingBytes, {
+      httpMetadata: { contentType: 'image/png' },
+    });
+
+    // GET /content must refuse serving a 'pending' attachment even if an R2 object exists
+    const pendingContentRes = await h.request(
+      `/v1/attachments/${presigned2.attachmentId}/content`,
+      { method: 'GET', userId: 'user-conc' },
+    );
+    expect(pendingContentRes.status).toBe(404);
+
+    // PUT upload hits R2 conditional put (returns null) -> 409 CONFLICT, existing R2 object untouched!
+    const conflictPutRes = await h.request(presigned2.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(pngBytes.byteLength),
+      },
+      body: pngBytes.slice(0),
+    });
+    expect(conflictPutRes.status).toBe(409);
+    expect(((await conflictPutRes.json()) as ApiErrorResponse).error.code).toBe('CONFLICT');
+    expect(h.r2.deleteCalls).toEqual([]);
+    expect(Array.from(h.r2.store.get(presigned2.r2Key)?.data ?? [])).toEqual(
+      Array.from(existingBytes),
+    );
+
+    // Failed attachment also refused by GET /content with 404
+    await h.d1
+      .prepare("UPDATE note_attachments SET upload_status = 'failed' WHERE id = ?")
+      .bind(presigned2.attachmentId)
+      .run();
+    const failedContentRes = await h.request(`/v1/attachments/${presigned2.attachmentId}/content`, {
+      method: 'GET',
+      userId: 'user-conc',
+    });
+    expect(failedContentRes.status).toBe(404);
+  });
+
+  it('sweeps stale uploading rows in cleanupExpiredPendingAttachments while preserving fresh uploading rows', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-sweep', 'sweep@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-sweep',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Stale uploading', body: 'Cleanup test' }),
+        })
+      ).json(),
+    );
+
+    const staleKey = `users/user-sweep/notes/${note.id}/att-stale-uploading.png`;
+    const freshKey = `users/user-sweep/notes/${note.id}/att-fresh-uploading.png`;
+    await h.d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, created_at, updated_at
+         ) VALUES
+           ('att-stale-uploading', ?, 'user-sweep', 'image', 'image/png', 'stale.png', 100, ?, 'uploading', '2026-12-06T11:00:00.000Z', '2026-12-06T11:00:00.000Z'),
+           ('att-fresh-uploading', ?, 'user-sweep', 'image', 'image/png', 'fresh.png', 100, ?, 'uploading', '2026-12-06T11:00:00.000Z', '2026-12-06T11:59:30.000Z')`,
+      )
+      .bind(note.id, staleKey, note.id, freshKey)
+      .run();
+
+    await h.r2.bucket.put(
+      staleKey,
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    await h.r2.bucket.put(
+      freshKey,
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+
+    const result = await cleanupExpiredPendingAttachments({
+      d1: h.d1,
+      mediaBucket: h.r2.bucket,
+      now: new Date('2026-12-06T12:00:00.000Z'),
+      expiryMs: 300 * 1000,
+    });
+    expect(result).toEqual({ checked: 1, cleaned: 1, r2Deleted: 1, r2Failed: 0 });
+    expect(h.r2.store.has(staleKey)).toBe(false);
+    expect(h.r2.store.has(freshKey)).toBe(true);
+
+    const staleRow = await h.d1
+      .prepare('SELECT upload_status, deleted_at FROM note_attachments WHERE id = ?')
+      .bind('att-stale-uploading')
+      .first<{ upload_status: string; deleted_at: string | null }>();
+    expect(staleRow?.upload_status).toBe('failed');
+    expect(staleRow?.deleted_at).not.toBeNull();
+
+    const freshRow = await h.d1
+      .prepare('SELECT upload_status, deleted_at FROM note_attachments WHERE id = ?')
+      .bind('att-fresh-uploading')
+      .first<{ upload_status: string; deleted_at: string | null }>();
+    expect(freshRow?.upload_status).toBe('uploading');
+    expect(freshRow?.deleted_at).toBeNull();
+  });
+
+  it('enforces strict magic-byte validation on uploads (including fragmented chunks) and serves PDFs with safe Content-Disposition attachment', async () => {
+    // 1. Direct matrix verification of matchesAttachmentMagicBytes across all MIME signatures
+    const enc = new TextEncoder();
+    const htmlSpoof = enc.encode('<html><script>alert(1)</script></html>');
+
+    const validSamples: ReadonlyArray<readonly [string, Uint8Array]> = [
+      ['image/jpeg', new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])],
+      ['image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])],
+      [
+        'image/webp',
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]),
+      ],
+      [
+        'image/heic',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]),
+      ],
+      [
+        'image/heif',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31]),
+      ],
+      [
+        'image/heic',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x78]),
+      ],
+      [
+        'image/heif',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x73, 0x66, 0x31]),
+      ],
+      [
+        'image/heic',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x76, 0x63]),
+      ],
+      ['application/pdf', enc.encode('%PDF-1.7\n1 0 obj\n')],
+      ['audio/webm;codecs=opus', new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02])],
+      ['audio/ogg;codecs=opus', enc.encode('OggS\x00\x02')],
+      [
+        'audio/wav',
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]),
+      ],
+      ['audio/mpeg', enc.encode('ID3\x03\x00')],
+      ['audio/mpeg', new Uint8Array([0xff, 0xfb, 0x90, 0x64])],
+      [
+        'audio/mp4',
+        new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]),
+      ],
+      [
+        'audio/x-m4a',
+        new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]),
+      ],
+      ['audio/aac', new Uint8Array([0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc, 0x00])],
+    ];
+
+    for (const [mime, sample] of validSamples) {
+      expect(matchesAttachmentMagicBytes(mime, sample), `expected valid ${mime}`).toBe(true);
+      expect(
+        matchesAttachmentMagicBytes(mime, htmlSpoof),
+        `expected HTML rejected as ${mime}`,
+      ).toBe(false);
+    }
+
+    // Cross-format / wrong-brand checks
+    expect(
+      matchesAttachmentMagicBytes(
+        'image/heic',
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x31]), // ftyp mp41
+      ),
+    ).toBe(false);
+    expect(
+      matchesAttachmentMagicBytes(
+        'audio/wav',
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]), // RIFF WEBP
+      ),
+    ).toBe(false);
+    expect(
+      matchesAttachmentMagicBytes(
+        'image/webp',
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]), // RIFF WAVE
+      ),
+    ).toBe(false);
+    expect(matchesAttachmentMagicBytes('image/svg+xml', enc.encode('<svg></svg>'))).toBe(false);
+
+    // 2. End-to-end PUT upload rejects spoofed HTML disguised as PNG & leaves zero R2 object
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-magic', 'magic@cedar.local');
+
+    const note = NoteSchema.parse(
+      await (
+        await h.request('/v1/notes', {
+          method: 'POST',
+          userId: 'user-magic',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Magic bytes', body: 'Security test' }),
+        })
+      ).json(),
+    );
+
+    const pngPresigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-magic',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'image',
+            fileName: 'avatar.png',
+            mimeType: 'image/png',
+            sizeBytes: 256,
+          }),
+        })
+      ).json(),
+    );
+
+    const spoofRes = await h.request(pngPresigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(htmlSpoof.byteLength),
+      },
+      body: htmlSpoof,
+    });
+    expect(spoofRes.status).toBe(400);
+    expect(((await spoofRes.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
+    expect(h.r2.store.has(pngPresigned.r2Key)).toBe(false);
+
+    // Row was released cleanly back to 'pending', so a valid fragmented 1-byte chunked PNG succeeds!
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    let idx = 0;
+    const fragmentedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (idx >= validPng.byteLength) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(validPng.slice(idx, idx + 1));
+        idx += 1;
+      },
+    });
+    const fragmentedReq = new Request(pngPresigned.uploadUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: fragmentedStream,
+      duplex: 'half',
+    } as RequestInit);
+    const validPngRes = await h.app.fetch(fragmentedReq, h.env);
+    expect(validPngRes.status).toBe(200);
+    expect(Array.from(h.r2.store.get(pngPresigned.r2Key)?.data ?? [])).toEqual(
+      Array.from(validPng),
+    );
+
+    // Verified raster image retains Content-Disposition: inline
+    const pngContentRes = await h.request(`/v1/attachments/${pngPresigned.attachmentId}/content`, {
+      method: 'GET',
+      userId: 'user-magic',
+    });
+    expect(pngContentRes.status).toBe(200);
+    expect(pngContentRes.headers.get('content-disposition')).toBe('inline');
+
+    // 3. PDF upload rejects non-PDF bytes, accepts %PDF-, and serves Content-Disposition: attachment with sanitized filename
+    const pdfPresigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-magic',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'pdf',
+            fileName: 'report"evil;\\name.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 256,
+          }),
+        })
+      ).json(),
+    );
+
+    const badPdfRes = await h.request(pdfPresigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/pdf',
+        'content-length': String(validPng.byteLength),
+      },
+      body: validPng,
+    });
+    expect(badPdfRes.status).toBe(400);
+    expect(((await badPdfRes.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
+    expect(h.r2.store.has(pdfPresigned.r2Key)).toBe(false);
+
+    const validPdf = enc.encode('%PDF-1.7\n%Cedar test document\n');
+    const goodPdfRes = await h.request(pdfPresigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/pdf',
+        'content-length': String(validPdf.byteLength),
+      },
+      body: validPdf,
+    });
+    expect(goodPdfRes.status).toBe(200);
+
+    // Full 200 PDF response uses attachment disposition with sanitized filename (path/quote/semicolon stripped)
+    const pdfFullRes = await h.request(`/v1/attachments/${pdfPresigned.attachmentId}/content`, {
+      method: 'GET',
+      userId: 'user-magic',
+    });
+    expect(pdfFullRes.status).toBe(200);
+    expect(pdfFullRes.headers.get('content-disposition')).toBe('attachment; filename="name.pdf"');
+
+    // 206 Range PDF response also enforces attachment disposition!
+    const pdfRangeRes = await h.request(`/v1/attachments/${pdfPresigned.attachmentId}/content`, {
+      method: 'GET',
+      userId: 'user-magic',
+      headers: { range: 'bytes=0-4' },
+    });
+    expect(pdfRangeRes.status).toBe(206);
+    expect(pdfRangeRes.headers.get('content-disposition')).toBe('attachment; filename="name.pdf"');
+
+    // Filename with quotes & semicolons (no path separator) is sanitized without breaking quotes
+    const pdfQuotePresigned = PresignAttachmentResponseSchema.parse(
+      await (
+        await h.request('/v1/attachments/presign', {
+          method: 'POST',
+          userId: 'user-magic',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            noteId: note.id,
+            kind: 'pdf',
+            fileName: 'Q4 "Summary";final.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 256,
+          }),
+        })
+      ).json(),
+    );
+    const quoteUploadRes = await h.request(pdfQuotePresigned.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/pdf',
+        'content-length': String(validPdf.byteLength),
+      },
+      body: validPdf,
+    });
+    expect(quoteUploadRes.status).toBe(200);
+
+    const pdfQuoteRes = await h.request(
+      `/v1/attachments/${pdfQuotePresigned.attachmentId}/content`,
+      {
+        method: 'GET',
+        userId: 'user-magic',
+      },
+    );
+    expect(pdfQuoteRes.status).toBe(200);
+    expect(pdfQuoteRes.headers.get('content-disposition')).toBe(
+      'attachment; filename="Q4 _Summary__final.pdf"',
+    );
+  });
+
+  it('applies 0002_cron_and_query_indexes.sql cleanly, creates all 10 indexes, and safely deduplicates active external calendar events', async () => {
+    const migration0000 = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../drizzle/0000_initial.sql'),
+      'utf8',
+    );
+    const migration0001 = fs.readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../drizzle/0001_perf_indexes.sql',
+      ),
+      'utf8',
+    );
+    const migration0002 = fs.readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../drizzle/0002_cron_and_query_indexes.sql',
+      ),
+      'utf8',
+    );
+
+    // Start from 0000 + 0001, insert duplicate active external calendar events, then apply 0002
+    const d1 = createTestD1({ applyMigrations: false });
+    openDbs.push(d1);
+    d1.sqlite.exec(migration0000);
+    d1.sqlite.exec(migration0001);
+
+    await seedUser(d1, 'user-idx', 'idx@cedar.local');
+    await d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, access_token_encrypted, created_at, updated_at
+         ) VALUES ('conn-1', 'user-idx', 'google', 'enc', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+      )
+      .run();
+
+    // Insert two duplicate active rows for the same external event (older + newer)
+    await d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, connection_id, title, start_at, end_at, provider_id, external_event_id,
+           created_at, updated_at, deleted_at
+         ) VALUES
+           ('ev-old', 'user-idx', 'conn-1', 'Old duplicate', '2026-12-08T10:00:00.000Z', '2026-12-08T11:00:00.000Z', 'google', 'gcal-ext-1', '2026-12-06T09:00:00.000Z', '2026-12-06T09:00:00.000Z', NULL),
+           ('ev-new', 'user-idx', 'conn-1', 'Newest version', '2026-12-08T10:00:00.000Z', '2026-12-08T11:00:00.000Z', 'google', 'gcal-ext-1', '2026-12-06T09:00:00.000Z', '2026-12-06T12:00:00.000Z', NULL)`,
+      )
+      .run();
+
+    // Apply 0002 migration twice to verify deduplication + full idempotency
+    d1.sqlite.exec(migration0002);
+    d1.sqlite.exec(migration0002);
+
+    const rows = await d1
+      .prepare('SELECT id, deleted_at FROM calendar_events WHERE user_id = ? ORDER BY id ASC')
+      .bind('user-idx')
+      .all<{ id: string; deleted_at: string | null }>();
+    expect(rows.results).toEqual([
+      { id: 'ev-new', deleted_at: null },
+      { id: 'ev-old', deleted_at: '2026-12-06T09:00:00.000Z' },
+    ]);
+
+    // Inserting another active duplicate must now violate the partial unique index
+    await expect(
+      d1
+        .prepare(
+          `INSERT INTO calendar_events (
+             id, user_id, connection_id, title, start_at, end_at, provider_id, external_event_id,
+             created_at, updated_at, deleted_at
+           ) VALUES ('ev-dup-fail', 'user-idx', 'conn-1', 'Duplicate', '2026-12-08T10:00:00.000Z', '2026-12-08T11:00:00.000Z', 'google', 'gcal-ext-1', '2026-12-06T13:00:00.000Z', '2026-12-06T13:00:00.000Z', NULL)`,
+        )
+        .run(),
+    ).rejects.toThrow();
+
+    // Verify all 10 new indexes exist in sqlite_master
+    const indexesResult = await d1
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .all<{ name: string }>();
+    const indexNames = new Set(indexesResult.results.map((r) => r.name));
+
+    const expectedIndexes = [
+      'idx_calendar_events_user_conn_external_unique',
+      'idx_credit_ledger_reserved_created',
+      'idx_note_attachments_pending_created',
+      'idx_notes_ai_processing_updated',
+      'idx_tasks_user_active_order',
+      'idx_notification_jobs_user_entity_pending',
+      'idx_ai_extractions_user_ledger',
+      'idx_calendar_events_user_connection',
+      'idx_calendar_events_user_recurrence',
+      'idx_notifications_user_visible_created',
+    ] as const;
+    for (const idxName of expectedIndexes) {
+      expect(indexNames.has(idxName), `missing index: ${idxName}`).toBe(true);
+    }
   });
 });

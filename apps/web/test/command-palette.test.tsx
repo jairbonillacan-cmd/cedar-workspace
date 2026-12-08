@@ -1184,4 +1184,47 @@ describe('CommandPalette & useCommandPaletteShortcut', () => {
     expect(container).not.toHaveAttribute('aria-hidden');
     expect(container).not.toHaveAttribute(INERT_COUNT_ATTRIBUTE);
   });
+
+  it('never marks [data-radix-portal] siblings inert while open so nested Radix popovers remain interactive', async () => {
+    const radixPortal = document.createElement('div');
+    radixPortal.setAttribute('data-radix-portal', '');
+    radixPortal.textContent = 'Date popover';
+    document.body.append(radixPortal);
+
+    try {
+      const { container } = await renderPalette({ initialOpen: true });
+      expect(container).toHaveAttribute('inert');
+      expect(radixPortal).not.toHaveAttribute('inert');
+      expect(radixPortal).not.toHaveAttribute('aria-hidden');
+      expect(radixPortal).not.toHaveAttribute(INERT_COUNT_ATTRIBUTE);
+    } finally {
+      radixPortal.remove();
+    }
+  });
+
+  it('displays a subtle localized offline cache cue in the footer when offline and hides it online', async () => {
+    const onLineSpy = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+
+    const esView = await renderPalette({ initialOpen: true, initialLocale: 'es' });
+    expect(screen.queryByTestId('command-palette-offline-cue')).not.toBeInTheDocument();
+
+    onLineSpy.mockReturnValue(false);
+    fireEvent(window, new Event('offline'));
+
+    const esCue = await screen.findByTestId('command-palette-offline-cue');
+    expect(esCue).toHaveTextContent('Sin conexión · buscando en caché local');
+
+    onLineSpy.mockReturnValue(true);
+    fireEvent(window, new Event('online'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('command-palette-offline-cue')).not.toBeInTheDocument();
+    });
+
+    esView.unmount();
+
+    onLineSpy.mockReturnValue(false);
+    await renderPalette({ initialOpen: true, initialLocale: 'en' });
+    const enCue = screen.getByTestId('command-palette-offline-cue');
+    expect(enCue).toHaveTextContent('Offline · searching local device cache');
+  });
 });

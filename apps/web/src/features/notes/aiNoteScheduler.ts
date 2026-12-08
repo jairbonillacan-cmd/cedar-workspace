@@ -27,9 +27,9 @@ export function readAiSyncMode(storage?: Pick<Storage, 'getItem'> | null): AiSyn
           : null
         : storage;
     const raw = target?.getItem(AI_SYNC_MODE_STORAGE_KEY);
-    return raw === 'review' ? 'review' : 'auto';
+    return raw === 'auto' ? 'auto' : 'review';
   } catch {
-    return 'auto';
+    return 'review';
   }
 }
 

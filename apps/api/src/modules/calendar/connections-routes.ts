@@ -572,6 +572,7 @@ export function createGoogleCalendarPublicRoutes(
     const channelId = c.req.header('X-Goog-Channel-Id')?.trim() ?? '';
     const channelToken = c.req.header('X-Goog-Channel-Token')?.trim() ?? '';
     const resourceState = c.req.header('X-Goog-Resource-State')?.trim() || undefined;
+    const resourceId = c.req.header('X-Goog-Resource-Id')?.trim() || undefined;
 
     if (channelId.length === 0 || channelToken.length === 0) {
       return errorResponse(c, 401, 'UNAUTHORIZED', 'Invalid webhook channel credentials');
@@ -595,6 +596,7 @@ export function createGoogleCalendarPublicRoutes(
         channelId,
         channelToken,
         resourceState,
+        resourceId,
       });
 
       if (!result.accepted) {

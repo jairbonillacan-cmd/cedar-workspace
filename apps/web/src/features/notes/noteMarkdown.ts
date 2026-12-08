@@ -2,6 +2,25 @@ import type { Note } from '@cedar/domain';
 import type { JSONContent } from '@tiptap/react';
 
 const MAX_DERIVED_TITLE_LEN = 120;
+const TASK_ITEM_LINE_RE = /^(\s*)[-*]\s+\[([ xX])\]\s?(.*)$/;
+const BULLET_LINE_RE = /^[-*]\s+/;
+
+interface ParsedTaskItem {
+  readonly indent: number;
+  readonly checked: boolean;
+  readonly contentHtml: string;
+  readonly children: ParsedTaskItem[];
+}
+
+function renderTaskListTree(items: readonly ParsedTaskItem[]): string {
+  const html = items
+    .map((item) => {
+      const nestedHtml = item.children.length > 0 ? renderTaskListTree(item.children) : '';
+      return `<li data-type="taskItem" data-checked="${item.checked ? 'true' : 'false'}"><p>${item.contentHtml}</p>${nestedHtml}</li>`;
+    })
+    .join('');
+  return `<ul data-type="taskList">${html}</ul>`;
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -27,8 +46,8 @@ function renderInlineMarkdownToHtml(raw: string): string {
 
 /**
  * Converts clean Markdown stored in `Note.body` into safe HTML for TipTap hydration.
- * Escapes arbitrary HTML while supporting headings (H1-H3), bullet/numbered lists,
- * blockquotes, bold, italic, underline, and strikethrough.
+ * Escapes arbitrary HTML while supporting headings (H1-H3), interactive checklists,
+ * bullet/numbered lists, blockquotes, bold, italic, underline, and strikethrough.
  */
 export function markdownToEditorHtml(markdown: string): string {
   const normalized = markdown.replace(/\r\n/g, '\n');
@@ -49,10 +68,43 @@ export function markdownToEditorHtml(markdown: string): string {
       continue;
     }
 
-    if (/^[-*]\s+/.test(line)) {
+    if (TASK_ITEM_LINE_RE.test(line)) {
+      const roots: ParsedTaskItem[] = [];
+      const stack: ParsedTaskItem[] = [];
+      while (idx < lines.length) {
+        const taskMatch = TASK_ITEM_LINE_RE.exec(lines[idx] ?? '');
+        if (!taskMatch) {
+          break;
+        }
+        const indent = (taskMatch[1] ?? '').replace(/\t/g, '  ').length;
+        const checked = (taskMatch[2] ?? '').toLowerCase() === 'x';
+        const contentHtml = renderInlineMarkdownToHtml(taskMatch[3] ?? '');
+        const node: ParsedTaskItem = { indent, checked, contentHtml, children: [] };
+
+        while (stack.length > 0 && (stack[stack.length - 1]?.indent ?? 0) >= indent) {
+          stack.pop();
+        }
+        const parent = stack[stack.length - 1];
+        if (parent) {
+          parent.children.push(node);
+        } else {
+          roots.push(node);
+        }
+        stack.push(node);
+        idx += 1;
+      }
+      blocks.push(renderTaskListTree(roots));
+      continue;
+    }
+
+    if (BULLET_LINE_RE.test(line)) {
       const items: string[] = [];
-      while (idx < lines.length && /^[-*]\s+/.test(lines[idx] ?? '')) {
-        const content = (lines[idx] ?? '').replace(/^[-*]\s+/, '');
+      while (
+        idx < lines.length &&
+        BULLET_LINE_RE.test(lines[idx] ?? '') &&
+        !TASK_ITEM_LINE_RE.test(lines[idx] ?? '')
+      ) {
+        const content = (lines[idx] ?? '').replace(BULLET_LINE_RE, '');
         items.push(`<li><p>${renderInlineMarkdownToHtml(content)}</p></li>`);
         idx += 1;
       }
@@ -138,9 +190,18 @@ function serializeListItem(node: JSONContent): string {
     if (child.type === 'paragraph' || child.type === 'heading') {
       return serializeInlineNodes(child.content);
     }
+    if (child.type === 'bulletList' || child.type === 'orderedList' || child.type === 'taskList') {
+      return serializeBlockNode(child)
+        .split('\n')
+        .map((line) => `  ${line}`)
+        .join('\n');
+    }
     return serializeBlockNode(child);
   });
-  return parts.join('\n').trim();
+  if (parts.length <= 1) {
+    return (parts[0] ?? '').trim();
+  }
+  return parts.join('\n').trimEnd();
 }
 
 function serializeBlockNode(node: JSONContent): string {
@@ -152,6 +213,12 @@ function serializeBlockNode(node: JSONContent): string {
     }
     case 'paragraph':
       return serializeInlineNodes(node.content);
+    case 'taskList':
+      return (node.content ?? []).map((item) => serializeBlockNode(item)).join('\n');
+    case 'taskItem': {
+      const checked = Boolean(node.attrs?.checked);
+      return `- [${checked ? 'x' : ' '}] ${serializeListItem(node)}`;
+    }
     case 'bulletList':
       return (node.content ?? []).map((item) => `- ${serializeListItem(item)}`).join('\n');
     case 'orderedList':
@@ -190,7 +257,7 @@ export function deriveNoteTitle(markdown: string): string | null {
     .split('\n')
     .map((line) =>
       line
-        .replace(/^(#{1,3}\s+|[-*]\s+|\d+\.\s+|>\s?)/, '')
+        .replace(/^(#{1,3}\s+|[-*]\s+(?:\[[ xX]\]\s*)?|\d+\.\s+|>\s?)/, '')
         .replace(/<\/?u>/g, '')
         .replace(/\*\*|~~|\*/g, '')
         .trim(),

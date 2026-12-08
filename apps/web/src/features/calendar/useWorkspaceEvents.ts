@@ -22,6 +22,8 @@ import {
   type CalendarEventTone,
   type CreateWorkspaceEventInput,
   EVENTS_SYNC_EVENT,
+  MAX_ALL_DAY_SPAN_DAYS,
+  type MaterializedCalendarEvent,
   type UpdateWorkspaceEventPatch,
   type WorkspaceCalendarEvent,
   addDaysToDateIso,
@@ -31,8 +33,12 @@ import {
   clampDurationMinutes,
   clampHour,
   dedupeAndSortEvents,
+  diffDateIsoDays,
+  expandWorkspaceEventsForAgenda,
+  expandWorkspaceEventsForWindow,
   formatEventTime24,
   generateEventId,
+  getAllDaySpanDays,
   isAllDayEvent,
   isCalendarEventTone,
   mapApiEventToWorkspaceEvent,
@@ -40,6 +46,7 @@ import {
   normalizeReminderMinutes,
   normalizeSourceNoteId,
   normalizeSourceQuote,
+  normalizeSpanDays,
   parseLocalDateIso,
   readStoredWorkspaceEvents,
   snapMinuteToQuarter,
@@ -49,19 +56,26 @@ import {
 
 export {
   ALL_DAY_DURATION_THRESHOLD_MINUTES,
+  MAX_ALL_DAY_SPAN_DAYS,
   type CalendarEventMinute,
   type CalendarEventTone,
   type CreateWorkspaceEventInput,
+  type MaterializedCalendarEvent,
   type UpdateWorkspaceEventPatch,
   type WorkspaceCalendarEvent,
   addDaysToDateIso,
   buildEventIsoWindow,
   clampDurationMinutes,
   clampHour,
+  diffDateIsoDays,
+  expandWorkspaceEventsForAgenda,
+  expandWorkspaceEventsForWindow,
   formatEventTime24,
   generateEventId,
+  getAllDaySpanDays,
   isAllDayEvent,
   mapApiEventToWorkspaceEvent,
+  normalizeSpanDays,
   parseLocalDateIso,
   readStoredWorkspaceEvents,
   snapMinuteToQuarter,
@@ -434,12 +448,14 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         return;
       }
       const allDay = isAllDayEvent(optimisticEvent);
+      const spanDays = allDay ? getAllDaySpanDays(optimisticEvent) : undefined;
       const windowSpec = buildEventIsoWindow(
         optimisticEvent.dateIso,
         optimisticEvent.startHour,
         optimisticEvent.startMinute,
         optimisticEvent.durationMinutes,
         allDay,
+        spanDays,
       );
       if (windowSpec === null) {
         return;
@@ -553,16 +569,28 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
 
       const now = new Date().toISOString();
       const targetUserId = userId;
-      const clampedDuration = clampDurationMinutes(input.durationMinutes ?? 60);
-      const allDay = Boolean(input.allDay) || clampedDuration >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+      const rawDuration = input.durationMinutes ?? 60;
+      const explicitSpanDays =
+        typeof input.spanDays === 'number' && Number.isFinite(input.spanDays)
+          ? normalizeSpanDays(input.spanDays)
+          : undefined;
+      const allDay =
+        Boolean(input.allDay) ||
+        (explicitSpanDays !== undefined && explicitSpanDays > 1) ||
+        rawDuration >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
+      const resolvedSpanDays = allDay
+        ? (explicitSpanDays ??
+          (rawDuration > 1440 ? normalizeSpanDays(Math.round(rawDuration / 1440)) : 1))
+        : 1;
+      const clampedDuration = allDay ? resolvedSpanDays * 1440 : clampDurationMinutes(rawDuration);
       const nextEvent: WorkspaceCalendarEvent = {
         id: generateEventId('evt'),
         title: cleanTitle,
         dateIso: toLocalDateIso(validDate),
         startHour: allDay ? 0 : clampHour(input.startHour),
         startMinute: allDay ? 0 : snapMinuteToQuarter(input.startMinute ?? 0),
-        durationMinutes: allDay ? 1440 : clampedDuration,
-        ...(allDay ? { allDay: true } : {}),
+        durationMinutes: clampedDuration,
+        ...(allDay ? { allDay: true, spanDays: resolvedSpanDays } : {}),
         notes: input.notes?.trim() ? input.notes.trim() : null,
         location: input.location?.trim() ? input.location.trim() : null,
         colorTone: isCalendarEventTone(input.colorTone) ? input.colorTone : 'accent',
@@ -601,14 +629,28 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
             patch.dateIso !== undefined && parseLocalDateIso(patch.dateIso) !== null
               ? toLocalDateIso(parseLocalDateIso(patch.dateIso) as Date)
               : item.dateIso;
-          const nextDurationRaw =
-            patch.durationMinutes !== undefined
-              ? clampDurationMinutes(patch.durationMinutes)
+          const rawPatchDuration =
+            patch.durationMinutes !== undefined && Number.isFinite(patch.durationMinutes)
+              ? patch.durationMinutes
               : item.durationMinutes;
+          const explicitPatchSpanDays =
+            patch.spanDays !== undefined && Number.isFinite(patch.spanDays)
+              ? normalizeSpanDays(patch.spanDays)
+              : undefined;
           const nextAllDay =
             patch.allDay !== undefined
               ? patch.allDay
-              : isAllDayEvent({ allDay: item.allDay, durationMinutes: nextDurationRaw });
+              : isAllDayEvent({
+                  allDay: item.allDay,
+                  spanDays: explicitPatchSpanDays ?? item.spanDays,
+                  durationMinutes: rawPatchDuration,
+                });
+          const nextSpanDays = nextAllDay
+            ? (explicitPatchSpanDays ??
+              (patch.durationMinutes !== undefined && patch.durationMinutes > 1440
+                ? normalizeSpanDays(Math.round(patch.durationMinutes / 1440))
+                : getAllDaySpanDays(item)))
+            : undefined;
           const nextStartHour = nextAllDay
             ? 0
             : patch.startHour !== undefined
@@ -620,9 +662,9 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
               ? snapMinuteToQuarter(patch.startMinute)
               : item.startMinute;
           const nextDuration = nextAllDay
-            ? 1440
+            ? (nextSpanDays ?? 1) * 1440
             : patch.durationMinutes !== undefined
-              ? nextDurationRaw
+              ? clampDurationMinutes(patch.durationMinutes)
               : item.durationMinutes >= ALL_DAY_DURATION_THRESHOLD_MINUTES
                 ? 60
                 : item.durationMinutes;
@@ -667,6 +709,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
             startMinute: nextStartMinute,
             durationMinutes: nextDuration,
             allDay: nextAllDay ? true : undefined,
+            spanDays: nextAllDay ? nextSpanDays : undefined,
             notes: nextNotes,
             location: nextLocation,
             colorTone: nextTone,
@@ -716,15 +759,18 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         patch.startHour !== undefined ||
         patch.startMinute !== undefined ||
         patch.durationMinutes !== undefined ||
-        patch.allDay !== undefined
+        patch.allDay !== undefined ||
+        patch.spanDays !== undefined
       ) {
         const allDay = isAllDayEvent(resolvedUpdatedEvent);
+        const spanDays = allDay ? getAllDaySpanDays(resolvedUpdatedEvent) : undefined;
         const windowSpec = buildEventIsoWindow(
           resolvedUpdatedEvent.dateIso,
           resolvedUpdatedEvent.startHour,
           resolvedUpdatedEvent.startMinute,
           resolvedUpdatedEvent.durationMinutes,
           allDay,
+          spanDays,
         );
         if (windowSpec !== null) {
           apiPatch.startAt = windowSpec.startAt;

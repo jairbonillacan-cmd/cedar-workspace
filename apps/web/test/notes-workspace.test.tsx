@@ -40,7 +40,7 @@ import { buildVoiceFileName } from '../src/features/notes/useVoiceRecorder';
 import { AuthProvider, SYNC_OWNER_STORAGE_KEY } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
-import { RouterProvider } from '../src/lib/router';
+import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 import WorkspacePlaceholderRoute from '../src/routes/WorkspacePlaceholderRoute';
 
@@ -747,7 +747,7 @@ describe('NotesWorkspace integration', () => {
 
     // Opening the Notes Switcher Popover displays both notes
     fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
-    const notesList = screen.getByTestId('notes-switcher-list');
+    const notesList = await screen.findByTestId('notes-switcher-list');
     expect(within(notesList).getAllByRole('listitem')).toHaveLength(2);
 
     await waitFor(async () => {
@@ -2103,7 +2103,9 @@ describe('Notes tags, editable transcript, Markdown export, word stats, and PDF 
       online: false,
     });
 
-    const transcriptEditor = screen.getByTestId('note-transcript-editor') as HTMLTextAreaElement;
+    const transcriptEditor = (await screen.findByTestId(
+      'note-transcript-editor',
+    )) as HTMLTextAreaElement;
     expect(transcriptEditor.value).toBe('Llamar al contador mañana a las 11:00');
 
     // Edit transcript and blur -> persists to storage
@@ -2180,7 +2182,7 @@ describe('Notes tags, editable transcript, Markdown export, word stats, and PDF 
     expect(stats).toHaveTextContent('8 palabras · 1 min');
 
     // Open attachment preview modal and assert decoding="async"
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir boceto.webp' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir boceto.webp' }));
     const previewImg = await screen.findByAltText('boceto.webp');
     expect(previewImg).toHaveAttribute('decoding', 'async');
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
@@ -2194,13 +2196,19 @@ describe('Notes tags, editable transcript, Markdown export, word stats, and PDF 
       expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Uno dos tres'));
     });
 
-    // Open utility menu -> Export .md
+    // Open utility menu -> Export .md (URL.revokeObjectURL deferred for Safari/WebKit download safety)
     fireEvent.keyDown(screen.getByTestId('note-more-actions-trigger'), { key: 'Enter' });
     const exportItem = await screen.findByTestId('note-export-markdown-item');
     fireEvent.click(exportItem);
     expect(createObjectUrlSpy).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
-    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-md');
+    expect(revokeObjectUrlSpy).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-md');
+      },
+      { timeout: 2500 },
+    );
 
     // Creating a new empty note hides word stats cleanly
     fireEvent.click(screen.getByRole('button', { name: 'Nueva nota' }));
@@ -2241,5 +2249,166 @@ describe('Notes tags, editable transcript, Markdown export, word stats, and PDF 
       ).not.toBeInTheDocument();
       expect(screen.getByRole('region', { name: 'Notificaciones' })).toBeInTheDocument();
     });
+  });
+
+  it('recovers soft-deleted notes from Trash scope and supports Updated, Created, and Title note sorting', async () => {
+    const noteAlpha = makeNote({
+      id: 'note-sort-alpha',
+      title: 'Agenda mensual',
+      body: 'Agenda mensual',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-05T10:00:00.000Z',
+    });
+    const noteBeta = makeNote({
+      id: 'note-sort-beta',
+      title: 'Zafiro roadmap',
+      body: 'Zafiro roadmap',
+      createdAt: '2026-12-06T10:00:00.000Z',
+      updatedAt: '2026-12-06T12:00:00.000Z',
+    });
+    const noteTrash = makeNote({
+      id: 'note-trash-1',
+      title: 'Borrador recuperable',
+      body: 'Contenido importante',
+      createdAt: '2026-12-03T10:00:00.000Z',
+      updatedAt: '2026-12-04T10:00:00.000Z',
+      deletedAt: '2026-12-06T18:00:00.000Z',
+    });
+
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [noteAlpha, noteBeta, noteTrash],
+      online: false,
+    });
+
+    fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+    const switcherList = await screen.findByTestId('notes-switcher-list');
+
+    // Default sort is Updated (Zafiro roadmap first)
+    const getOrderedTitles = () =>
+      within(switcherList)
+        .getAllByRole('button')
+        .filter((btn) => btn.classList.contains('cedar-notes-list__item-btn'))
+        .map((btn) => btn.textContent ?? '');
+
+    expect(getOrderedTitles()[0]).toContain('Zafiro roadmap');
+
+    // Sort by Title -> Agenda mensual moves before Zafiro roadmap
+    fireEvent.click(within(switcherList).getByTestId('notes-sort-title'));
+    expect(getOrderedTitles()[0]).toContain('Agenda mensual');
+
+    // Sort by Created -> Zafiro roadmap (Dec 6) before Agenda mensual (Dec 1)
+    fireEvent.click(within(switcherList).getByTestId('notes-sort-created'));
+    expect(getOrderedTitles()[0]).toContain('Zafiro roadmap');
+
+    // Switch to Trash scope ("Eliminadas") and restore the soft-deleted note in 1 click
+    fireEvent.click(within(switcherList).getByTestId('notes-scope-trash'));
+    expect(within(switcherList).getByTestId('trashed-note-item-note-trash-1')).toHaveTextContent(
+      'Borrador recuperable',
+    );
+    fireEvent.click(within(switcherList).getByTestId('restore-note-note-trash-1'));
+
+    await waitFor(async () => {
+      const restored = await storage.getNote('note-trash-1');
+      expect(restored?.deletedAt).toBeNull();
+      expect(screen.getByTestId('notes-switcher-trigger')).toHaveTextContent('3');
+    });
+  });
+
+  it('restores keyboard focus to + Etiqueta trigger on Escape and empty Enter, appends conflict copy with a clean heading, and navigates quota CTA to /settings?tab=credits', async () => {
+    const quotaConflictNote = makeNote({
+      id: 'note-quota-focus',
+      title: 'Plan de cierre',
+      body: '# Plan de cierre\nTexto base',
+      aiEnabled: true,
+      aiStatus: 'quota_blocked',
+      conflictCopyBody: 'Bloque remoto de respaldo',
+    });
+
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(quotaConflictNote);
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: { id: 'sess-q', userId: SAMPLE_USER.id, expiresAt: '2026-12-09T00:00:00.000Z' },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      return jsonResponse({ items: [], changes: [], nextCursor: 1, hasMore: false });
+    };
+    const apiClient = createCedarApiClient({ baseUrl: 'https://api.example.com', fetchImpl });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+
+    function RouterProbe() {
+      const router = useRouter();
+      return (
+        <span data-testid="notes-router-probe">
+          {router.pathname}
+          {router.search}
+        </span>
+      );
+    }
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes">
+                <NotesWorkspace saveDebounceMs={25} />
+                <RouterProbe />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Cargando')).not.toBeInTheDocument();
+    });
+
+    // Tag input Escape restores focus back to + Etiqueta trigger (not document.body)
+    fireEvent.click(screen.getByTestId('note-add-tag-trigger'));
+    const tagInputEsc = screen.getByTestId('note-tag-input');
+    expect(document.activeElement).toBe(tagInputEsc);
+    fireEvent.keyDown(tagInputEsc, { key: 'Escape' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('note-add-tag-trigger'));
+    });
+
+    // Tag input empty Enter also restores focus back to + Etiqueta trigger
+    fireEvent.click(screen.getByTestId('note-add-tag-trigger'));
+    const tagInputEnter = screen.getByTestId('note-tag-input');
+    fireEvent.keyDown(tagInputEnter, { key: 'Enter' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('note-add-tag-trigger'));
+    });
+
+    // Conflict copy append uses a clean heading divider instead of dead `---`
+    fireEvent.click(screen.getByRole('button', { name: 'Ver copia' }));
+    const conflictDialog = await screen.findByRole('dialog');
+    fireEvent.click(
+      within(conflictDialog).getByRole('button', { name: 'Agregar al final de la nota' }),
+    );
+    await waitFor(async () => {
+      const saved = await storage.getNote('note-quota-focus');
+      expect(saved?.body).toContain('### Copia de conflicto');
+      expect(saved?.body).not.toContain('\n---\n');
+      expect(saved?.body).toContain('Bloque remoto de respaldo');
+    });
+
+    // Quota blocked banner shows "Ver créditos" CTA + reset hint and navigates to /settings?tab=credits
+    const quotaBanner = screen.getByTestId('quota-blocked-banner');
+    await waitFor(() => {
+      expect(within(quotaBanner).getByTestId('quota-reset-hint')).toHaveTextContent(
+        /Se renuevan el/i,
+      );
+    });
+    fireEvent.click(within(quotaBanner).getByTestId('quota-view-credits-btn'));
+    expect(screen.getByTestId('notes-router-probe')).toHaveTextContent('/settings?tab=credits');
   });
 });

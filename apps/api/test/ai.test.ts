@@ -2815,4 +2815,109 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     ).rejects.toThrow(/timed out/i);
     expect(budgetCalls).toBe(1);
   });
+
+  it('expands recurring calendar masters anchored in prior weeks for AI conflict detection and ignores ended UNTIL series', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-ai-recur', 'airecur@cedar.local');
+    await seedNote(d1, {
+      id: 'note-ai-recur',
+      userId: 'user-ai-recur',
+      body: 'Agendar revisión técnica el viernes 11 de diciembre a las 15:00 y almuerzo a las 13:00.',
+    });
+
+    const createdIso = '2026-11-15T10:00:00.000Z';
+    // Active weekly Friday recurring master anchored 3 weeks BEFORE now (2026-12-06T15:00Z):
+    // 2026-11-20T15:00..16:00Z -> expands onto Friday 2026-12-11T15:00..16:00Z!
+    await d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, title, start_at, end_at, timezone, status, recurrence_rule, created_at, updated_at
+         ) VALUES (
+           'evt-recur-active', 'user-ai-recur', 'Sync semanal equipo',
+           '2026-11-20T15:00:00.000Z', '2026-11-20T16:00:00.000Z',
+           'UTC', 'confirmed', 'FREQ=WEEKLY;BYDAY=FR', ?, ?
+         )`,
+      )
+      .bind(createdIso, createdIso)
+      .run();
+
+    // Ended weekly Friday recurring master (UNTIL 2026-12-04) at 13:00..14:00Z -> must NOT conflict on Dec 11!
+    await d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, title, start_at, end_at, timezone, status, recurrence_rule, created_at, updated_at
+         ) VALUES (
+           'evt-recur-ended', 'user-ai-recur', 'Serie finalizada',
+           '2026-11-20T13:00:00.000Z', '2026-11-20T14:00:00.000Z',
+           'UTC', 'confirmed', 'FREQ=WEEKLY;BYDAY=FR;UNTIL=20261204T235959Z', ?, ?
+         )`,
+      )
+      .bind(createdIso, createdIso)
+      .run();
+
+    const proposedPayload = {
+      suggestedTitle: 'Agenda viernes',
+      summary: 'Revisión técnica y almuerzo del viernes.',
+      extractedTextFromMedia: null,
+      detectedLanguage: 'es',
+      tags: [],
+      tasks: [],
+      events: [
+        {
+          type: 'event',
+          title: 'Revisión técnica',
+          startAt: '2026-12-11T15:00:00.000Z',
+          endAt: '2026-12-11T16:00:00.000Z',
+          conflictDetected: false,
+          suggestedAlternativeSlot: null,
+          sourceQuote: 'revisión técnica el viernes 11 de diciembre a las 15:00',
+          confidence: 0.9,
+          reconciliationAction: 'create',
+        },
+        {
+          type: 'event',
+          title: 'Almuerzo libre',
+          startAt: '2026-12-11T13:00:00.000Z',
+          endAt: '2026-12-11T14:00:00.000Z',
+          conflictDetected: false,
+          suggestedAlternativeSlot: null,
+          sourceQuote: 'almuerzo a las 13:00',
+          confidence: 0.9,
+          reconciliationAction: 'create',
+        },
+      ],
+      inMindItems: [],
+    };
+
+    const fetchMock: typeof globalThis.fetch = async () =>
+      buildOpenRouterJsonResponse(JSON.stringify(proposedPayload));
+
+    const client = createMountedAiApp({
+      d1,
+      userId: 'user-ai-recur',
+      fetchMock,
+      now: () => new Date('2026-12-06T15:00:00.000Z'),
+    });
+    const res = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-ai-recur' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      output: ReturnType<typeof reconcileExtractionOutput>;
+    };
+
+    // 15:00..16:00 conflicts with the expanded weekly Friday master -> alternative slot proposed at 16:00..17:00
+    expect(body.output.events[0]?.conflictDetected).toBe(true);
+    expect(body.output.events[0]?.suggestedAlternativeSlot).toEqual({
+      startAt: '2026-12-11T16:00:00.000Z',
+      endAt: '2026-12-11T17:00:00.000Z',
+      source: 'internal',
+    });
+
+    // 13:00..14:00 does NOT conflict because the UNTIL series ended on Dec 4
+    expect(body.output.events[1]?.conflictDetected).toBe(false);
+    expect(body.output.events[1]?.suggestedAlternativeSlot).toBeNull();
+  });
 });

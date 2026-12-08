@@ -141,6 +141,44 @@
     color: var(--on-action-primary);
   }
 
+  .cedar-tasks-filterbar__end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-tasks-archive-done-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-tasks-archive-done-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   .cedar-tasks-search {
     display: inline-flex;
     align-items: center;
@@ -551,6 +589,127 @@
     color: var(--text-primary);
   }
 
+  .cedar-kanban-col__footer {
+    margin-block-start: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .cedar-kanban-col__add-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.375rem;
+    width: 100%;
+    min-block-size: 2.25rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-control);
+    background-color: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-kanban-col__add-trigger:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-kanban-col__quick-add {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-card, 1.25rem);
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+  }
+
+  .cedar-kanban-col__quick-add-input {
+    width: 100%;
+    min-inline-size: 0;
+    padding: 0.125rem 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    outline: none;
+  }
+
+  .cedar-kanban-col__quick-add-input::placeholder {
+    color: var(--text-muted);
+    opacity: 0.78;
+  }
+
+  .cedar-kanban-col__quick-add-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-1);
+  }
+
+  .cedar-kanban-col__quick-add-cancel {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.875rem;
+    block-size: 1.875rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-kanban-col__quick-add-cancel:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-kanban-col__quick-add-submit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 1.875rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-kanban-col__quick-add-submit:disabled {
+    background-color: var(--bg-surface-high);
+    color: var(--text-muted);
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
+  .cedar-kanban-col__quick-add-submit:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   /* Keep the Kanban column-move menu trigger quietly discoverable at rest while Delete waits for hover/focus */
   .cedar-kanban-col .cedar-task-card .cedar-task-card__tools {
     opacity: 1;
@@ -697,11 +856,164 @@
     animation: cedar-in-mind-highlight-pulse 900ms var(--ease-smooth-out) 1;
   }
 
+  .cedar-in-mind-card__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
   .cedar-in-mind-card__body {
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
     gap: var(--space-1);
     min-inline-size: 0;
+  }
+
+  .cedar-in-mind-card__tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    flex-shrink: 0;
+    opacity: 0.72;
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-in-mind-card:focus-within .cedar-in-mind-card__tools {
+    opacity: 1;
+  }
+
+  .cedar-in-mind-card__source-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    align-self: flex-start;
+    margin-block-start: var(--space-1);
+    min-block-size: 1.75rem;
+    padding: 0.125rem 0.625rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-in-mind-card__source-link:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-in-mind-card__snooze-strip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    margin: 0;
+    padding: 0.125rem 0.25rem 0.125rem 0.5rem;
+    min-block-size: 2rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+  }
+
+  .cedar-in-mind-card__snooze-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    margin-inline-end: 0.125rem;
+  }
+
+  .cedar-in-mind-card__snooze-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 1.625rem;
+    padding: 0 0.4375rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1;
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-in-mind-card__snooze-option[data-active="true"] {
+    background-color: var(--bg-surface-high);
+    color: var(--text-primary);
+  }
+
+  .cedar-in-mind-card__snooze-option:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .cedar-in-mind-card__snooze-option:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-in-mind-card__edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-in-mind-card__edit-input,
+  .cedar-in-mind-card__edit-textarea {
+    width: 100%;
+    min-inline-size: 0;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-input);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    outline: none;
+    transition: border-color var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-in-mind-card__edit-textarea {
+    resize: vertical;
+    min-block-size: 3.5rem;
+    color: var(--text-secondary);
+  }
+
+  .cedar-in-mind-card__edit-input:focus-visible,
+  .cedar-in-mind-card__edit-textarea:focus-visible {
+    border-color: var(--border-strong);
+    outline: var(--focus-ring);
+    outline-offset: -1px;
+  }
+
+  .cedar-in-mind-card__edit-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
   }
 
   .cedar-in-mind-card__title {
@@ -807,6 +1119,10 @@
       row-gap: var(--space-2);
     }
 
+    .cedar-tasks-filterbar__end {
+      flex: 1 1 100%;
+    }
+
     .cedar-tasks-search {
       flex: 1 1 100%;
     }
@@ -822,6 +1138,9 @@
 
   @media (pointer: coarse), (max-width: 47.99rem) {
     .cedar-in-mind-capture__input,
+    .cedar-in-mind-card__edit-input,
+    .cedar-in-mind-card__edit-textarea,
+    .cedar-kanban-col__quick-add-input,
     .cedar-tasks-quick-add__input,
     .cedar-tasks-search__input {
       font-size: max(1rem, 16px);
@@ -843,12 +1162,18 @@
     }
 
     .cedar-tasks-scope-pill,
+    .cedar-tasks-archive-done-btn,
     .cedar-tasks-search,
     .cedar-tasks-search__clear,
     .cedar-route-view__in-mind-toggle,
+    .cedar-kanban-col__add-trigger,
+    .cedar-kanban-col__quick-add-cancel,
+    .cedar-kanban-col__quick-add-submit,
     .cedar-in-mind-capture__submit,
     .cedar-tasks-quick-add__submit,
-    .cedar-in-mind-card__action {
+    .cedar-in-mind-card__action,
+    .cedar-in-mind-card__source-link,
+    .cedar-in-mind-card__snooze-option {
       min-block-size: var(--tap-target-min);
       min-inline-size: var(--tap-target-min);
     }
@@ -857,8 +1182,23 @@
   /* ── Pointer-scoped hover states (zero sticky touch hover) ───── */
   @media (hover: hover) and (pointer: fine) {
     .cedar-tasks-scope-pill:hover:not([aria-pressed="true"]),
+    .cedar-tasks-archive-done-btn:hover,
     .cedar-route-view__group-trigger:hover,
-    .cedar-route-view__in-mind-toggle:hover {
+    .cedar-route-view__in-mind-toggle:hover,
+    .cedar-kanban-col__add-trigger:hover,
+    .cedar-kanban-col__quick-add-cancel:hover,
+    .cedar-in-mind-card__snooze-option:hover:not(:disabled) {
+      background-color: var(--bg-surface-high);
+      color: var(--text-primary);
+    }
+
+    .cedar-tasks-archive-done-btn:hover,
+    .cedar-kanban-col__add-trigger:hover,
+    .cedar-in-mind-card__source-link:hover {
+      border-color: var(--border-strong);
+    }
+
+    .cedar-in-mind-card__source-link:hover {
       background-color: var(--bg-surface-high);
       color: var(--text-primary);
     }
@@ -875,12 +1215,17 @@
     }
 
     .cedar-in-mind-capture__submit:hover:not(:disabled),
+    .cedar-kanban-col__quick-add-submit:hover:not(:disabled),
     .cedar-tasks-quick-add__submit:hover:not(:disabled) {
       background-color: var(--action-primary-hover);
     }
 
     .cedar-in-mind-card:hover {
       border-color: var(--border-strong);
+    }
+
+    .cedar-in-mind-card:hover .cedar-in-mind-card__tools {
+      opacity: 1;
     }
 
     .cedar-in-mind-card__action:hover {
@@ -899,18 +1244,26 @@
   /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
   @media (forced-colors: active) {
     .cedar-kanban-col,
+    .cedar-kanban-col__add-trigger,
+    .cedar-kanban-col__quick-add,
     .cedar-tasks-scope-pill,
+    .cedar-tasks-archive-done-btn,
     .cedar-tasks-search,
     .cedar-tasks-quick-add,
     .cedar-in-mind-capture,
     .cedar-in-mind-card,
-    .cedar-in-mind-card__action {
+    .cedar-in-mind-card__action,
+    .cedar-in-mind-card__source-link,
+    .cedar-in-mind-card__snooze-strip,
+    .cedar-in-mind-card__edit-input,
+    .cedar-in-mind-card__edit-textarea {
       border: 1px solid CanvasText;
     }
 
     .cedar-tasks-scope-pill[aria-pressed="true"],
     .cedar-route-view__in-mind-toggle[data-active="true"],
-    .cedar-in-mind-card--highlighted {
+    .cedar-in-mind-card--highlighted,
+    .cedar-in-mind-card__snooze-option[data-active="true"] {
       border-color: Highlight;
     }
   }
@@ -922,18 +1275,27 @@
 }
 
 [data-reduce-motion="true"] .cedar-tasks-scope-pill,
+[data-reduce-motion="true"] .cedar-tasks-archive-done-btn,
 [data-reduce-motion="true"] .cedar-tasks-search,
 [data-reduce-motion="true"] .cedar-tasks-search__clear,
 [data-reduce-motion="true"] .cedar-tasks-quick-add,
 [data-reduce-motion="true"] .cedar-tasks-quick-add__submit,
 [data-reduce-motion="true"] .cedar-task-card__delete-btn,
 [data-reduce-motion="true"] .cedar-kanban-col,
+[data-reduce-motion="true"] .cedar-kanban-col__add-trigger,
+[data-reduce-motion="true"] .cedar-kanban-col__quick-add-cancel,
+[data-reduce-motion="true"] .cedar-kanban-col__quick-add-submit,
 [data-reduce-motion="true"] .cedar-kanban-dropzone,
 [data-reduce-motion="true"] .cedar-route-view__group-trigger,
 [data-reduce-motion="true"] .cedar-route-view__in-mind-toggle,
 [data-reduce-motion="true"] .cedar-in-mind-capture,
 [data-reduce-motion="true"] .cedar-in-mind-capture__submit,
 [data-reduce-motion="true"] .cedar-in-mind-card,
+[data-reduce-motion="true"] .cedar-in-mind-card__tools,
+[data-reduce-motion="true"] .cedar-in-mind-card__source-link,
+[data-reduce-motion="true"] .cedar-in-mind-card__snooze-option,
+[data-reduce-motion="true"] .cedar-in-mind-card__edit-input,
+[data-reduce-motion="true"] .cedar-in-mind-card__edit-textarea,
 [data-reduce-motion="true"] .cedar-in-mind-card__action {
   transition: none;
 }
@@ -944,18 +1306,27 @@
   }
 
   .cedar-tasks-scope-pill,
+  .cedar-tasks-archive-done-btn,
   .cedar-tasks-search,
   .cedar-tasks-search__clear,
   .cedar-tasks-quick-add,
   .cedar-tasks-quick-add__submit,
   .cedar-task-card__delete-btn,
   .cedar-kanban-col,
+  .cedar-kanban-col__add-trigger,
+  .cedar-kanban-col__quick-add-cancel,
+  .cedar-kanban-col__quick-add-submit,
   .cedar-kanban-dropzone,
   .cedar-route-view__group-trigger,
   .cedar-route-view__in-mind-toggle,
   .cedar-in-mind-capture,
   .cedar-in-mind-capture__submit,
   .cedar-in-mind-card,
+  .cedar-in-mind-card__tools,
+  .cedar-in-mind-card__source-link,
+  .cedar-in-mind-card__snooze-option,
+  .cedar-in-mind-card__edit-input,
+  .cedar-in-mind-card__edit-textarea,
   .cedar-in-mind-card__action {
     transition: none;
   }

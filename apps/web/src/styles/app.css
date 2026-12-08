@@ -91,25 +91,6 @@
     line-height: var(--leading-sm);
     color: var(--text-secondary);
   }
-
-  /* Subtle rollback error notice inside NotificationsPopover */
-  .cedar-notifications__error {
-    margin: 0 0 var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
-    background-color: var(--status-danger-soft);
-    color: var(--status-danger);
-    font-size: var(--text-xs);
-    line-height: var(--leading-xs);
-    font-weight: var(--font-weight-medium);
-  }
-
-  /* Hide desktop-only Appearance controls (rail nav style & editor reading width) on mobile */
-  @media (max-width: 767px) {
-    .cedar-appearance__section--desktop-only {
-      display: none;
-    }
-  }
 }
 
 @layer utilities {

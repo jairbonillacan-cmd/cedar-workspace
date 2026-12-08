@@ -52,6 +52,7 @@ import {
   type WorkspaceCalendarEvent,
   clampHour,
   formatEventTime24,
+  getAllDaySpanDays,
   isAllDayEvent,
   parseLocalDateIso,
   snapMinuteToQuarter,
@@ -301,6 +302,7 @@ function buildInitialDraft(
       startMinute: allDay ? 0 : editingEvent.startMinute,
       durationMinutes: allDay ? 60 : editingEvent.durationMinutes,
       allDay,
+      spanDays: allDay ? getAllDaySpanDays(editingEvent) : 1,
       location: editingEvent.location ?? '',
       notes: editingEvent.notes ?? '',
       colorTone: editingEvent.colorTone ?? 'accent',
@@ -315,8 +317,9 @@ function buildInitialDraft(
       dateIso: dock.dateIso,
       startHour: clampHour(dock.startHour),
       startMinute: dock.startMinute,
-      durationMinutes: 60,
+      durationMinutes: dock.durationMinutes ?? 60,
       allDay: false,
+      spanDays: 1,
       location: '',
       notes: '',
       colorTone: 'accent',
@@ -332,6 +335,7 @@ function buildInitialDraft(
     startMinute: 0,
     durationMinutes: 60,
     allDay: false,
+    spanDays: 1,
     location: '',
     notes: '',
     colorTone: 'accent',
@@ -401,6 +405,19 @@ function CalendarEventFormBody({
     setDraft((prev) => ({ ...prev, startHour: nextHour, startMinute: nextMinute }));
   }, []);
 
+  const durationChoices = useMemo(() => {
+    const base: number[] = [...DURATION_OPTIONS];
+    if (
+      !initialDraft.allDay &&
+      initialDraft.durationMinutes >= 15 &&
+      !base.includes(initialDraft.durationMinutes)
+    ) {
+      base.push(initialDraft.durationMinutes);
+      base.sort((a, b) => a - b);
+    }
+    return base;
+  }, [initialDraft.allDay, initialDraft.durationMinutes]);
+
   const hasCustomReminder =
     draft.reminderMinutesBefore !== null &&
     !(REMINDER_PRESETS as readonly number[]).includes(draft.reminderMinutesBefore);
@@ -441,8 +458,9 @@ function CalendarEventFormBody({
           dateIso: draft.dateIso,
           startHour: draft.allDay ? 0 : draft.startHour,
           startMinute: draft.allDay ? 0 : draft.startMinute,
-          durationMinutes: draft.allDay ? 1440 : draft.durationMinutes,
+          durationMinutes: draft.allDay ? draft.spanDays * 1440 : draft.durationMinutes,
           allDay: draft.allDay,
+          spanDays: draft.allDay ? draft.spanDays : undefined,
           location: draft.location.trim() || null,
           notes: draft.notes.trim() || null,
           colorTone: draft.colorTone,
@@ -455,8 +473,9 @@ function CalendarEventFormBody({
           dateIso: draft.dateIso,
           startHour: draft.allDay ? 0 : draft.startHour,
           startMinute: draft.allDay ? 0 : draft.startMinute,
-          durationMinutes: draft.allDay ? 1440 : draft.durationMinutes,
+          durationMinutes: draft.allDay ? draft.spanDays * 1440 : draft.durationMinutes,
           allDay: draft.allDay,
+          spanDays: draft.allDay ? draft.spanDays : undefined,
           location: draft.location.trim() || null,
           notes: draft.notes.trim() || null,
           colorTone: draft.colorTone,
@@ -554,7 +573,7 @@ function CalendarEventFormBody({
             <span className="cedar-cal-dock__caption">{copy.durationCaption}</span>
             <LayoutGroup id={durationGroupId}>
               <div className="cedar-cal-dock__chips">
-                {DURATION_OPTIONS.map((minutes) => {
+                {durationChoices.map((minutes) => {
                   const active = draft.durationMinutes === minutes;
                   return (
                     <button
@@ -936,10 +955,10 @@ export const CalendarEventDock = memo(function CalendarEventDock({
       ? 'closed'
       : dock.mode === 'edit'
         ? editingEvent
-          ? `edit-${dock.eventId}-${editingEvent.dateIso}-${editingEvent.startHour}-${editingEvent.startMinute}-${editingEvent.durationMinutes}-${editingEvent.reminderMinutesBefore ?? 'none'}-${editingEvent.recurrenceRule ?? 'none'}`
+          ? `edit-${dock.eventId}-${editingEvent.dateIso}-${editingEvent.startHour}-${editingEvent.startMinute}-${editingEvent.durationMinutes}-${editingEvent.spanDays ?? 1}-${editingEvent.reminderMinutesBefore ?? 'none'}-${editingEvent.recurrenceRule ?? 'none'}`
           : `edit-${dock.eventId}`
         : dock.mode === 'create'
-          ? `create-${dock.dateIso}-${dock.startHour}-${dock.startMinute}`
+          ? `create-${dock.dateIso}-${dock.startHour}-${dock.startMinute}-${dock.durationMinutes ?? 60}`
           : `task-${dock.taskId}`;
 
   const initialDraft = useMemo(

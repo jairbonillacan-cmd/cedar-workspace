@@ -2224,4 +2224,483 @@ describe('CalendarWorkspace', () => {
       onlineSpy.mockRestore();
     }
   });
+
+  it('expands DAILY, WEEKLY, and MONTHLY RRULE occurrences across Week & Agenda with Repeat indicator, opens master in dock, and keeps nudge safe', async () => {
+    writeStoredWorkspaceEvents('local', [
+      {
+        id: 'evt-rec-daily',
+        title: 'Standup diario',
+        dateIso: '2026-12-09', // Wed -> expands Wed..Sun in Dec 7-13 week (5 occurrences)
+        startHour: 9,
+        startMinute: 0,
+        durationMinutes: 30,
+        colorTone: 'accent',
+        recurrenceRule: 'RRULE:FREQ=DAILY',
+        createdAt: '2026-12-08T08:00:00.000Z',
+        updatedAt: '2026-12-08T08:00:00.000Z',
+      },
+      {
+        id: 'evt-rec-weekly',
+        title: 'Sincronía semanal',
+        dateIso: '2026-12-02', // Previous Wed -> expands Wed Dec 9 in current week, Dec 16 next week
+        startHour: 11,
+        startMinute: 0,
+        durationMinutes: 60,
+        colorTone: 'success',
+        recurrenceRule: 'RRULE:FREQ=WEEKLY',
+        createdAt: '2026-12-01T08:00:00.000Z',
+        updatedAt: '2026-12-01T08:00:00.000Z',
+      },
+      {
+        id: 'evt-rec-monthly',
+        title: 'Cierre mensual',
+        dateIso: '2026-11-10', // Previous month -> expands Thu Dec 10 and Jan 10
+        startHour: 16,
+        startMinute: 0,
+        durationMinutes: 60,
+        colorTone: 'warning',
+        recurrenceRule: 'RRULE:FREQ=MONTHLY',
+        createdAt: '2026-11-01T08:00:00.000Z',
+        updatedAt: '2026-11-01T08:00:00.000Z',
+      },
+    ]);
+
+    const { container } = await renderCalendarWorkspace();
+
+    // 1. DAILY event expands across Wed Dec 9 .. Sun Dec 13 (5 occurrences) with stable occurrence keys & Repeat icons
+    const dailyOccurrences = container.querySelectorAll<HTMLButtonElement>(
+      'button[data-event-id="evt-rec-daily"]',
+    );
+    expect(dailyOccurrences).toHaveLength(5);
+    expect(Array.from(dailyOccurrences).map((node) => node.dataset.occurrenceKey)).toEqual([
+      'evt-rec-daily::2026-12-09',
+      'evt-rec-daily::2026-12-10',
+      'evt-rec-daily::2026-12-11',
+      'evt-rec-daily::2026-12-12',
+      'evt-rec-daily::2026-12-13',
+    ]);
+    for (const node of dailyOccurrences) {
+      expect(node).toHaveAttribute('data-recurring', 'true');
+      expect(node.getAttribute('aria-label')).toContain('Recurrente');
+      expect(node.querySelector('.cedar-cal-repeat-icon')).not.toBeNull();
+    }
+
+    // 2. WEEKLY event anchored prior week expands onto Wed Dec 9
+    const weeklyOcc = container.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-rec-weekly::2026-12-09"]',
+    );
+    expect(weeklyOcc).not.toBeNull();
+    expect(weeklyOcc).toHaveAttribute('data-recurring', 'true');
+
+    // 3. MONTHLY event anchored Nov 10 expands onto Thu Dec 10
+    const monthlyOcc = container.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-rec-monthly::2026-12-10"]',
+    );
+    expect(monthlyOcc).not.toBeNull();
+    expect(monthlyOcc).toHaveAttribute('data-recurring', 'true');
+
+    // 4. Clicking a future occurrence (Fri Dec 11 of DAILY event) opens the underlying master in CalendarEventDock
+    const fridayDailyOcc = container.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-rec-daily::2026-12-11"]',
+    );
+    expect(fridayDailyOcc).not.toBeNull();
+    if (fridayDailyOcc) {
+      fireEvent.click(fridayDailyOcc);
+    }
+    const dock = await screen.findByTestId('calendar-event-dock');
+    expect(within(dock).getByRole('heading', { name: 'Editar evento' })).toBeInTheDocument();
+    expect(within(dock).getByLabelText('Título')).toHaveValue('Standup diario');
+    expect(within(dock).getByLabelText('Repetición')).toHaveValue('RRULE:FREQ=DAILY');
+    expect(within(dock).getByRole('button', { name: /Fecha: Hoy/ })).toHaveAttribute(
+      'data-date',
+      '2026-12-09',
+    );
+    fireEvent.click(within(dock).getByRole('button', { name: 'Cerrar' }));
+
+    // 5. Keyboard Alt+ArrowDown on Friday's recurring occurrence nudges time cleanly without moving master anchor or creating ghosts
+    if (fridayDailyOcc) {
+      fridayDailyOcc.focus();
+      fireEvent.keyDown(fridayDailyOcc, { key: 'ArrowDown', altKey: true });
+    }
+    const storedAfterNudge = readStoredWorkspaceEvents('local');
+    expect(storedAfterNudge).toHaveLength(3);
+    const updatedDaily = storedAfterNudge.find((e) => e.id === 'evt-rec-daily');
+    expect(updatedDaily?.dateIso).toBe('2026-12-09');
+    expect(updatedDaily?.startHour).toBe(9);
+    expect(updatedDaily?.startMinute).toBe(15);
+    expect(container.querySelectorAll('button[data-event-id="evt-rec-daily"]')).toHaveLength(5);
+
+    // 6. Switch to Agenda view -> DAILY, WEEKLY, and MONTHLY occurrences materialize across upcoming horizon with Repeat icon
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    const agenda = await screen.findByTestId('calendar-agenda-view');
+    const agendaWeeklyRows = agenda.querySelectorAll<HTMLButtonElement>(
+      'button[data-event-id="evt-rec-weekly"]',
+    );
+    expect(agendaWeeklyRows.length).toBeGreaterThanOrEqual(4);
+    expect(
+      agenda.querySelector('button[data-occurrence-key="evt-rec-weekly::2026-12-16"]'),
+    ).not.toBeNull();
+
+    const agendaMonthlyRows = agenda.querySelectorAll<HTMLButtonElement>(
+      'button[data-event-id="evt-rec-monthly"]',
+    );
+    expect(agendaMonthlyRows.length).toBeGreaterThanOrEqual(2);
+    expect(
+      agenda.querySelector('button[data-occurrence-key="evt-rec-monthly::2026-12-10"]'),
+    ).not.toBeNull();
+    expect(
+      agenda.querySelector('button[data-occurrence-key="evt-rec-monthly::2027-01-10"]'),
+    ).not.toBeNull();
+    expect(
+      agenda.querySelector(
+        'button[data-occurrence-key="evt-rec-monthly::2027-01-10"] .cedar-cal-repeat-icon',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('serializes, round-trips, and renders a 3-day all-day event across Week, Day, and Agenda views with continuation cues', async () => {
+    // 1. Round-trip serialization: buildEventIsoWindow <-> mapApiEventToWorkspaceEvent
+    const threeDayWindow = buildEventIsoWindow('2026-12-09', 0, 0, 1440, true, 3);
+    expect(threeDayWindow).toEqual({
+      startAt: '2026-12-09T00:00:00.000Z',
+      endAt: '2026-12-12T00:00:00.000Z',
+      timezone: 'UTC',
+    });
+
+    const mappedMultiDay = mapApiEventToWorkspaceEvent({
+      id: 'evt-offsite-3d',
+      userId: SAMPLE_USER.id,
+      title: 'Retiro de equipo',
+      description: 'Planificación Q1',
+      startAt: '2026-12-09T00:00:00.000Z',
+      endAt: '2026-12-12T00:00:00.000Z',
+      allDay: true,
+      timezone: 'UTC',
+      location: 'Valle de Bravo',
+      status: 'confirmed',
+      syncStatus: 'synced',
+      providerId: 'google',
+      externalCalendarId: 'primary',
+      externalEventId: 'g-multi-3d',
+      externalEtag: null,
+      recurrenceRule: null,
+      sourceNoteId: null,
+      sourceQuote: null,
+      reminderMinutesBefore: null,
+      version: 1,
+      syncSeq: 1,
+      createdAt: '2026-12-08T09:00:00.000Z',
+      updatedAt: '2026-12-08T09:00:00.000Z',
+      deletedAt: null,
+    });
+
+    expect(mappedMultiDay).not.toBeNull();
+    expect(mappedMultiDay).toMatchObject({
+      id: 'evt-offsite-3d',
+      dateIso: '2026-12-09',
+      allDay: true,
+      spanDays: 3,
+      durationMinutes: 4320,
+    });
+
+    if (mappedMultiDay) {
+      writeStoredWorkspaceEvents('local', [mappedMultiDay]);
+    }
+    // Verify storage round-trip preserves spanDays = 3
+    expect(readStoredWorkspaceEvents('local')[0]?.spanDays).toBe(3);
+
+    await renderCalendarWorkspace();
+
+    // 2. Week view All-Day strip renders the event across all 3 spanned days (Dec 9, 10, 11)
+    const allDayStrip = screen.getByTestId('calendar-allday-strip');
+    const day1Chip = allDayStrip.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-offsite-3d::2026-12-09"]',
+    );
+    const day2Chip = allDayStrip.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-offsite-3d::2026-12-10"]',
+    );
+    const day3Chip = allDayStrip.querySelector<HTMLButtonElement>(
+      'button[data-occurrence-key="evt-offsite-3d::2026-12-11"]',
+    );
+    expect(day1Chip).not.toBeNull();
+    expect(day2Chip).not.toBeNull();
+    expect(day3Chip).not.toBeNull();
+    expect(day1Chip).toHaveAttribute('data-span-position', 'start');
+    expect(day2Chip).toHaveAttribute('data-span-position', 'middle');
+    expect(day3Chip).toHaveAttribute('data-span-position', 'end');
+    expect(day2Chip).toHaveTextContent('Día 2/3');
+    expect(day3Chip).toHaveTextContent('Día 3/3');
+
+    // 3. Editing title from a continuation day preserves spanDays: 3
+    if (day2Chip) {
+      fireEvent.click(day2Chip);
+    }
+    const editDock = await screen.findByTestId('calendar-event-dock');
+    fireEvent.change(within(editDock).getByLabelText('Título'), {
+      target: { value: 'Retiro anual de equipo' },
+    });
+    fireEvent.click(within(editDock).getByRole('button', { name: 'Guardar' }));
+    expect(readStoredWorkspaceEvents('local')[0]?.spanDays).toBe(3);
+    expect(readStoredWorkspaceEvents('local')[0]?.durationMinutes).toBe(4320);
+
+    // 4. Day view on Day 2 (Thu Dec 10) still renders the spanning event with Día 2/3 cue
+    fireEvent.click(screen.getByRole('radio', { name: 'Día' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Día siguiente' }));
+    const dayStrip = await screen.findByTestId('calendar-allday-strip');
+    expect(within(dayStrip).getByText('Retiro anual de equipo')).toBeInTheDocument();
+    expect(within(dayStrip).getByText('Día 2/3')).toBeInTheDocument();
+
+    // 5. Agenda view renders all 3 days with Día 1/3, Día 2/3, Día 3/3
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    const agenda = await screen.findByTestId('calendar-agenda-view');
+    expect(within(agenda).getByText('Día 1/3')).toBeInTheDocument();
+    expect(within(agenda).getByText('Día 2/3')).toBeInTheDocument();
+    expect(within(agenda).getByText('Día 3/3')).toBeInTheDocument();
+  });
+
+  it('supports fine-pointer drag-to-create on empty slots with 15-min monochrome ghost, 90-min prefill, Escape cancel, click fallback, and touch guard', async () => {
+    function sendPointer(
+      target: Element | Window,
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      init: {
+        readonly clientX?: number;
+        readonly clientY?: number;
+        readonly pointerType?: 'mouse' | 'touch';
+      },
+    ): void {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: init.clientX ?? 300,
+        clientY: init.clientY ?? 560,
+      });
+      Object.defineProperty(ev, 'pointerId', { configurable: true, value: 7 });
+      Object.defineProperty(ev, 'pointerType', {
+        configurable: true,
+        value: init.pointerType ?? 'mouse',
+      });
+      fireEvent(target, ev);
+    }
+
+    const { container } = await renderCalendarWorkspace();
+
+    const gutterCell = container.querySelector<HTMLElement>('.cedar-cal-gutter__cell');
+    if (gutterCell) {
+      vi.spyOn(gutterCell, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 56,
+        right: 56,
+        width: 56,
+        height: 56,
+        toJSON: () => ({}),
+      } as DOMRect);
+    }
+    const columnsEl = container.querySelector<HTMLElement>('.cedar-cal-columns');
+    if (columnsEl) {
+      vi.spyOn(columnsEl, 'getBoundingClientRect').mockReturnValue({
+        x: 56,
+        y: 0,
+        top: 0,
+        left: 56,
+        bottom: 1344,
+        right: 756,
+        width: 700,
+        height: 1344,
+        toJSON: () => ({}),
+      } as DOMRect);
+    }
+
+    const slot10 = screen.getByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-10`);
+
+    // 1. Touch pointer drag is ignored so mobile scrolling remains native
+    sendPointer(slot10, 'pointerdown', { pointerType: 'touch', clientY: 560 });
+    sendPointer(window, 'pointermove', { pointerType: 'touch', clientY: 644 });
+    expect(screen.queryByTestId('calendar-create-preview')).not.toBeInTheDocument();
+    sendPointer(window, 'pointerup', { pointerType: 'touch', clientY: 644 });
+    expect(screen.getByTestId('calendar-route')).not.toHaveAttribute('data-dock-open');
+
+    // 2. Fine-pointer vertical drag + Escape cancels cleanly without opening the dock
+    sendPointer(slot10, 'pointerdown', { pointerType: 'mouse', clientY: 560 });
+    sendPointer(window, 'pointermove', { pointerType: 'mouse', clientY: 644 });
+    expect(await screen.findByTestId('calendar-create-preview')).toBeInTheDocument();
+    expect(screen.getByTestId('calendar-create-badge')).toHaveTextContent('10:00 – 11:30');
+    expect(screen.getByTestId('calendar-create-badge')).toHaveTextContent('1.5h');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('calendar-create-preview')).not.toBeInTheDocument();
+    expect(screen.getByTestId('calendar-route')).not.toHaveAttribute('data-dock-open');
+
+    // 3. Fine-pointer drag from 10:15 down +84px (90m) opens CalendarEventDock prefilled with 10:15 and 1.5h (90m)
+    sendPointer(slot10, 'pointerdown', { pointerType: 'mouse', clientY: 574 }); // 10:15
+    sendPointer(window, 'pointermove', { pointerType: 'mouse', clientY: 658 }); // +84px = +90m -> 11:45
+    expect(await screen.findByTestId('calendar-create-badge')).toHaveTextContent('10:15 – 11:45');
+    expect(screen.getByTestId('calendar-create-badge')).toHaveTextContent('1.5h');
+
+    sendPointer(window, 'pointerup', { pointerType: 'mouse', clientY: 658 });
+    // Trailing synthetic click must be suppressed so it doesn't overwrite 10:15 / 1.5h with 10:00 / 1h
+    fireEvent.click(slot10);
+
+    const dock = await screen.findByTestId('calendar-event-dock');
+    expect(within(dock).getByRole('heading', { name: 'Crear evento' })).toBeInTheDocument();
+    expect(within(dock).getByRole('button', { name: /Fecha: Mañana/ })).toHaveAttribute(
+      'data-date',
+      FIXED_TOMORROW_ISO,
+    );
+    expect(within(dock).getByRole('button', { name: 'Hora: 10:15' })).toBeInTheDocument();
+    expect(within(dock).getByRole('button', { name: '1.5h' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Submit the dragged event and verify stored exact start & 90m duration
+    fireEvent.change(within(dock).getByLabelText('Título'), {
+      target: { value: 'Taller arrastrado' },
+    });
+    fireEvent.click(within(dock).getByRole('button', { name: 'Crear' }));
+    const created = readStoredWorkspaceEvents('local').find((e) => e.title === 'Taller arrastrado');
+    expect(created).toMatchObject({
+      dateIso: FIXED_TOMORROW_ISO,
+      startHour: 10,
+      startMinute: 15,
+      durationMinutes: 90,
+    });
+
+    // 4. Simple click (< 10px movement) preserves standard 1-click 1h create behavior
+    const slot14 = screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-14`);
+    sendPointer(slot14, 'pointerdown', { pointerType: 'mouse', clientY: 784 });
+    sendPointer(window, 'pointermove', { pointerType: 'mouse', clientY: 790 }); // 6px < 10px threshold
+    sendPointer(window, 'pointerup', { pointerType: 'mouse', clientY: 790 });
+    fireEvent.click(slot14);
+
+    const clickDock = await screen.findByTestId('calendar-event-dock');
+    expect(within(clickDock).getByRole('button', { name: 'Hora: 14:00' })).toBeInTheDocument();
+    expect(within(clickDock).getByRole('button', { name: '1h' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('toggles Events and Tasks calendar layers independently across Week and Agenda views with aria-pressed state', async () => {
+    writeStoredWorkspaceEvents('local', [
+      {
+        id: 'evt-layer-timed',
+        title: 'Reunión de arquitectura',
+        dateIso: FIXED_TODAY_ISO,
+        startHour: 10,
+        startMinute: 0,
+        durationMinutes: 60,
+        colorTone: 'accent',
+        createdAt: '2026-12-09T08:00:00.000Z',
+        updatedAt: '2026-12-09T08:00:00.000Z',
+      },
+      {
+        id: 'evt-layer-allday',
+        title: 'Lanzamiento beta',
+        dateIso: FIXED_TODAY_ISO,
+        startHour: 0,
+        startMinute: 0,
+        durationMinutes: 1440,
+        allDay: true,
+        colorTone: 'success',
+        createdAt: '2026-12-09T08:05:00.000Z',
+        updatedAt: '2026-12-09T08:05:00.000Z',
+      },
+    ]);
+
+    writeStoredWorkspaceTasks('local', [
+      {
+        id: 'task-layer-timed',
+        noteId: null,
+        title: 'Publicar notas de versión',
+        status: 'pending',
+        dueLabel: 'Hoy',
+        dueTime: '11:00',
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-09T08:10:00.000Z',
+        updatedAt: '2026-12-09T08:10:00.000Z',
+      },
+      {
+        id: 'task-layer-overdue',
+        noteId: null,
+        title: 'Revisar métricas atrasadas',
+        status: 'pending',
+        dueLabel: 'Ayer',
+        dueTime: null,
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-07T08:10:00.000Z',
+        updatedAt: '2026-12-07T08:10:00.000Z',
+      },
+    ]);
+
+    await renderCalendarWorkspace();
+
+    const eventsToggle = screen.getByTestId('calendar-layer-events');
+    const tasksToggle = screen.getByTestId('calendar-layer-tasks');
+    expect(eventsToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(tasksToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Both layers visible initially
+    expect(screen.getByRole('button', { name: /Reunión de arquitectura/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lanzamiento beta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Publicar notas de versión/ })).toBeInTheDocument();
+    expect(screen.getByTestId('calendar-overdue-strip')).toBeInTheDocument();
+
+    // Hide Tasks -> tasks & overdue strip disappear; events stay visible
+    fireEvent.click(tasksToggle);
+    expect(tasksToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      screen.queryByRole('button', { name: /Publicar notas de versión/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('calendar-overdue-strip')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reunión de arquitectura/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lanzamiento beta' })).toBeInTheDocument();
+
+    // Layer state persists into Agenda view
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    const agenda = await screen.findByTestId('calendar-agenda-view');
+    expect(within(agenda).getByText('Reunión de arquitectura')).toBeInTheDocument();
+    expect(within(agenda).getByText('Lanzamiento beta')).toBeInTheDocument();
+    expect(within(agenda).queryByText('Publicar notas de versión')).not.toBeInTheDocument();
+
+    // Re-show Tasks and hide Events -> only tasks appear in Agenda
+    fireEvent.click(tasksToggle);
+    fireEvent.click(eventsToggle);
+    expect(tasksToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(eventsToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(within(agenda).getByText('Publicar notas de versión')).toBeInTheDocument();
+    expect(within(agenda).queryByText('Reunión de arquitectura')).not.toBeInTheDocument();
+    expect(within(agenda).queryByText('Lanzamiento beta')).not.toBeInTheDocument();
+
+    // Switch back to Week -> only tasks render, events stay hidden
+    fireEvent.click(screen.getByRole('radio', { name: 'Semana' }));
+    expect(
+      await screen.findByRole('button', { name: /Publicar notas de versión/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Reunión de arquitectura/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Lanzamiento beta' })).not.toBeInTheDocument();
+    // Undated task on Tue Dec 8 stays visible in the all-day strip until Tasks are also hidden
+    const stripWithTasksOnly = screen.getByTestId('calendar-allday-strip');
+    expect(within(stripWithTasksOnly).getByText('Revisar métricas atrasadas')).toBeInTheDocument();
+
+    // Hide both layers -> all-day strip and overdue strip collapse cleanly
+    fireEvent.click(tasksToggle);
+    expect(screen.queryByTestId('calendar-allday-strip')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('calendar-overdue-strip')).not.toBeInTheDocument();
+
+    // Re-show Events and Tasks -> all items visible again
+    fireEvent.click(eventsToggle);
+    fireEvent.click(tasksToggle);
+    expect(eventsToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(tasksToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Reunión de arquitectura/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lanzamiento beta' })).toBeInTheDocument();
+  });
 });

@@ -5,7 +5,7 @@ import type {
   Subtask,
   TaskStatus,
   UpdateTaskPatch,
-} from '@cedar/api-client';
+} from '@cedar/api-client/lite';
 import type { BadgeTone } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalAuthState } from '../../lib/auth-context';
@@ -25,6 +25,7 @@ import {
   readOfflineEntityQueue,
   replayOfflineEntityQueue,
 } from '../../lib/offline-entity-queue';
+import { isRecord, normalizeSearchText } from '../../lib/runtime-utils';
 
 export type WorkspaceTaskStatus = 'pending' | 'in_progress' | 'done';
 export type WorkspaceTaskPriority = 'high' | 'medium' | 'low';
@@ -83,6 +84,12 @@ export interface CreateWorkspaceTaskInput {
   readonly dueTime?: string | null;
   readonly sourceQuote?: string | null;
   readonly subtaskTitles?: readonly string[];
+  /**
+   * When true, inserts the task only into local workspace state/storage without sending or
+   * queueing a remote `task.create` (e.g. optimistic placeholder while an offline `in_mind.scheduleToday`
+   * mutation is already queued to create the real task on reconnect).
+   */
+  readonly localOnly?: boolean;
 }
 
 export interface UpdateWorkspaceTaskPatch {
@@ -96,6 +103,7 @@ export interface UpdateWorkspaceTaskPatch {
   readonly dueTime?: string | null;
   readonly sourceQuote?: string | null;
   readonly archived?: boolean;
+  readonly subtasks?: readonly WorkspaceTaskSubtask[];
 }
 
 export interface UseWorkspaceTasksResult {
@@ -112,6 +120,7 @@ export interface UseWorkspaceTasksResult {
   readonly toggleSubtask: (taskId: string, subtaskId: string) => void;
   readonly addSubtask: (taskId: string, title: string) => void;
   readonly updateSubtask: (taskId: string, subtaskId: string, title: string) => void;
+  readonly reorderSubtasks: (taskId: string, subtasks: readonly WorkspaceTaskSubtask[]) => void;
   readonly deleteSubtask: (taskId: string, subtaskId: string) => void;
   readonly deleteTask: (taskId: string) => void;
   readonly reinsertTask: (snapshot: WorkspaceTaskItem) => void;
@@ -156,10 +165,6 @@ export function generateTaskId(prefix = 'task'): string {
     return `${prefix}-${globalThis.crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 function isTaskStatus(value: unknown): value is WorkspaceTaskStatus {
@@ -222,11 +227,7 @@ function parseStrictIsoDate(raw: string): Date | null {
 }
 
 function parseDueLabelToLocalDate(dueLabel: string, now = new Date()): Date | null {
-  const normalized = dueLabel
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '');
+  const normalized = normalizeSearchText(dueLabel);
   if (!normalized) {
     return null;
   }
@@ -772,6 +773,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   const taskIdAliasRef = useRef<Map<string, string>>(new Map());
   const subtaskIdAliasRef = useRef<Map<string, string>>(new Map());
   const deletedTaskIdsRef = useRef<Set<string>>(new Set());
+  const localOnlyTaskIdsRef = useRef<Set<string>>(new Set());
   const taskVersionsRef = useRef<Map<string, number>>(new Map());
   const pendingOfflineOpsRef = useRef<PendingOfflineOpSets | null>(null);
   if (pendingOfflineOpsRef.current === null) {
@@ -806,6 +808,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     taskIdAliasRef.current.clear();
     subtaskIdAliasRef.current.clear();
     deletedTaskIdsRef.current.clear();
+    localOnlyTaskIdsRef.current.clear();
     taskVersionsRef.current.clear();
     pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
       readOfflineEntityQueue(userId),
@@ -1310,8 +1313,13 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       };
 
       mutationEpochRef.current += 1;
+      if (input.localOnly) {
+        localOnlyTaskIdsRef.current.add(nextTask.id);
+      }
       commitTasks((previous) => [nextTask, ...previous]);
-      persistCreatedTask(userId, nextTask);
+      if (!input.localOnly) {
+        persistCreatedTask(userId, nextTask);
+      }
       return nextTask;
     },
     [commitTasks, persistCreatedTask, userId],
@@ -1436,6 +1444,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     (taskId: string, patch: UpdateWorkspaceTaskPatch) => {
       const now = new Date().toISOString();
       const targetUserId = userId;
+      const prevSubtaskIndexById = new Map<string, number>();
       let updatedTask: WorkspaceTaskItem | null = null;
 
       mutationEpochRef.current += 1;
@@ -1444,12 +1453,19 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           if (task.id !== taskId) {
             return task;
           }
+          if (patch.subtasks !== undefined) {
+            task.subtasks.forEach((sub, idx) => {
+              prevSubtaskIndexById.set(sub.id, idx);
+            });
+          }
           const nextTitle =
             patch.title !== undefined ? patch.title.trim() || task.title : task.title;
+          const nextSubtasks = patch.subtasks !== undefined ? [...patch.subtasks] : task.subtasks;
           const nextItem: WorkspaceTaskItem = {
             ...task,
             ...patch,
             title: nextTitle,
+            subtasks: nextSubtasks,
             updatedAt: now,
           };
           updatedTask = nextItem;
@@ -1457,11 +1473,52 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         }),
       );
 
-      if (!apiClient || updatedTask === null) {
+      if (!apiClient || updatedTask === null || localOnlyTaskIdsRef.current.has(taskId)) {
         return;
       }
 
       const resolvedUpdatedTask: WorkspaceTaskItem = updatedTask;
+
+      if (patch.subtasks !== undefined) {
+        const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
+        resolvedUpdatedTask.subtasks.forEach((sub, nextIndex) => {
+          if (prevSubtaskIndexById.get(sub.id) === nextIndex) {
+            return;
+          }
+          const remoteSubtaskId = subtaskIdAliasRef.current.get(sub.id) ?? sub.id;
+          const subPatch = { sortOrder: nextIndex };
+          if (
+            isBrowserOffline() ||
+            pendingOfflineOpsRef.current?.createIds.has(remoteTaskId) ||
+            pendingOfflineOpsRef.current?.subtaskCreateKeys.has(
+              buildSubtaskCreateKey(remoteTaskId, remoteSubtaskId),
+            )
+          ) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'updateSubtask',
+              entityId: remoteTaskId,
+              subtaskId: remoteSubtaskId,
+              patch: subPatch,
+            });
+            return;
+          }
+          void apiClient.tasks
+            .updateSubtask(remoteTaskId, remoteSubtaskId, subPatch)
+            .catch((error) => {
+              if (isRetryableEntityError(error)) {
+                enqueueTaskMutation(targetUserId, {
+                  domain: 'task',
+                  op: 'updateSubtask',
+                  entityId: remoteTaskId,
+                  subtaskId: remoteSubtaskId,
+                  patch: subPatch,
+                });
+              }
+            });
+        });
+      }
+
       const apiPatch: UpdateTaskPatch = {
         clientUpdatedAt: now,
       };
@@ -1516,7 +1573,8 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         patch.priority === undefined &&
         patch.dueLabel === undefined &&
         patch.dueTime === undefined &&
-        patch.archived === undefined;
+        patch.archived === undefined &&
+        patch.subtasks === undefined;
 
       const mergedPatch: UpdateTaskPatch = existingPending
         ? { ...existingPending.apiPatch, ...apiPatch }
@@ -1957,6 +2015,13 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
+  const reorderSubtasks = useCallback(
+    (taskId: string, subtasks: readonly WorkspaceTaskSubtask[]) => {
+      updateTask(taskId, { subtasks });
+    },
+    [updateTask],
+  );
+
   const deleteSubtask = useCallback(
     (taskId: string, subtaskId: string) => {
       const now = new Date().toISOString();
@@ -2036,13 +2101,14 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         clearTimeout(pendingTimer.timer);
         pendingPatchTimersRef.current.delete(taskId);
       }
+      const wasLocalOnly = localOnlyTaskIdsRef.current.delete(taskId);
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
       deletedTaskIdsRef.current.add(taskId);
       deletedTaskIdsRef.current.add(remoteId);
       mutationEpochRef.current += 1;
       commitTasks((previous) => previous.filter((task) => task.id !== taskId));
 
-      if (!apiClient) {
+      if (!apiClient || wasLocalOnly) {
         return;
       }
 
@@ -2108,6 +2174,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     toggleSubtask,
     addSubtask,
     updateSubtask,
+    reorderSubtasks,
     deleteSubtask,
     deleteTask,
     reinsertTask,

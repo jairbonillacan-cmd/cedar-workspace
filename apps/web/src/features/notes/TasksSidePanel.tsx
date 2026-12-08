@@ -58,7 +58,7 @@ import {
   hasNoteExtractableContent,
   useNoteAiOrchestrator,
 } from './useNoteAiOrchestrator';
-import type { NoteUpdatePatch } from './useNotesWorkspace';
+import type { NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
 import {
   type CreateWorkspaceTaskInput,
   type TasksFilterValue,
@@ -136,7 +136,8 @@ function extractNoteQuoteCandidate(note: Note | null): string | null {
     .split(/\r?\n/)
     .map((line) =>
       line
-        .replace(/^[#>*\-\d.\s]+/, '')
+        .replace(/^(?:[#>*\-\d.\s]+|[-*]\s+\[[ xX]\]\s*)/, '')
+        .replace(/^\[[ xX]\]\s*/, '')
         .replace(/<\/?u>/g, '')
         .replace(/\*\*|~~|\*/g, '')
         .trim(),
@@ -189,6 +190,13 @@ function AiActivityCreditsBridge({
       className="cedar-dock-card--inline"
     />
   );
+}
+
+function AiProposalQuotaCreditsBridge(
+  props: Omit<Parameters<typeof LazyAiProposalTray>[0], 'creditsResetAt'>,
+): ReactNode {
+  const credits = useCredits();
+  return <LazyAiProposalTray {...props} creditsResetAt={credits?.resetAt ?? null} />;
 }
 
 function TaskSubtasksDisclosure({
@@ -656,6 +664,7 @@ const TaskRowItem = memo(function TaskRowItem({
 
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
+  readonly activeAttachments?: readonly WorkspaceAttachment[];
   readonly controller?: NoteAiOrchestrator;
   readonly isOnline?: boolean;
   readonly hideHeading?: boolean;
@@ -703,6 +712,7 @@ interface TasksSidePanelViewProps extends TasksSidePanelProps {
 
 function TasksSidePanelView({
   activeNote,
+  activeAttachments,
   controller,
   hideHeading = false,
   aiSyncMode = 'review',
@@ -755,6 +765,7 @@ function TasksSidePanelView({
     handleExecuteAgentActions,
     handleRecordAgentActivity,
     handleReanalyze,
+    refreshAiActivity,
     handleClearAiActivity,
     handleAcceptProposedTask,
     handleAcceptProposedEvent,
@@ -1190,6 +1201,20 @@ function TasksSidePanelView({
     ],
   );
 
+  const handleViewCredits = useCallback(() => {
+    router?.push('/settings', { query: { tab: 'credits' } });
+  }, [router]);
+
+  const handleToggleAiActivityDock = useCallback(() => {
+    setActiveDock((curr) => {
+      const next = curr === 'ai-activity' ? null : 'ai-activity';
+      if (next === 'ai-activity') {
+        void refreshAiActivity();
+      }
+      return next;
+    });
+  }, [refreshAiActivity]);
+
   const activeNoteId = activeNote?.id ?? null;
   const saveLabel = t('common.save');
 
@@ -1275,9 +1300,7 @@ function TasksSidePanelView({
                 'cedar-tasks-panel__ai-btn cedar-pressable',
                 activeNote?.aiEnabled && 'cedar-tasks-panel__ai-btn--active',
               )}
-              onClick={() =>
-                setActiveDock((curr) => (curr === 'ai-activity' ? null : 'ai-activity'))
-              }
+              onClick={handleToggleAiActivityDock}
             >
               <Sparkles size={16} strokeWidth={1.6} aria-hidden="true" />
               <TasksPanelCreditsBadge />
@@ -1322,44 +1345,81 @@ function TasksSidePanelView({
               aiSyncMode === 'auto' ? (
                 quotaError === 'INSUFFICIENT_CREDITS' || aiError !== null ? (
                   <Suspense fallback={null}>
-                    <LazyAiProposalTray
-                      extraction={null}
-                      isAnalyzing={false}
-                      thinkingState="idle"
-                      quotaError={quotaError}
-                      errorMessage={aiError}
-                      aiEnabled={activeNote.aiEnabled}
-                      locale={locale}
-                      onReanalyze={handleReanalyze}
-                    />
+                    {quotaError === 'INSUFFICIENT_CREDITS' ? (
+                      <AiProposalQuotaCreditsBridge
+                        extraction={null}
+                        isAnalyzing={false}
+                        thinkingState="idle"
+                        quotaError={quotaError}
+                        errorMessage={aiError}
+                        aiEnabled={activeNote.aiEnabled}
+                        locale={locale}
+                        onReanalyze={handleReanalyze}
+                        onViewCredits={handleViewCredits}
+                      />
+                    ) : (
+                      <LazyAiProposalTray
+                        extraction={null}
+                        isAnalyzing={false}
+                        thinkingState="idle"
+                        quotaError={quotaError}
+                        errorMessage={aiError}
+                        aiEnabled={activeNote.aiEnabled}
+                        locale={locale}
+                        onReanalyze={handleReanalyze}
+                        onViewCredits={handleViewCredits}
+                      />
+                    )}
                   </Suspense>
                 ) : null
               ) : (
                 <>
                   <Suspense fallback={null}>
-                    <LazyAiProposalTray
-                      extraction={trayResolvedAll ? null : extraction}
-                      isAnalyzing={isAnalyzing}
-                      thinkingState={isAnalyzing ? 'thinking' : 'idle'}
-                      quotaError={quotaError}
-                      errorMessage={aiError}
-                      aiEnabled={activeNote.aiEnabled}
-                      locale={locale}
-                      onAcceptTask={handleAcceptProposedTask}
-                      onAcceptEvent={handleAcceptProposedEvent}
-                      onAcceptInMind={handleAcceptProposedInMind}
-                      onAcceptAll={handleAcceptAllProposals}
-                      onDismissProposal={handleDismissProposal}
-                      onDismissAll={handleDismissAllProposals}
-                      onReanalyze={handleReanalyze}
-                      onHoverSourceQuote={handleProposalHoverSourceQuote}
-                    />
+                    {quotaError === 'INSUFFICIENT_CREDITS' ? (
+                      <AiProposalQuotaCreditsBridge
+                        extraction={trayResolvedAll ? null : extraction}
+                        isAnalyzing={isAnalyzing}
+                        thinkingState={isAnalyzing ? 'thinking' : 'idle'}
+                        quotaError={quotaError}
+                        errorMessage={aiError}
+                        aiEnabled={activeNote.aiEnabled}
+                        locale={locale}
+                        onAcceptTask={handleAcceptProposedTask}
+                        onAcceptEvent={handleAcceptProposedEvent}
+                        onAcceptInMind={handleAcceptProposedInMind}
+                        onAcceptAll={handleAcceptAllProposals}
+                        onDismissProposal={handleDismissProposal}
+                        onDismissAll={handleDismissAllProposals}
+                        onReanalyze={handleReanalyze}
+                        onViewCredits={handleViewCredits}
+                        onHoverSourceQuote={handleProposalHoverSourceQuote}
+                      />
+                    ) : (
+                      <LazyAiProposalTray
+                        extraction={trayResolvedAll ? null : extraction}
+                        isAnalyzing={isAnalyzing}
+                        thinkingState={isAnalyzing ? 'thinking' : 'idle'}
+                        quotaError={quotaError}
+                        errorMessage={aiError}
+                        aiEnabled={activeNote.aiEnabled}
+                        locale={locale}
+                        onAcceptTask={handleAcceptProposedTask}
+                        onAcceptEvent={handleAcceptProposedEvent}
+                        onAcceptInMind={handleAcceptProposedInMind}
+                        onAcceptAll={handleAcceptAllProposals}
+                        onDismissProposal={handleDismissProposal}
+                        onDismissAll={handleDismissAllProposals}
+                        onReanalyze={handleReanalyze}
+                        onViewCredits={handleViewCredits}
+                        onHoverSourceQuote={handleProposalHoverSourceQuote}
+                      />
+                    )}
                   </Suspense>
 
                   {!isAnalyzing &&
                   quotaError !== 'INSUFFICIENT_CREDITS' &&
                   aiError === null &&
-                  hasNoteExtractableContent(activeNote) &&
+                  hasNoteExtractableContent(activeNote, activeAttachments) &&
                   (trayResolvedAll ||
                     (extraction === null && activeNote.aiStatus === 'ready') ||
                     (extraction !== null && pendingProposalCount === 0 && !hasNoopTasksInTray)) ? (
@@ -1587,6 +1647,7 @@ function TasksSidePanelView({
 function TasksSidePanelStandalone(props: TasksSidePanelProps): ReactNode {
   const controller = useNoteAiOrchestrator({
     activeNote: props.activeNote,
+    attachments: props.activeAttachments,
     isOnline: props.isOnline,
     aiSyncMode: props.aiSyncMode,
     blurFlushSignal: props.blurFlushSignal,

@@ -91,18 +91,135 @@ export function isSafeWebPushEndpoint(rawEndpoint: string): boolean {
   return true;
 }
 
-export const PushSubscriptionInputSchema = z.object({
-  channelType: PushChannelTypeSchema.optional().default('web_push'),
-  endpoint: z
-    .string()
-    .trim()
-    .url()
-    .max(2_048)
-    .refine(isSafeWebPushEndpoint, 'Push endpoint must be a public HTTPS URL'),
-  p256dh: z.string().trim().min(16).max(512).nullable().optional(),
-  auth: z.string().trim().min(8).max(256).nullable().optional(),
-  userAgent: z.string().trim().max(512).nullable().optional(),
-});
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function decodeStrictBase64Url(raw: string): Uint8Array | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !BASE64URL_PATTERN.test(trimmed)) {
+    return null;
+  }
+
+  const firstPad = trimmed.indexOf('=');
+  let unpadded = trimmed;
+  if (firstPad !== -1) {
+    if (trimmed.length % 4 !== 0) {
+      return null;
+    }
+    const padLen = trimmed.length - firstPad;
+    if (padLen > 2 || trimmed.slice(firstPad) !== '='.repeat(padLen)) {
+      return null;
+    }
+    unpadded = trimmed.slice(0, firstPad);
+    if ((4 - (unpadded.length % 4)) % 4 !== padLen) {
+      return null;
+    }
+  }
+
+  if (unpadded.length % 4 === 1) {
+    return null;
+  }
+
+  const byteLen = Math.floor((unpadded.length * 3) / 4);
+  const out = new Uint8Array(byteLen);
+  let outIdx = 0;
+
+  for (let i = 0; i < unpadded.length; i += 4) {
+    const c0 = BASE64URL_ALPHABET.indexOf(unpadded.charAt(i));
+    const c1 = BASE64URL_ALPHABET.indexOf(unpadded.charAt(i + 1));
+    const has2 = i + 2 < unpadded.length;
+    const has3 = i + 3 < unpadded.length;
+    const c2 = has2 ? BASE64URL_ALPHABET.indexOf(unpadded.charAt(i + 2)) : 0;
+    const c3 = has3 ? BASE64URL_ALPHABET.indexOf(unpadded.charAt(i + 3)) : 0;
+
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+      return null;
+    }
+
+    if (!has2 && (c1 & 0x0f) !== 0) {
+      return null;
+    }
+    if (has2 && !has3 && (c2 & 0x03) !== 0) {
+      return null;
+    }
+
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    out[outIdx] = (triple >>> 16) & 0xff;
+    outIdx += 1;
+    if (has2) {
+      out[outIdx] = (triple >>> 8) & 0xff;
+      outIdx += 1;
+    }
+    if (has3) {
+      out[outIdx] = triple & 0xff;
+      outIdx += 1;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Validates that a Web Push `p256dh` public key is a base64url-encoded 65-byte
+ * uncompressed P-256 public key starting with `0x04`.
+ */
+export function isValidWebPushP256dhKey(raw: string): boolean {
+  const bytes = decodeStrictBase64Url(raw);
+  return bytes !== null && bytes.length === 65 && bytes[0] === 0x04;
+}
+
+/**
+ * Validates that a Web Push `auth` secret is a base64url-encoded 16-byte value.
+ */
+export function isValidWebPushAuthSecret(raw: string): boolean {
+  const bytes = decodeStrictBase64Url(raw);
+  return bytes !== null && bytes.length === 16;
+}
+
+export const PushSubscriptionInputSchema = z
+  .object({
+    channelType: PushChannelTypeSchema.optional().default('web_push'),
+    endpoint: z
+      .string()
+      .trim()
+      .url()
+      .max(2_048)
+      .refine(isSafeWebPushEndpoint, 'Push endpoint must be a public HTTPS URL'),
+    p256dh: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .refine(
+        isValidWebPushP256dhKey,
+        'p256dh must be a base64url-encoded 65-byte uncompressed P-256 public key (0x04 prefix)',
+      )
+      .nullable()
+      .optional(),
+    auth: z
+      .string()
+      .trim()
+      .min(1)
+      .max(256)
+      .refine(isValidWebPushAuthSecret, 'auth must be a base64url-encoded 16-byte secret')
+      .nullable()
+      .optional(),
+    userAgent: z.string().trim().max(512).nullable().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.channelType === 'web_push') {
+      const hasP256dh = typeof data.p256dh === 'string';
+      const hasAuth = typeof data.auth === 'string';
+      if (hasP256dh !== hasAuth) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: hasP256dh ? ['auth'] : ['p256dh'],
+          message:
+            'Web Push subscriptions supplying encryption keys must include both p256dh and auth',
+        });
+      }
+    }
+  });
 export type PushSubscriptionInput = z.infer<typeof PushSubscriptionInputSchema>;
 
 export const PushSubscriptionSummarySchema = z.object({

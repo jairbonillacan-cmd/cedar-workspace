@@ -38,6 +38,7 @@ import {
   useState,
 } from 'react';
 import { isReduceMotionPreferred, morphListItemMotion } from '../../components/morph-motion';
+import { useOptionalRouter } from '../../lib/router';
 import './AiFeatures.css';
 
 export type ProposalKind = 'task' | 'event' | 'in_mind';
@@ -54,6 +55,7 @@ export interface AiProposalTrayProps {
   readonly isAnalyzing?: boolean;
   readonly thinkingState?: ThinkingState;
   readonly quotaError?: ApiErrorCode | null;
+  readonly creditsResetAt?: string | null;
   readonly errorMessage?: string | null;
   readonly aiEnabled?: boolean;
   readonly locale?: SupportedLocale;
@@ -65,6 +67,7 @@ export interface AiProposalTrayProps {
   readonly onDismissProposal?: (kind: ProposalKind, index: number, sourceQuote: string) => void;
   readonly onDismissAll?: () => void;
   readonly onReanalyze?: () => void;
+  readonly onViewCredits?: () => void;
   readonly onHoverSourceQuote?: (quote: string | null) => void;
   readonly className?: string;
 }
@@ -196,11 +199,32 @@ function resolveProposalQuote(
   return fallbackTitle.trim();
 }
 
+function formatQuotaResetHint(
+  iso: string | null | undefined,
+  locale: SupportedLocale,
+): string | null {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const formatted = new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'short',
+  })
+    .format(date)
+    .replace(/\.$/, '');
+  return locale === 'en' ? `Resets ${formatted}` : `Se renuevan el ${formatted}`;
+}
+
 export function AiProposalTray({
   extraction,
   isAnalyzing = false,
   thinkingState,
   quotaError = null,
+  creditsResetAt = null,
   errorMessage = null,
   aiEnabled = false,
   locale = 'es',
@@ -212,10 +236,12 @@ export function AiProposalTray({
   onDismissProposal,
   onDismissAll,
   onReanalyze,
+  onViewCredits,
   onHoverSourceQuote,
   className,
 }: AiProposalTrayProps): ReactNode {
   const headingId = useId();
+  const router = useOptionalRouter();
   const referenceNow = useMemo(() => now ?? new Date(), [now]);
   const reduceMotionConfig = useReducedMotionConfig();
   const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
@@ -272,6 +298,7 @@ export function AiProposalTray({
             analyzingLabel: 'Analyzing note…',
             reconcilingLabel: 'Reconciling changes…',
             quotaNotice: 'No AI credits available. Your note was saved without AI processing.',
+            viewCreditsLabel: 'View credits',
             retryLabel: 'Retry',
             conflictLabel: 'Schedule conflict',
             useAlternativeSlot: (range: string) => `Use ${range}`,
@@ -302,6 +329,7 @@ export function AiProposalTray({
             analyzingLabel: 'Analizando nota…',
             reconcilingLabel: 'Reconciliando cambios…',
             quotaNotice: 'Sin créditos de IA disponibles. Tu nota se guardó sin cambios.',
+            viewCreditsLabel: 'Ver créditos',
             retryLabel: 'Reintentar',
             conflictLabel: 'Conflicto de horario',
             useAlternativeSlot: (range: string) => `Usar ${range}`,
@@ -627,6 +655,17 @@ export function AiProposalTray({
   ]);
 
   const isQuotaBlocked = quotaError === 'INSUFFICIENT_CREDITS';
+  const quotaResetHint = useMemo(
+    () => (isQuotaBlocked ? formatQuotaResetHint(creditsResetAt, locale) : null),
+    [creditsResetAt, isQuotaBlocked, locale],
+  );
+  const handleViewCredits = useCallback(() => {
+    if (onViewCredits) {
+      onViewCredits();
+      return;
+    }
+    router?.push('/settings', { query: { tab: 'credits' } });
+  }, [onViewCredits, router]);
   const trimmedErrorMessage = errorMessage?.trim() ?? '';
   const hasRemoteError = !isQuotaBlocked && trimmedErrorMessage.length > 0;
   const activeThinkingState: ThinkingState = thinkingState ?? (isAnalyzing ? 'thinking' : 'idle');
@@ -718,7 +757,22 @@ export function AiProposalTray({
             aria-hidden="true"
             className="cedar-ai-tray__quota-icon"
           />
-          <span className="cedar-ai-tray__quota-text">{copy.quotaNotice}</span>
+          <div className="cedar-ai-tray__quota-body">
+            <span className="cedar-ai-tray__quota-text">{copy.quotaNotice}</span>
+            {quotaResetHint ? (
+              <span className="cedar-ai-tray__quota-reset" data-testid="ai-quota-reset-hint">
+                {quotaResetHint}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              data-testid="ai-quota-view-credits-btn"
+              className="cedar-ai-tray__quota-cta cedar-pressable"
+              onClick={handleViewCredits}
+            >
+              {copy.viewCreditsLabel}
+            </button>
+          </div>
         </output>
       ) : null}
 

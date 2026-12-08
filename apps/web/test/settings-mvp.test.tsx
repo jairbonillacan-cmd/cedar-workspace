@@ -9,7 +9,7 @@ import {
 } from '@cedar/api-client';
 import type { AccountExportBundle, CreditSummary } from '@cedar/domain';
 import { InMemorySyncStorage } from '@cedar/sync-core';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CalendarWorkspace } from '../src/features/calendar';
@@ -24,6 +24,10 @@ import {
   unsubscribeBrowserWebPush,
   urlBase64ToUint8Array,
 } from '../src/lib/push-notifications';
+import {
+  type BeforeInstallPromptEvent,
+  resetPwaInstallPromptForTests,
+} from '../src/lib/pwa-install';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 
@@ -102,6 +106,18 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json' },
+  });
+}
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') {
+    return blob.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read Blob'));
+    reader.readAsText(blob, 'utf-8');
   });
 }
 
@@ -379,12 +395,14 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
     window.localStorage.clear();
     installMatchMediaMock();
     clearFakePushBrowserEnvironment();
+    resetPwaInstallPromptForTests();
     resetWebClients();
   });
 
   afterEach(() => {
     cleanup();
     clearFakePushBrowserEnvironment();
+    resetPwaInstallPromptForTests();
     resetWebClients();
     vi.restoreAllMocks();
   });
@@ -1258,6 +1276,512 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
       expect(screen.getByText('Calendario actualizado correctamente.')).toBeInTheDocument();
       expect(listConnectionsCalls).toBeGreaterThan(beforeRefreshCalls);
     });
+  });
+
+  it('exports authenticated account data as a structured UTF-8 Markdown bundle with deferred 1000ms ObjectURL revoke (PRD RF-22)', async () => {
+    const richBundle: AccountExportBundle = {
+      ...SAMPLE_EXPORT_BUNDLE,
+      notes: [
+        {
+          id: 'note-md-1',
+          userId: SAMPLE_USER.id,
+          title: 'Plan semanal de producto',
+          body: 'Revisar arquitectura y métricas de latencia.',
+          transcript: 'Recordar confirmar la reunión con diseño el jueves.',
+          summary: null,
+          captureType: 'voice',
+          aiEnabled: true,
+          aiStatus: 'ready',
+          aiErrorCode: null,
+          conflictCopyBody: null,
+          pinned: true,
+          archived: false,
+          tagSlugs: ['producto', 'arquitectura'],
+          version: 1,
+          syncSeq: 1,
+          createdAt: '2026-12-06T09:00:00.000Z',
+          updatedAt: '2026-12-07T14:00:00.000Z',
+          deletedAt: null,
+        },
+      ],
+      tasks: [
+        {
+          id: 'task-md-1',
+          userId: SAMPLE_USER.id,
+          title: 'Publicar versión beta',
+          description: 'Verificar bundle sin Radix en Settings.',
+          status: 'todo',
+          priority: 'high',
+          dueAt: '2026-12-10T18:00:00.000Z',
+          scheduledStartAt: null,
+          scheduledEndAt: null,
+          estimatedMinutes: 45,
+          sourceNoteId: 'note-md-1',
+          sourceQuote: null,
+          embeddedNote: null,
+          sortOrder: 0,
+          completedAt: null,
+          subtasks: [
+            {
+              id: 'sub-1',
+              taskId: 'task-md-1',
+              userId: SAMPLE_USER.id,
+              title: 'Ejecutar pruebas unitarias',
+              completed: true,
+              sortOrder: 0,
+              version: 1,
+              syncSeq: 1,
+              createdAt: '2026-12-07T10:00:00.000Z',
+              updatedAt: '2026-12-07T10:00:00.000Z',
+              deletedAt: null,
+            },
+            {
+              id: 'sub-2',
+              taskId: 'task-md-1',
+              userId: SAMPLE_USER.id,
+              title: 'Revisar changelog',
+              completed: false,
+              sortOrder: 1,
+              version: 1,
+              syncSeq: 2,
+              createdAt: '2026-12-07T10:00:00.000Z',
+              updatedAt: '2026-12-07T10:00:00.000Z',
+              deletedAt: null,
+            },
+          ],
+          version: 1,
+          syncSeq: 1,
+          createdAt: '2026-12-07T09:00:00.000Z',
+          updatedAt: '2026-12-07T09:30:00.000Z',
+          deletedAt: null,
+        },
+        {
+          id: 'task-md-2',
+          userId: SAMPLE_USER.id,
+          title: 'Configurar dominio',
+          description: null,
+          status: 'done',
+          priority: 'low',
+          dueAt: null,
+          scheduledStartAt: null,
+          scheduledEndAt: null,
+          estimatedMinutes: null,
+          sourceNoteId: null,
+          sourceQuote: null,
+          embeddedNote: null,
+          sortOrder: 1,
+          completedAt: '2026-12-07T12:00:00.000Z',
+          subtasks: [],
+          version: 1,
+          syncSeq: 2,
+          createdAt: '2026-12-06T09:00:00.000Z',
+          updatedAt: '2026-12-07T12:00:00.000Z',
+          deletedAt: null,
+        },
+      ],
+      calendarEvents: [
+        {
+          id: 'evt-md-1',
+          userId: SAMPLE_USER.id,
+          title: 'Revisión de diseño',
+          description: 'Repasar tokens de sombra y motion.',
+          startAt: '2026-12-11T16:00:00.000Z',
+          endAt: '2026-12-11T17:00:00.000Z',
+          allDay: false,
+          timezone: 'America/Mexico_City',
+          location: 'Sala norte',
+          status: 'confirmed',
+          syncStatus: 'local_only',
+          providerId: null,
+          externalCalendarId: null,
+          externalEventId: null,
+          externalEtag: null,
+          recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH',
+          sourceNoteId: 'note-md-1',
+          sourceQuote: null,
+          reminderMinutesBefore: 15,
+          version: 1,
+          syncSeq: 1,
+          createdAt: '2026-12-07T10:00:00.000Z',
+          updatedAt: '2026-12-07T10:00:00.000Z',
+          deletedAt: null,
+        },
+      ],
+      inMindItems: [
+        {
+          id: 'inmind-md-1',
+          userId: SAMPLE_USER.id,
+          title: 'Planear escapada a la montaña',
+          context: 'Buscar cabaña para febrero',
+          status: 'active',
+          nudgeIntervalDays: 5,
+          nextNudgeAt: '2026-12-12T10:00:00.000Z',
+          nudgeCount: 1,
+          ignoredNudgeCount: 0,
+          sourceNoteId: null,
+          sourceQuote: null,
+          version: 1,
+          syncSeq: 1,
+          createdAt: '2026-12-07T08:00:00.000Z',
+          updatedAt: '2026-12-07T08:00:00.000Z',
+          deletedAt: null,
+        },
+      ],
+    };
+
+    let capturedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:cedar-markdown-export-url';
+    });
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlSpy,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlSpy,
+    });
+
+    const clickedDownloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/account/export') && method === 'GET') {
+        return jsonResponse(richBundle);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings',
+      children: <SettingsView />,
+    });
+
+    const privacyCard = await screen.findByTestId('settings-account-privacy-card');
+    const mdButton = within(privacyCard).getByTestId('settings-export-markdown');
+    expect(mdButton).toHaveTextContent('Exportar Markdown (.md)');
+
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    fireEvent.click(mdButton);
+
+    await waitFor(
+      () => {
+        expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+        expect(clickedDownloads).toHaveLength(1);
+        expect(clickedDownloads[0]).toMatch(/^cedar-export-\d{4}-\d{2}-\d{2}\.md$/);
+        expect(
+          within(privacyCard).getByText('Copia de tus datos descargada en formato Markdown.'),
+        ).toBeInTheDocument();
+      },
+      { timeout: 2_500 },
+    );
+
+    expect(capturedBlob).not.toBeNull();
+    expect((capturedBlob as Blob | null)?.type).toBe('text/markdown;charset=utf-8');
+    const markdownText = await readBlobText(capturedBlob as unknown as Blob);
+
+    expect(markdownText).toContain('# Cedar Workspace — Export');
+    expect(markdownText).toContain('America/Mexico_City');
+    expect(markdownText).toContain('## Notas');
+    expect(markdownText).toContain('### Plan semanal de producto');
+    expect(markdownText).toContain('#producto #arquitectura');
+    expect(markdownText).toContain('Revisar arquitectura y métricas de latencia.');
+    expect(markdownText).toContain('#### Transcripción de voz');
+    expect(markdownText).toContain('Recordar confirmar la reunión con diseño el jueves.');
+    expect(markdownText).toContain('## Tareas');
+    expect(markdownText).toContain('- [ ] Publicar versión beta');
+    expect(markdownText).toContain('Prioridad: Alta');
+    expect(markdownText).toContain('2026-12-10T18:00:00.000Z');
+    expect(markdownText).toContain('  - [x] Ejecutar pruebas unitarias');
+    expect(markdownText).toContain('  - [ ] Revisar changelog');
+    expect(markdownText).toContain('- [x] Configurar dominio');
+    expect(markdownText).toContain('## Eventos');
+    expect(markdownText).toContain('- **Revisión de diseño**');
+    expect(markdownText).toContain('Ubicación: Sala norte');
+    expect(markdownText).toContain('Recurrencia: FREQ=WEEKLY;BYDAY=TH');
+    expect(markdownText).toContain('Notas: Repasar tokens de sombra y motion.');
+    expect(markdownText).toContain('## En mente');
+    expect(markdownText).toContain('- **Planear escapada a la montaña** (Activo)');
+    expect(markdownText).toContain('Buscar cabaña para febrero');
+
+    const deferredRevokeCall = setTimeoutSpy.mock.calls.find((call) => call[1] === 1_000);
+    expect(deferredRevokeCall).toBeDefined();
+    (deferredRevokeCall?.[0] as (() => void) | undefined)?.();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:cedar-markdown-export-url');
+
+    setTimeoutSpy.mockRestore();
+    anchorClickSpy.mockRestore();
+  });
+
+  it('exports local workspace data cleanly as Markdown in guest mode without calling the API', async () => {
+    window.localStorage.setItem(
+      'cedar-workspace-tasks-v1:local',
+      JSON.stringify([
+        {
+          id: 'local-task-1',
+          noteId: null,
+          title: 'Comprar café en grano',
+          description: 'Tueste medio',
+          status: 'pending',
+          priority: 'medium',
+          dueLabel: 'Mañana',
+          dueTime: '09:00',
+          subtasks: [{ id: 'local-sub-1', title: 'Revisar molino', completed: true }],
+          createdAt: '2026-12-07T08:00:00.000Z',
+          updatedAt: '2026-12-07T08:00:00.000Z',
+        },
+      ]),
+    );
+    window.localStorage.setItem(
+      'cedar-workspace-events-v1:local',
+      JSON.stringify([
+        {
+          id: 'local-evt-1',
+          title: 'Dentista',
+          dateIso: '2026-12-12',
+          startHour: 11,
+          startMinute: 30,
+          durationMinutes: 45,
+          location: 'Clínica central',
+          notes: 'Llegar 10 minutos antes',
+          createdAt: '2026-12-07T08:00:00.000Z',
+          updatedAt: '2026-12-07T08:00:00.000Z',
+        },
+      ]),
+    );
+    window.localStorage.setItem(
+      'cedar-workspace-inmind-v1:local',
+      JSON.stringify([
+        {
+          id: 'local-inmind-1',
+          title: 'Leer libro de arquitectura',
+          context: 'Edición revisada',
+          status: 'snoozed',
+          nudgeIntervalDays: 3,
+          nextNudgeAt: null,
+          nudgeCount: 0,
+          ignoredNudgeCount: 0,
+          sourceNoteId: null,
+          sourceQuote: null,
+          createdAt: '2026-12-07T08:00:00.000Z',
+          updatedAt: '2026-12-07T08:00:00.000Z',
+        },
+      ]),
+    );
+
+    let capturedBlob: Blob | null = null;
+    let exportEndpointCalled = false;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((blob: Blob) => {
+        capturedBlob = blob;
+        return 'blob:cedar-guest-md-url';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      if (url.includes('/v1/account/export')) {
+        exportEndpointCalled = true;
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { syncEngine } = renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings',
+      children: <SettingsView />,
+    });
+
+    await syncEngine.saveNoteLocal({
+      id: 'local-note-1',
+      title: 'Idea local offline',
+      body: 'Apunte rápido sin cuenta.',
+      tagSlugs: ['personal'],
+    });
+
+    const mdButton = await screen.findByTestId('settings-export-markdown');
+    fireEvent.click(mdButton);
+
+    await waitFor(() => {
+      expect(capturedBlob).not.toBeNull();
+    });
+
+    expect(exportEndpointCalled).toBe(false);
+    const markdownText = await readBlobText(capturedBlob as unknown as Blob);
+    expect(markdownText).toContain('# Cedar Workspace — Export');
+    expect(markdownText).toContain('### Idea local offline');
+    expect(markdownText).toContain('#personal');
+    expect(markdownText).toContain('- [ ] Comprar café en grano');
+    expect(markdownText).toContain('  - [x] Revisar molino');
+    expect(markdownText).toContain('- **Dentista** — 2026-12-12 11:30–12:15');
+    expect(markdownText).toContain('- **Leer libro de arquitectura** (Pospuesto)');
+
+    anchorClickSpy.mockRestore();
+  });
+
+  it('shows PWA install CTA when beforeinstallprompt fires, invokes promptInstall, and reflects dismissed/accepted states', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    const notifCard = await screen.findByTestId('settings-notifications-card');
+    expect(within(notifCard).queryByTestId('settings-pwa-install-row')).not.toBeInTheDocument();
+    expect(within(notifCard).queryByTestId('settings-pwa-installed-badge')).not.toBeInTheDocument();
+
+    // 1. Fire beforeinstallprompt -> dismissed flow
+    const dismissedPromptSpy = vi.fn(async () => undefined);
+    const dismissedEvent = new Event('beforeinstallprompt', {
+      cancelable: true,
+    }) as BeforeInstallPromptEvent;
+    Object.defineProperty(dismissedEvent, 'prompt', { value: dismissedPromptSpy });
+    Object.defineProperty(dismissedEvent, 'userChoice', {
+      value: Promise.resolve({ outcome: 'dismissed' as const, platform: 'web' }),
+    });
+
+    act(() => {
+      window.dispatchEvent(dismissedEvent);
+    });
+
+    const installRow = await within(notifCard).findByTestId('settings-pwa-install-row');
+    expect(installRow).toHaveTextContent('Instalar aplicación');
+    expect(installRow).toHaveTextContent('Acceso rápido offline desde tu pantalla de inicio');
+
+    fireEvent.click(within(installRow).getByTestId('settings-pwa-install-btn'));
+
+    await waitFor(() => {
+      expect(dismissedPromptSpy).toHaveBeenCalledTimes(1);
+      expect(within(notifCard).getByTestId('settings-pwa-install-feedback')).toHaveTextContent(
+        'Instalación cancelada',
+      );
+      expect(within(notifCard).queryByTestId('settings-pwa-install-row')).not.toBeInTheDocument();
+    });
+
+    // 2. Fire second beforeinstallprompt -> accepted flow + installed badge
+    const acceptedPromptSpy = vi.fn(async () => undefined);
+    const acceptedEvent = new Event('beforeinstallprompt', {
+      cancelable: true,
+    }) as BeforeInstallPromptEvent;
+    Object.defineProperty(acceptedEvent, 'prompt', { value: acceptedPromptSpy });
+    Object.defineProperty(acceptedEvent, 'userChoice', {
+      value: Promise.resolve({ outcome: 'accepted' as const, platform: 'web' }),
+    });
+
+    act(() => {
+      window.dispatchEvent(acceptedEvent);
+    });
+
+    const secondInstallBtn = await within(notifCard).findByTestId('settings-pwa-install-btn');
+    fireEvent.click(secondInstallBtn);
+
+    await waitFor(() => {
+      expect(acceptedPromptSpy).toHaveBeenCalledTimes(1);
+      expect(within(notifCard).getByTestId('settings-pwa-installed-badge')).toHaveTextContent(
+        'App instalada',
+      );
+      expect(within(notifCard).getByTestId('settings-pwa-install-feedback')).toHaveTextContent(
+        'Aplicación instalada en este dispositivo.',
+      );
+    });
+  });
+
+  it('hydrates AppearancePopover and TimePickerPopover lazily on click in SettingsPreferencesTab', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      if (url.includes('/v1/notifications/preferences')) {
+        return jsonResponse(SAMPLE_PREFS);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    // Initially neither popover dialog nor clock dial is mounted in the DOM
+    const appearanceBtn = await screen.findByRole('button', { name: 'Personalizar apariencia' });
+    expect(appearanceBtn).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(appearanceBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('dialog', { name: 'Apariencia' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('time-clock-dial')).not.toBeInTheDocument();
+
+    // Pointer enter prewarms and click hydrates + opens AppearancePopover immediately
+    fireEvent.pointerEnter(appearanceBtn);
+    fireEvent.click(appearanceBtn);
+    expect(await screen.findByRole('button', { name: 'Amplio' })).toBeInTheDocument();
+    expect(appearanceBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Close AppearancePopover before hydrating TimePickerPopover
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar apariencia' }));
+    await waitFor(() => {
+      expect(appearanceBtn).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    // Quiet Hours trigger starts as a plain button and hydrates TimePickerPopover immediately on click
+    const notifCard = screen.getByTestId('settings-notifications-card');
+    const startTrigger = within(notifCard).getByLabelText(/Inicio/);
+    expect(startTrigger).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(startTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.focus(startTrigger);
+    fireEvent.click(startTrigger);
+
+    const dial = await screen.findByTestId('time-clock-dial');
+    expect(dial).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Hora' })).toHaveAttribute('aria-valuenow', '22');
   });
 });
 

@@ -43,6 +43,7 @@ import {
   useOfflineEntityQueueSnapshot,
 } from '../lib/offline-entity-queue-meta';
 import { type AppRoute, Link } from '../lib/router';
+import { isEditableElement, isRecord } from '../lib/runtime-utils';
 import { useNavStyle } from '../lib/theme';
 import { CedarMark } from './CedarMark';
 import type { NotificationsRemoteSnapshot } from './NotificationsPopover';
@@ -108,15 +109,14 @@ function readGuestInMindUnreadCount(): number {
     }
     let count = 0;
     for (const entry of parsed) {
-      if (typeof entry !== 'object' || entry === null) {
+      if (!isRecord(entry)) {
         continue;
       }
-      const record = entry as Record<string, unknown>;
-      const title = typeof record.title === 'string' ? record.title.trim() : '';
+      const title = typeof entry.title === 'string' ? entry.title.trim() : '';
       if (title.length === 0) {
         continue;
       }
-      const status = typeof record.status === 'string' ? record.status : 'active';
+      const status = typeof entry.status === 'string' ? entry.status : 'active';
       if (status === 'proposed' || status === 'active') {
         count += 1;
       }
@@ -346,27 +346,6 @@ function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [onToggle]);
-}
-
-function isEditableElement(target: EventTarget | Element | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-    return true;
-  }
-  if (target.isContentEditable) {
-    return true;
-  }
-  if (target.getAttribute('role') === 'textbox') {
-    return true;
-  }
-  return Boolean(
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
-    ),
-  );
 }
 
 function hasOpenDialog(): boolean {
@@ -953,6 +932,12 @@ export function AppShell({ children, appName, className }: AppShellProps): React
 
   const isEditorial = navStyle === 'editorial';
   const isCompactRail = navStyle === 'compact';
+
+  useEffect(() => {
+    if (navStyle === 'editorial') {
+      void import('./AppShellEditorial.css');
+    }
+  }, [navStyle]);
 
   const openPalette = useCallback(() => {
     setActiveOverlay(null);

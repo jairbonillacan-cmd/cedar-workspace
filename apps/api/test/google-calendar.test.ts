@@ -2401,4 +2401,330 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
     expect(events.map((e) => e.title)).toEqual(['Sprint Planning']);
     expect(events[0]?.externalCalendarId).toBe('work@group.calendar.google.com');
   });
+
+  it('validates X-Goog-Resource-Id on webhooks, flushes failed local deletes/upserts before pull, and guards syncToken persistence with optimistic updated_at', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-hardening', 'hardening@cedar.local');
+
+    const channelSecret = 'wh-resource-secret-987';
+    const tokenHash = await hashChannelToken(channelSecret, TEST_TOKEN_KEY);
+    const encAccess = await encryptSecretToken('access-hardening', TEST_TOKEN_KEY);
+    const encRefresh = await encryptSecretToken('refresh-hardening', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiresLater = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id, calendar_name,
+           access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           sync_token, watch_channel_id, watch_resource_id, watch_channel_token_hash,
+           watch_expires_at, status, created_at, updated_at
+         ) VALUES (
+           'conn-hard-1', 'user-hardening', 'google', 'primary', 'Primary',
+           ?, ?, ?, 'tok-initial', 'chan-hard-1', 'res-expected-1', ?, ?, 'active', ?, ?
+         )`,
+      )
+      .bind(encAccess, encRefresh, expiresLater, tokenHash, expiresLater, nowIso, nowIso)
+      .run();
+
+    // Seed a locally deleted event whose remote delete failed previously ('failed')
+    // AND a locally created event with sync_status = 'pending_push'
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, connection_id, title, start_at, end_at, all_day, timezone,
+           status, sync_status, provider_id, external_calendar_id, external_event_id,
+           external_etag, version, sync_seq, created_at, updated_at, deleted_at
+         ) VALUES
+           ('evt-del-retry', 'user-hardening', 'conn-hard-1', 'Deleted Locally',
+            '2026-12-12T10:00:00.000Z', '2026-12-12T11:00:00.000Z', 0, 'UTC',
+            'confirmed', 'failed', 'google', 'primary', 'g-del-1', '"e-del-1"', 2, 1, ?, ?, ?),
+           ('evt-upsert-retry', 'user-hardening', 'conn-hard-1', 'Pending Push Event',
+            '2026-12-12T12:00:00.000Z', '2026-12-12T13:00:00.000Z', 0, 'UTC',
+            'confirmed', 'pending_push', NULL, NULL, NULL, NULL, 1, 2, ?, ?, NULL)`,
+      )
+      .bind(nowIso, nowIso, nowIso, nowIso, nowIso)
+      .run();
+
+    const callOrder: string[] = [];
+    h.setFetchHandler((call) => {
+      if (call.method === 'DELETE' && call.url.includes('/events/g-del-1')) {
+        callOrder.push('DELETE:g-del-1');
+        return new Response(null, { status: 204 });
+      }
+      if (call.method === 'POST' && call.url.includes('/calendars/primary/events')) {
+        callOrder.push('POST:upsert-retry');
+        return jsonResponse({ id: 'g-upsert-1', etag: '"e-up-1"', status: 'confirmed' });
+      }
+      if (call.method === 'GET' && call.url.includes('/calendars/primary/events')) {
+        callOrder.push('GET:pull');
+        return jsonResponse({
+          nextSyncToken: 'tok-after-flush',
+          items: [],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    // 1. Mismatched X-Goog-Resource-Id is ignored safely with 200 OK and synced: false
+    const mismatchRes = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+      headers: {
+        'X-Goog-Channel-Id': 'chan-hard-1',
+        'X-Goog-Channel-Token': channelSecret,
+        'X-Goog-Resource-State': 'exists',
+        'X-Goog-Resource-Id': 'res-stale-wrong',
+      },
+    });
+    expect(mismatchRes.status).toBe(200);
+    expect(await mismatchRes.json()).toMatchObject({
+      received: true,
+      synced: false,
+      connectionId: 'conn-hard-1',
+    });
+    expect(callOrder).toHaveLength(0);
+
+    // 2. Matching X-Goog-Resource-Id triggers sync: flushes failed delete & pending_push BEFORE GET pull!
+    const matchRes = await h.request('/api/calendar/webhooks/google-calendar', {
+      method: 'POST',
+      headers: {
+        'X-Goog-Channel-Id': 'chan-hard-1',
+        'X-Goog-Channel-Token': channelSecret,
+        'X-Goog-Resource-State': 'exists',
+        'X-Goog-Resource-Id': 'res-expected-1',
+      },
+    });
+    expect(matchRes.status).toBe(200);
+    expect(await matchRes.json()).toMatchObject({
+      received: true,
+      synced: true,
+      connectionId: 'conn-hard-1',
+    });
+    expect(callOrder.indexOf('DELETE:g-del-1')).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf('POST:upsert-retry')).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf('GET:pull')).toBeGreaterThan(callOrder.indexOf('DELETE:g-del-1'));
+    expect(callOrder.indexOf('GET:pull')).toBeGreaterThan(callOrder.indexOf('POST:upsert-retry'));
+
+    // Deleted tombstone remains deleted with sync_status='synced', pending_push is now synced
+    const delRow = await h.d1
+      .prepare('SELECT deleted_at, sync_status FROM calendar_events WHERE id = ?')
+      .bind('evt-del-retry')
+      .first<{ deleted_at: string | null; sync_status: string }>();
+    expect(delRow?.deleted_at).not.toBeNull();
+    expect(delRow?.sync_status).toBe('synced');
+
+    const upRow = await h.d1
+      .prepare('SELECT external_event_id, sync_status FROM calendar_events WHERE id = ?')
+      .bind('evt-upsert-retry')
+      .first<{ external_event_id: string | null; sync_status: string }>();
+    expect(upRow).toEqual({ external_event_id: 'g-upsert-1', sync_status: 'synced' });
+
+    // 3. Optimistic updated_at guard prevents stale syncToken overwrite when connection row changes concurrently
+    h.setFetchHandler(async (call) => {
+      if (call.method === 'GET' && call.url.includes('/events')) {
+        // Simulate concurrent calendar switch / token update advancing updated_at & clearing sync_token
+        await h.d1
+          .prepare(
+            `UPDATE calendar_connections
+             SET sync_token = NULL, updated_at = '2026-12-07T12:59:59.000Z'
+             WHERE id = 'conn-hard-1'`,
+          )
+          .run();
+        return jsonResponse({ nextSyncToken: 'stale-sync-token-must-not-win', items: [] });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    await h.createService().syncConnection('user-hardening', 'conn-hard-1');
+    const connAfterRace = await h.d1
+      .prepare('SELECT sync_token, updated_at FROM calendar_connections WHERE id = ?')
+      .bind('conn-hard-1')
+      .first<{ sync_token: string | null; updated_at: string }>();
+    expect(connAfterRace?.sync_token).toBeNull();
+    expect(connAfterRace?.updated_at).toBe('2026-12-07T12:59:59.000Z');
+  });
+
+  it('prevents duplicate rows on concurrent webhook pulls across both unique-indexed and non-unique schemas, refreshes expired token before stopWatch, and registers new watch before stopping old watch', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-watch-safe', 'watchsafe@cedar.local');
+
+    const encExpiredAccess = await encryptSecretToken('expired-access-tok', TEST_TOKEN_KEY);
+    const encRefresh = await encryptSecretToken('valid-refresh-tok', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiredAt = new Date(h.getNow().getTime() - 60_000).toISOString();
+    const watchLater = new Date(h.getNow().getTime() + 5 * 24 * 60 * 60 * 1000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id, calendar_name,
+           access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, watch_expires_at,
+           status, created_at, updated_at
+         ) VALUES (
+           'conn-ws-1', 'user-watch-safe', 'google', 'primary', 'Primary',
+           ?, ?, ?, 'old-chan-safe', 'old-res-safe', ?, 'active', ?, ?
+         )`,
+      )
+      .bind(encExpiredAccess, encRefresh, expiredAt, watchLater, nowIso, nowIso)
+      .run();
+
+    // 1. Concurrent duplicate webhook pull on unique-indexed schema -> single row, zero errors
+    let firstPullYielded = false;
+    h.setFetchHandler(async (call) => {
+      if (call.url.includes('oauth2.googleapis.com/token')) {
+        return jsonResponse({ access_token: 'fresh-access-tok', expires_in: 3600 });
+      }
+      if (call.method === 'GET' && call.url.includes('/events')) {
+        if (!firstPullYielded) {
+          firstPullYielded = true;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        return jsonResponse({
+          nextSyncToken: 'tok-dedup-1',
+          items: [
+            {
+              id: 'g-concurrent-evt-1',
+              etag: '"etag-c1"',
+              status: 'confirmed',
+              summary: 'Concurrent Webhook Event',
+              start: { dateTime: '2026-12-14T10:00:00Z' },
+              end: { dateTime: '2026-12-14T11:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const svc = h.createService();
+    await Promise.all([
+      svc.syncConnection('user-watch-safe', 'conn-ws-1'),
+      svc.syncConnection('user-watch-safe', 'conn-ws-1'),
+    ]);
+
+    const countUnique = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM calendar_events WHERE user_id = 'user-watch-safe' AND external_event_id = 'g-concurrent-evt-1'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(countUnique?.count ?? 0)).toBe(1);
+
+    // Also verify compatibility when the partial unique index does NOT exist (pre-existing D1 schema)
+    await h.d1.prepare('DROP INDEX IF EXISTS idx_calendar_events_user_conn_external_unique').run();
+    firstPullYielded = false;
+    h.setFetchHandler(async (call) => {
+      if (call.method === 'GET' && call.url.includes('/events')) {
+        if (!firstPullYielded) {
+          firstPullYielded = true;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        return jsonResponse({
+          nextSyncToken: 'tok-dedup-2',
+          items: [
+            {
+              id: 'g-concurrent-evt-2',
+              etag: '"etag-c2"',
+              status: 'confirmed',
+              summary: 'Pre-existing Schema Event',
+              start: { dateTime: '2026-12-15T10:00:00Z' },
+              end: { dateTime: '2026-12-15T11:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    await Promise.all([
+      svc.syncConnection('user-watch-safe', 'conn-ws-1'),
+      svc.syncConnection('user-watch-safe', 'conn-ws-1'),
+    ]);
+    const countPreExisting = await h.d1
+      .prepare(
+        `SELECT COUNT(*) AS count FROM calendar_events WHERE user_id = 'user-watch-safe' AND external_event_id = 'g-concurrent-evt-2'`,
+      )
+      .first<{ count: number }>();
+    expect(Number(countPreExisting?.count ?? 0)).toBe(1);
+
+    // 2. registerWatchChannel registers NEW watch FIRST; if /events/watch fails transiently, old watch is NOT stopped!
+    const watchEvents: string[] = [];
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/events/watch')) {
+        watchEvents.push('registerWatch:fail');
+        return jsonResponse({ error: { code: 500, message: 'transient' } }, 500);
+      }
+      if (call.url.endsWith('/channels/stop')) {
+        watchEvents.push('stopWatch');
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    await expect(svc.registerWatchChannel('user-watch-safe', 'conn-ws-1')).rejects.toThrow();
+    expect(watchEvents).toEqual(['registerWatch:fail']);
+    const unchangedWatch = await h.d1
+      .prepare('SELECT watch_channel_id, watch_resource_id FROM calendar_connections WHERE id = ?')
+      .bind('conn-ws-1')
+      .first<{ watch_channel_id: string; watch_resource_id: string }>();
+    expect(unchangedWatch).toEqual({
+      watch_channel_id: 'old-chan-safe',
+      watch_resource_id: 'old-res-safe',
+    });
+
+    // When /events/watch succeeds, registerWatch happens BEFORE stopWatch!
+    watchEvents.length = 0;
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/events/watch')) {
+        watchEvents.push('registerWatch:ok');
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'new-res-safe',
+          expiration: String(h.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      if (call.url.endsWith('/channels/stop')) {
+        watchEvents.push('stopWatch:old');
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    const regOk = await svc.registerWatchChannel('user-watch-safe', 'conn-ws-1');
+    expect(regOk.status).toBe('active');
+    expect(watchEvents).toEqual(['registerWatch:ok', 'stopWatch:old']);
+
+    // 3. disconnectConnection resolves a fresh access token before calling stopWatch when token is expired
+    await h.d1
+      .prepare(`UPDATE calendar_connections SET token_expires_at = ? WHERE id = 'conn-ws-1'`)
+      .bind(expiredAt)
+      .run();
+    const disconnectCalls: Array<{ step: string; authHeader: string | null }> = [];
+    h.setFetchHandler((call) => {
+      if (call.url.includes('oauth2.googleapis.com/token')) {
+        disconnectCalls.push({ step: 'refresh', authHeader: null });
+        return jsonResponse({ access_token: 'fresh-disconnect-access', expires_in: 3600 });
+      }
+      if (call.url.endsWith('/channels/stop')) {
+        disconnectCalls.push({
+          step: 'stopWatch',
+          authHeader: call.headers.get('authorization'),
+        });
+        return new Response(null, { status: 204 });
+      }
+      if (call.url.includes('oauth2.googleapis.com/revoke')) {
+        disconnectCalls.push({ step: 'revoke', authHeader: null });
+        return new Response(null, { status: 200 });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const disconnected = await svc.disconnectConnection('user-watch-safe', 'conn-ws-1');
+    expect(disconnected).toEqual({ disconnected: true, id: 'conn-ws-1', revoked: true });
+    expect(disconnectCalls[0]?.step).toBe('refresh');
+    expect(disconnectCalls[1]).toEqual({
+      step: 'stopWatch',
+      authHeader: 'Bearer fresh-disconnect-access',
+    });
+    expect(disconnectCalls[2]?.step).toBe('revoke');
+  });
 });

@@ -1,0 +1,643 @@
+@layer components {
+  /* ── Notes Switcher Popover / BottomSheet & NoteList ─────────── */
+  .cedar-notes-switcher-popover {
+    inline-size: min(24rem, calc(100vw - var(--space-8)));
+    padding: var(--space-3);
+  }
+
+  .cedar-notes-list {
+    display: flex;
+    flex-direction: column;
+    max-block-size: min(30rem, 68dvh);
+    min-inline-size: 0;
+    min-block-size: 0;
+    background-color: transparent;
+  }
+
+  .cedar-notes-list__header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-block-end: var(--space-3);
+  }
+
+  .cedar-notes-list__title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-notes-list__heading-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-notes-list__title {
+    margin: 0;
+    font-size: var(--text-lg);
+    line-height: var(--leading-lg);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
+
+  .cedar-notes-list__header-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.375rem;
+    block-size: 1.375rem;
+    padding-inline: 0.375rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  .cedar-notes-list__count-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .cedar-notes-list__new-btn {
+    flex-shrink: 0;
+  }
+
+  .cedar-notes-new-kbd {
+    margin-inline-start: var(--space-1);
+    background-color: color-mix(in srgb, var(--on-action-primary) 14%, transparent);
+    border-color: color-mix(in srgb, var(--on-action-primary) 32%, transparent);
+    color: var(--on-action-primary);
+  }
+
+  .cedar-notes-list__controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-notes-list__sort-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    padding: 0.125rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    margin-inline-start: auto;
+  }
+
+  .cedar-notes-list__sort-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline-start: 0.375rem;
+    padding-inline-end: 0.125rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .cedar-notes-list__sort-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 1.5rem;
+    padding: 0 0.5rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-notes-list__sort-btn[data-active="true"] {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .cedar-notes-list__sort-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-list__scroll {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding-inline-end: var(--space-0-5);
+  }
+
+  .cedar-notes-list__tag-filters {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-block: 0.0625rem;
+  }
+
+  .cedar-notes-list__tag-filters::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cedar-notes-list__tag-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.0625rem;
+    min-block-size: 1.625rem;
+    padding: 0 0.5625rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-notes-list__tag-filter-btn[data-active="true"] {
+    border-color: var(--action-primary);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+  }
+
+  .cedar-notes-list__tag-filter-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-list__item-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    margin-block-start: 0.125rem;
+  }
+
+  .cedar-notes-list__item-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    white-space: nowrap;
+  }
+
+  .cedar-notes-list__scope-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    margin: 0;
+    border: 0;
+    padding: var(--space-0-5);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    align-self: flex-start;
+  }
+
+  .cedar-notes-list__scope-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-block-size: 1.75rem;
+    padding: 0 0.6875rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-notes-list__scope-btn[data-active="true"] {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .cedar-notes-list__scope-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-list__scope-count {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+  }
+
+  .cedar-notes-list__items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cedar-notes-list__item {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    min-inline-size: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-input, 1rem);
+    padding: var(--space-0-5);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 56px;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-notes-list__item[data-active="true"] {
+    background-color: var(--bg-surface-low);
+  }
+
+  .cedar-notes-list__item[data-pinned="true"] {
+    background-color: color-mix(in srgb, var(--accent-soft) 42%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  }
+
+  .cedar-notes-list__item[data-pinned="true"][data-active="true"] {
+    background-color: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-surface-low));
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+  }
+
+  .cedar-notes-list__item[data-trashed="true"] {
+    background-color: var(--bg-surface-subtle);
+  }
+
+  .cedar-notes-list__item-btn {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    padding: var(--space-2) var(--space-3);
+    border: 0;
+    border-radius: var(--radius-control, 0.875rem);
+    background-color: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    text-align: start;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .cedar-notes-list__item-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .cedar-notes-list__item-body--trashed {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    padding: var(--space-2) var(--space-3);
+    color: var(--text-secondary);
+  }
+
+  .cedar-notes-list__restore-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-block-size: 1.875rem;
+    padding: 0 0.625rem;
+    margin-block-start: var(--space-1);
+    margin-inline-end: var(--space-1);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-notes-list__restore-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-list__item-actions {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    flex-shrink: 0;
+    margin-block-start: var(--space-1);
+  }
+
+  .cedar-notes-list__item-action,
+  .cedar-notes-list__item-delete {
+    flex-shrink: 0;
+    opacity: 0.72;
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-notes-list__item:focus-within .cedar-notes-list__item-action,
+  .cedar-notes-list__item:focus-within .cedar-notes-list__item-delete {
+    opacity: 1;
+  }
+
+  .cedar-notes-list__pin-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--accent);
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-notes-list__item-top {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-notes-list__item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .cedar-notes-list__item-btn[data-active="true"] .cedar-notes-list__item-icon {
+    color: var(--accent);
+  }
+
+  .cedar-notes-list__item-title {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
+
+  .cedar-notes-list__item-snippet {
+    display: block;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+  }
+
+  .cedar-notes-list__item-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    margin-block-start: var(--space-0-5);
+  }
+
+  .cedar-notes-list__item-date {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .cedar-notes-list__item-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .cedar-notes-list__item-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.25rem;
+    block-size: 1.25rem;
+    padding-inline: var(--space-1);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-high);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1;
+    color: var(--text-secondary);
+  }
+
+  .cedar-notes-list__skeletons {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+
+  .cedar-notes-list__skeleton-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-radius: var(--radius-input, 1rem);
+    background-color: var(--bg-surface-low);
+  }
+
+  .cedar-notes-list__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    padding: var(--space-6) var(--space-4);
+    text-align: center;
+  }
+
+  .cedar-notes-list__empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: var(--space-10);
+    block-size: var(--space-10);
+    border-radius: var(--radius-control, 0.875rem);
+    background-color: var(--bg-surface-low);
+    color: var(--text-muted);
+  }
+
+  .cedar-notes-list__empty-title {
+    margin: 0;
+    max-inline-size: 28ch;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  .cedar-notes-list__empty-body {
+    margin: 0 0 var(--space-2);
+    max-inline-size: 26ch;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+    text-wrap: pretty;
+  }
+
+  @media (pointer: coarse) {
+    .cedar-notes-list__scope-btn,
+    .cedar-notes-list__sort-btn,
+    .cedar-notes-list__tag-filter-btn,
+    .cedar-notes-list__restore-btn {
+      min-block-size: var(--tap-target-min);
+      min-inline-size: var(--tap-target-min);
+    }
+
+    .cedar-notes-list__item-action,
+    .cedar-notes-list__item-delete {
+      opacity: 0.72;
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-notes-list__tag-filter-btn:hover:not([data-active="true"]) {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .cedar-notes-list__scope-btn:hover:not([data-active="true"]),
+    .cedar-notes-list__sort-btn:hover:not([data-active="true"]) {
+      background-color: var(--bg-surface-high);
+      color: var(--text-primary);
+    }
+
+    .cedar-notes-list__restore-btn:hover {
+      background-color: var(--action-primary);
+      border-color: var(--action-primary);
+      color: var(--on-action-primary);
+    }
+
+    .cedar-notes-list__item-action,
+    .cedar-notes-list__item-delete {
+      opacity: 0;
+    }
+
+    .cedar-notes-list__item:hover .cedar-notes-list__item-action,
+    .cedar-notes-list__item:hover .cedar-notes-list__item-delete,
+    .cedar-notes-list__item:focus-within .cedar-notes-list__item-action,
+    .cedar-notes-list__item:focus-within .cedar-notes-list__item-delete {
+      opacity: 1;
+    }
+
+    .cedar-notes-list__item:has(.cedar-notes-list__item-actions):hover
+      .cedar-notes-list__pin-indicator,
+    .cedar-notes-list__item:has(.cedar-notes-list__item-actions):focus-within
+      .cedar-notes-list__pin-indicator {
+      opacity: 0;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .cedar-notes-list__tag-filter-btn,
+    .cedar-notes-list__item-tag,
+    .cedar-notes-list__sort-btn,
+    .cedar-notes-list__restore-btn {
+      border: 1px solid CanvasText;
+    }
+
+    .cedar-notes-list__item[data-pinned="true"],
+    .cedar-notes-list__tag-filter-btn[data-active="true"],
+    .cedar-notes-list__sort-btn[data-active="true"] {
+      border-color: Highlight;
+    }
+  }
+}
+
+[data-reduce-motion="true"] .cedar-notes-list__item,
+[data-reduce-motion="true"] .cedar-notes-list__item-action,
+[data-reduce-motion="true"] .cedar-notes-list__item-delete,
+[data-reduce-motion="true"] .cedar-notes-list__pin-indicator,
+[data-reduce-motion="true"] .cedar-notes-list__scope-btn,
+[data-reduce-motion="true"] .cedar-notes-list__sort-btn,
+[data-reduce-motion="true"] .cedar-notes-list__tag-filter-btn,
+[data-reduce-motion="true"] .cedar-notes-list__restore-btn {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-notes-list__item,
+  .cedar-notes-list__item-action,
+  .cedar-notes-list__item-delete,
+  .cedar-notes-list__pin-indicator,
+  .cedar-notes-list__scope-btn,
+  .cedar-notes-list__sort-btn,
+  .cedar-notes-list__tag-filter-btn,
+  .cedar-notes-list__restore-btn {
+    transition: none;
+  }
+}

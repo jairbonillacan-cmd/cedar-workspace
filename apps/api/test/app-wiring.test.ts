@@ -589,4 +589,117 @@ describe('Cedar API Wave 1 route wiring through createApp()', () => {
     expect(deleteRes.status).toBe(200);
     expect(deleteRes.headers.get('clear-site-data')).toContain('cookies');
   });
+
+  it('enforces per-user rate limiters on /v1/calendar/connections/* (20/min) and /v1/attachments/:id/content (120/min) and per-IP rate limiter on /api/calendar/google/callback (30/min)', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    let nowMs = Date.parse('2026-12-08T15:00:00.000Z');
+    const h = createHarness(openDbs, { now: () => new Date(nowMs) });
+
+    const user1 = await signUp(h, {
+      name: 'Rate One',
+      email: 'rate1@cedar.local',
+      password: 'CedarRatePassword123!',
+    });
+    const user2 = await signUp(h, {
+      name: 'Rate Two',
+      email: 'rate2@cedar.local',
+      password: 'CedarRatePassword123!',
+    });
+
+    // 1. /v1/calendar/connections/* — 20 req/min per user
+    for (let i = 0; i < 20; i += 1) {
+      const res = await h.request('/v1/calendar/connections', {
+        method: 'GET',
+        headers: { cookie: user1.cookie },
+      });
+      expect(res.status, `cal conn #${i + 1}`).toBe(200);
+    }
+    const throttledCalConn = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      headers: { cookie: user1.cookie },
+    });
+    expect(throttledCalConn.status).toBe(429);
+    expect(Number(throttledCalConn.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledCalConn.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // Different user is NOT throttled on /v1/calendar/connections/*
+    const user2CalConn = await h.request('/v1/calendar/connections', {
+      method: 'GET',
+      headers: { cookie: user2.cookie },
+    });
+    expect(user2CalConn.status).toBe(200);
+
+    // 2. /v1/attachments/:id/content — 120 req/min per user
+    for (let i = 0; i < 120; i += 1) {
+      const res = await h.request('/v1/attachments/missing-att/content', {
+        method: 'GET',
+        headers: { cookie: user1.cookie },
+      });
+      expect(res.status, `att content #${i + 1}`).toBe(404);
+    }
+    const throttledContent = await h.request('/v1/attachments/missing-att/content', {
+      method: 'GET',
+      headers: { cookie: user1.cookie },
+    });
+    expect(throttledContent.status).toBe(429);
+    expect(Number(throttledContent.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledContent.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // Different user is NOT throttled on /v1/attachments/:id/content
+    const user2Content = await h.request('/v1/attachments/missing-att/content', {
+      method: 'GET',
+      headers: { cookie: user2.cookie },
+    });
+    expect(user2Content.status).toBe(404);
+
+    // 3. Public /api/calendar/google/callback — 30 req/min per IP
+    for (let i = 0; i < 30; i += 1) {
+      const res = await h.request('/api/calendar/google/callback?error=access_denied', {
+        method: 'GET',
+        headers: { 'cf-connecting-ip': '203.0.113.44' },
+      });
+      expect(res.status, `oauth cb #${i + 1}`).toBe(302);
+    }
+    const throttledCallback = await h.request('/api/calendar/google/callback?error=access_denied', {
+      method: 'GET',
+      headers: { 'cf-connecting-ip': '203.0.113.44' },
+    });
+    expect(throttledCallback.status).toBe(429);
+    expect(Number(throttledCallback.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledCallback.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // Different IP is unaffected
+    const otherIpCallback = await h.request('/api/calendar/google/callback?error=access_denied', {
+      method: 'GET',
+      headers: { 'cf-connecting-ip': '203.0.113.55' },
+    });
+    expect(otherIpCallback.status).toBe(302);
+
+    // Advancing clock beyond 60s clears all three windows
+    nowMs += 61_000;
+    expect(
+      (
+        await h.request('/v1/calendar/connections', {
+          method: 'GET',
+          headers: { cookie: user1.cookie },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await h.request('/api/calendar/google/callback?error=access_denied', {
+          method: 'GET',
+          headers: { 'cf-connecting-ip': '203.0.113.44' },
+        })
+      ).status,
+    ).toBe(302);
+  });
 });

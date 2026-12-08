@@ -22,7 +22,7 @@
     align-items: center;
     text-align: center;
     gap: var(--space-3);
-    padding: var(--space-7) var(--space-6);
+    padding: var(--space-8) var(--space-6);
     border-radius: var(--radius-surface, 1.75rem);
     border: 1px solid var(--border-subtle);
     background-color: var(--bg-surface);

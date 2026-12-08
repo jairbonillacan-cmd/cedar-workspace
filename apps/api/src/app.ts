@@ -193,6 +193,18 @@ export function createApp(options: CreateAppOptions = {}) {
     now: nowMs,
     keyGenerator: (c) => `att-upload:${getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`,
   });
+  const attachmentContentRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 120,
+    now: nowMs,
+    keyGenerator: userRateKey('att-content'),
+  });
+  const calendarConnectionsRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 20,
+    now: nowMs,
+    keyGenerator: userRateKey('cal-connections'),
+  });
   const accountExportRateLimiter = createInMemoryRateLimiter({
     windowMs: ACCOUNT_EXPORT_RATE_LIMIT_WINDOW_MS,
     maxRequests: 5,
@@ -211,6 +223,12 @@ export function createApp(options: CreateAppOptions = {}) {
     now: nowMs,
     keyGenerator: (c) => `cal-webhook:${getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`,
   });
+  const calendarGoogleCallbackRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 30,
+    now: nowMs,
+    keyGenerator: (c) => `cal-oauth-cb:${getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`,
+  });
 
   // BetterAuth routes mounted at `/api/auth` so BetterAuth receives full `/api/auth/*` URLs
   app.use('/api/auth/*', authBodyLimit);
@@ -218,6 +236,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // Public Google Calendar OAuth callback & webhook routes (verified via HMAC state + nonce cookie / channel token)
   app.use('/api/calendar/*', publicCalendarBodyLimit);
+  app.use('/api/calendar/google/callback', calendarGoogleCallbackRateLimiter);
   app.use('/api/calendar/webhooks/google-calendar', calendarWebhookRateLimiter);
   app.route(
     '/api/calendar',
@@ -262,6 +281,8 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/v1/attachments/presign/*', presignRateLimiter);
   // Mounted before `app.route('/v1/attachments', ...)`: PUT /upload uses HMAC token auth, so limit by IP.
   app.put('/v1/attachments/:id/upload', attachmentUploadRateLimiter);
+  app.use('/v1/attachments/:id/content', attachmentContentRateLimiter);
+  app.use('/v1/calendar/connections/*', calendarConnectionsRateLimiter);
   app.use('/v1/account/export/*', accountExportRateLimiter);
   app.delete('/v1/account', accountDeleteRateLimiter);
   app.delete('/v1/account/', accountDeleteRateLimiter);

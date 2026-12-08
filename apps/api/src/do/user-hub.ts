@@ -7,8 +7,14 @@ import { processDueJobsForUser } from '../modules/notifications/service';
 const HUB_META_LAST_SEQ_KEY = 'last_seq';
 const LEGACY_META_LAST_SEQ_KEY = 'latest_sync_seq';
 const HUB_META_USER_ID_KEY = 'hub_user_id';
+const HUB_META_ALARM_RETRY_COUNT_KEY = 'alarm_retry_count';
 const MAX_CONCURRENT_WEBSOCKETS = 16;
 const MAX_WS_MESSAGE_BYTES = 4_096;
+
+export const HUB_SESSION_ID_HEADER = 'x-cedar-hub-session-id';
+export const ALARM_PRUNE_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const ALARM_ERROR_RETRY_DELAY_MS = 5 * 60_000;
+export const ALARM_MAX_CONSECUTIVE_RETRIES = 6;
 
 function getIncomingMessageByteLength(message: string | ArrayBuffer): number {
   if (typeof message === 'string') {
@@ -56,10 +62,26 @@ export interface CancelAllAlarmsResult {
   cancelledCount: number;
 }
 
+export interface PurgeAllStateResult {
+  purged: true;
+  closedWebSockets: number;
+  deletedAlarms: number;
+  deletedMeta: number;
+}
+
 export interface HubSocketAttachment {
   connectedAt: string;
   clientId: string | null;
   expiresAt: string | null;
+  sessionId?: string | null;
+}
+
+function parseSessionIdHeader(request: Request): string | null {
+  const raw = request.headers.get(HUB_SESSION_ID_HEADER)?.trim();
+  if (!raw) {
+    return null;
+  }
+  return raw.slice(0, 128);
 }
 
 function parseSessionExpiresAtHeader(request: Request): string | null {
@@ -194,6 +216,32 @@ export class UserHubDO extends DurableObject<AppEnv> {
     );
   }
 
+  private readAlarmRetryCount(): number {
+    const rows = this.ctx.storage.sql
+      .exec<{ value: string }>(
+        'SELECT value FROM hub_meta WHERE key = ? LIMIT 1',
+        HUB_META_ALARM_RETRY_COUNT_KEY,
+      )
+      .toArray();
+    const parsed = Number.parseInt(rows[0]?.value ?? '0', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  private persistAlarmRetryCount(count: number): void {
+    if (count <= 0) {
+      this.ctx.storage.sql.exec(
+        'DELETE FROM hub_meta WHERE key = ?',
+        HUB_META_ALARM_RETRY_COUNT_KEY,
+      );
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      HUB_META_ALARM_RETRY_COUNT_KEY,
+      String(count),
+    );
+  }
+
   private findMinPendingFireAtMs(afterMs?: number): number | null {
     const rows =
       afterMs !== undefined
@@ -243,6 +291,29 @@ export class UserHubDO extends DurableObject<AppEnv> {
     } catch {
       return null;
     }
+  }
+
+  private getSocketSessionId(ws: WebSocket): string | null {
+    const attachment = this.readSocketAttachment(ws);
+    if (typeof attachment?.sessionId === 'string') {
+      const trimmed = attachment.sessionId.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+    if (typeof this.ctx.getTags === 'function') {
+      try {
+        const tags = this.ctx.getTags(ws);
+        for (const tag of tags) {
+          if (tag.startsWith('session:') && tag.length > 'session:'.length) {
+            return tag.slice('session:'.length);
+          }
+        }
+      } catch {
+        // Ignore tag lookup failures on closed sockets.
+      }
+    }
+    return null;
   }
 
   private closeSocketIfExpired(ws: WebSocket, nowMs: number = Date.now()): boolean {
@@ -349,6 +420,7 @@ export class UserHubDO extends DurableObject<AppEnv> {
     }
 
     this.persistHubUserId(entry.userId);
+    this.persistAlarmRetryCount(0);
     const normalizedFireAtMs = Math.floor(entry.fireAtMs);
     const nowMs = Date.now();
 
@@ -431,6 +503,93 @@ export class UserHubDO extends DurableObject<AppEnv> {
     return { closedCount };
   }
 
+  async closeWebSocketsForSession(
+    sessionId: string,
+    reason = 'Session closed',
+    code = 4401,
+  ): Promise<{ closedCount: number }> {
+    const targetSessionId = sessionId.trim();
+    if (targetSessionId.length === 0) {
+      return { closedCount: 0 };
+    }
+
+    const closeCode = normalizeCloseCode(code);
+    const taggedSockets = this.ctx.getWebSockets(`session:${targetSessionId}`);
+    const candidates = taggedSockets.length > 0 ? taggedSockets : this.ctx.getWebSockets('sync');
+
+    let closedCount = 0;
+    for (const socket of candidates) {
+      if (this.getSocketSessionId(socket) !== targetSessionId) {
+        continue;
+      }
+      try {
+        socket.close(closeCode, reason);
+        closedCount += 1;
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+    return { closedCount };
+  }
+
+  async closeOtherWebSockets(
+    exceptSessionId: string,
+    reason = 'Session revoked',
+    code = 4401,
+  ): Promise<{ closedCount: number }> {
+    const keepSessionId = exceptSessionId.trim();
+    if (keepSessionId.length === 0) {
+      return this.closeWebSockets(reason, code);
+    }
+
+    const closeCode = normalizeCloseCode(code);
+    const sockets = this.ctx.getWebSockets('sync');
+    let closedCount = 0;
+    for (const socket of sockets) {
+      if (this.getSocketSessionId(socket) === keepSessionId) {
+        continue;
+      }
+      try {
+        socket.close(closeCode, reason);
+        closedCount += 1;
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+    return { closedCount };
+  }
+
+  async purgeAllState(): Promise<PurgeAllStateResult> {
+    const sockets = this.ctx.getWebSockets();
+    let closedWebSockets = 0;
+    for (const socket of sockets) {
+      try {
+        socket.close(4401, 'account_deleted');
+        closedWebSockets += 1;
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+
+    const deletedAlarms = this.ctx.storage.sql
+      .exec<{ id: string }>('DELETE FROM scheduled_alarms RETURNING id')
+      .toArray().length;
+    const deletedMeta = this.ctx.storage.sql
+      .exec<{ key: string }>('DELETE FROM hub_meta RETURNING key')
+      .toArray().length;
+
+    if (typeof this.ctx.storage.deleteAlarm === 'function') {
+      await this.ctx.storage.deleteAlarm();
+    }
+
+    return {
+      purged: true,
+      closedWebSockets,
+      deletedAlarms,
+      deletedMeta,
+    };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader === null || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -490,7 +649,14 @@ export class UserHubDO extends DurableObject<AppEnv> {
     const url = new URL(request.url);
     const rawClientId = url.searchParams.get('clientId')?.trim() ?? '';
     const clientId = rawClientId.length > 0 ? rawClientId.slice(0, 64) : null;
-    const tags = clientId !== null ? ['sync', `client:${clientId}`] : ['sync'];
+    const sessionId = parseSessionIdHeader(request);
+    const tags = ['sync'];
+    if (clientId !== null) {
+      tags.push(`client:${clientId}`);
+    }
+    if (sessionId !== null) {
+      tags.push(`session:${sessionId}`);
+    }
 
     this.ctx.acceptWebSocket(server, tags);
 
@@ -499,6 +665,7 @@ export class UserHubDO extends DurableObject<AppEnv> {
         connectedAt: new Date(nowMs).toISOString(),
         clientId,
         expiresAt,
+        sessionId,
       };
       server.serializeAttachment(attachment);
     }
@@ -577,8 +744,19 @@ export class UserHubDO extends DurableObject<AppEnv> {
       nowMs,
     );
 
+    const pruneCutoffMs = nowMs - ALARM_PRUNE_RETENTION_MS;
+    this.ctx.storage.sql.exec(
+      `DELETE FROM scheduled_alarms
+       WHERE (status = 'fired' AND fire_at_ms < ?)
+          OR (status = 'cancelled' AND (fire_at_ms < ? OR created_at_ms < ?))`,
+      pruneCutoffMs,
+      pruneCutoffMs,
+      pruneCutoffMs,
+    );
+
     const storedUserId = this.readHubUserId();
     let d1NextFireAtMs: number | null = null;
+    let retryFireAtMs: number | null = null;
 
     if (storedUserId !== null && this.env?.DB !== undefined) {
       try {
@@ -588,12 +766,20 @@ export class UserHubDO extends DurableObject<AppEnv> {
           },
         });
         d1NextFireAtMs = result.nextFireAtMs;
+        this.persistAlarmRetryCount(0);
       } catch (error) {
+        const currentRetries = this.readAlarmRetryCount();
+        if (currentRetries < ALARM_MAX_CONSECUTIVE_RETRIES) {
+          this.persistAlarmRetryCount(currentRetries + 1);
+          retryFireAtMs = nowMs + ALARM_ERROR_RETRY_DELAY_MS;
+        }
         console.error(
           JSON.stringify({
             level: 'error',
             event: 'user_hub.alarm_dispatch_failed',
             userId: storedUserId,
+            retryAttempt: currentRetries + 1,
+            retryAtMs: retryFireAtMs,
             errorName: error instanceof Error ? error.name : 'Error',
           }),
         );
@@ -601,7 +787,7 @@ export class UserHubDO extends DurableObject<AppEnv> {
     }
 
     const localNextFireAt = this.findMinPendingFireAtMs(nowMs);
-    const upcomingCandidates = [localNextFireAt, d1NextFireAtMs].filter(
+    const upcomingCandidates = [localNextFireAt, d1NextFireAtMs, retryFireAtMs].filter(
       (candidate): candidate is number =>
         typeof candidate === 'number' && Number.isFinite(candidate),
     );

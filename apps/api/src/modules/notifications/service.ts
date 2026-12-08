@@ -1,5 +1,6 @@
 import {
   type ApiErrorCode,
+  type CalendarEventStatus,
   type Locale,
   type NotificationItem,
   type NotificationKind,
@@ -11,6 +12,8 @@ import {
   type SyncEntityType,
   type UpdateNotificationPreferencesInput,
   UpdateNotificationPreferencesInputSchema,
+  expandRecurrenceWindow,
+  isRecurrenceRuleEndedBefore,
   isSafeWebPushEndpoint,
 } from '@cedar/domain';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
@@ -31,6 +34,7 @@ const DEFAULT_BACKOFF_DAYS = 3;
 const MAX_BACKOFF_DAYS = 30;
 const DEFAULT_MORNING_HOUR = 9;
 const DEFAULT_MORNING_MINUTE = 0;
+const DEFAULT_MORNING_DIGEST_HOUR = 8;
 const DEFAULT_VAPID_SUBJECT = 'mailto:notifications@cedar.local';
 const RECONCILE_USER_BATCH_LIMIT = 50;
 const RECONCILE_USER_CONCURRENCY = 5;
@@ -111,6 +115,7 @@ export class NotificationsError extends Error {
 
 export interface NotificationsServiceDeps {
   d1: D1Database;
+  userHub?: AppEnv['USER_HUB'];
   vapidPublicKey?: string;
   vapidPrivateKey?: string;
   vapidSubject?: string;
@@ -118,6 +123,186 @@ export interface NotificationsServiceDeps {
   apiUrl?: string;
   webUrl?: string;
   now?: () => Date;
+}
+
+export interface HubAlarmDispatchEntry {
+  id: string;
+  userId: string;
+  kind: 'exact' | 'in_mind_nudge' | 'daily_digest';
+  entityType?: SyncEntityType | null;
+  entityId?: string | null;
+  fireAtMs: number;
+  payloadJson?: string | null;
+}
+
+export interface SyncCalendarReminderJobInput {
+  userId: string;
+  eventId: string;
+  title: string;
+  startAt: string;
+  status: CalendarEventStatus;
+  reminderMinutesBefore: number | null | undefined;
+  deletedAt?: string | null;
+  now: Date;
+  generateId?: () => string;
+}
+
+export interface CalendarReminderJobPlan {
+  statements: D1PreparedStatement[];
+  scheduledJob: {
+    id: string;
+    fireAtMs: number;
+    fireAtIso: string;
+    payloadJson: string;
+  } | null;
+}
+
+/**
+ * Best-effort alarm registration against `UserHubDO`.
+ * Never throws so persisted D1 writes succeed even if the Durable Object is unavailable or omitted.
+ */
+export async function scheduleHubAlarmBestEffort(
+  userHub: AppEnv['USER_HUB'] | undefined,
+  entry: HubAlarmDispatchEntry,
+): Promise<void> {
+  if (!userHub || typeof userHub.getByName !== 'function') {
+    return;
+  }
+  try {
+    const stub = userHub.getByName(entry.userId);
+    if (stub && typeof stub.scheduleAlarm === 'function') {
+      await stub.scheduleAlarm(entry);
+    }
+  } catch {
+    // Best-effort DO alarm scheduling; Cron safety-net reconciler guarantees delivery from D1.
+  }
+}
+
+/**
+ * Builds D1 statements that atomically cancel any pending `'exact'` reminder jobs for
+ * `(userId, 'calendar_event', eventId)` and, when the event is active/not-cancelled with a
+ * future reminder time (`startAt - reminderMinutesBefore * 60_000 > now`), enqueue a fresh
+ * pending `'exact'` `notification_jobs` row.
+ */
+export function buildCalendarReminderJobStatements(
+  d1: D1Database,
+  input: SyncCalendarReminderJobInput,
+  guard?: { sql: string; params: readonly unknown[] },
+): CalendarReminderJobPlan {
+  const nowIso = input.now.toISOString();
+  const statements: D1PreparedStatement[] = [];
+
+  if (guard) {
+    statements.push(
+      d1
+        .prepare(
+          `UPDATE notification_jobs
+           SET status = 'cancelled', updated_at = ?
+           WHERE user_id = ?
+             AND kind = 'exact'
+             AND entity_type = 'calendar_event'
+             AND entity_id = ?
+             AND status = 'pending'
+             AND ${guard.sql}`,
+        )
+        .bind(nowIso, input.userId, input.eventId, ...guard.params),
+    );
+  } else {
+    statements.push(
+      d1
+        .prepare(
+          `UPDATE notification_jobs
+           SET status = 'cancelled', updated_at = ?
+           WHERE user_id = ?
+             AND kind = 'exact'
+             AND entity_type = 'calendar_event'
+             AND entity_id = ?
+             AND status = 'pending'`,
+        )
+        .bind(nowIso, input.userId, input.eventId),
+    );
+  }
+
+  const isEligible =
+    (input.deletedAt === undefined || input.deletedAt === null) &&
+    input.status !== 'cancelled' &&
+    input.status !== 'dismissed' &&
+    input.reminderMinutesBefore !== null &&
+    input.reminderMinutesBefore !== undefined &&
+    Number.isFinite(input.reminderMinutesBefore) &&
+    input.reminderMinutesBefore >= 0;
+
+  if (
+    !isEligible ||
+    input.reminderMinutesBefore === null ||
+    input.reminderMinutesBefore === undefined
+  ) {
+    return { statements, scheduledJob: null };
+  }
+
+  const startMs = Date.parse(input.startAt);
+  const minutesBefore = Math.floor(input.reminderMinutesBefore);
+  const fireAtMs = startMs - minutesBefore * MS_PER_MINUTE;
+  if (!Number.isFinite(startMs) || !Number.isFinite(fireAtMs) || fireAtMs <= input.now.getTime()) {
+    return { statements, scheduledJob: null };
+  }
+
+  const jobId = input.generateId ? input.generateId() : crypto.randomUUID();
+  const fireAtIso = new Date(fireAtMs).toISOString();
+  const payloadJson = JSON.stringify({
+    eventId: input.eventId,
+    title: input.title,
+    startAt: new Date(startMs).toISOString(),
+    reminderMinutesBefore: minutesBefore,
+    deepLink: `/calendar?event=${encodeURIComponent(input.eventId)}`,
+  });
+
+  if (guard) {
+    statements.push(
+      d1
+        .prepare(
+          `INSERT INTO notification_jobs (
+             id, user_id, kind, entity_type, entity_id,
+             scheduled_for_utc, status, attempt_count, payload_json,
+             last_error, sent_at, created_at, updated_at
+           )
+           SELECT ?, ?, 'exact', 'calendar_event', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?
+           WHERE ${guard.sql}`,
+        )
+        .bind(
+          jobId,
+          input.userId,
+          input.eventId,
+          fireAtIso,
+          payloadJson,
+          nowIso,
+          nowIso,
+          ...guard.params,
+        ),
+    );
+  } else {
+    statements.push(
+      d1
+        .prepare(
+          `INSERT INTO notification_jobs (
+             id, user_id, kind, entity_type, entity_id,
+             scheduled_for_utc, status, attempt_count, payload_json,
+             last_error, sent_at, created_at, updated_at
+           ) VALUES (?, ?, 'exact', 'calendar_event', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?)`,
+        )
+        .bind(jobId, input.userId, input.eventId, fireAtIso, payloadJson, nowIso, nowIso),
+    );
+  }
+
+  return {
+    statements,
+    scheduledJob: {
+      id: jobId,
+      fireAtMs,
+      fireAtIso,
+      payloadJson,
+    },
+  };
 }
 
 export interface ListNotificationsOptions {
@@ -233,6 +418,21 @@ interface RawUserNotificationProfile {
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;
   morning_digest_time: string | null;
+  morning_digest_email_enabled: number | boolean;
+}
+
+interface RawDigestEventRow {
+  start_at: string;
+  end_at: string;
+  recurrence_rule: string | null;
+  timezone: string;
+  all_day: number | boolean;
+}
+
+interface DailyDigestCounts {
+  openTasks: number;
+  upcomingEvents: number;
+  openInMind: number;
 }
 
 interface ParsedJobPayload {
@@ -317,7 +517,7 @@ function getLocalDateParts(date: Date, timezone: string): LocalDateParts {
   return { year, month, day, hour, minute, second };
 }
 
-function zonedWallClockToUtc(
+export function zonedWallClockToUtc(
   year: number,
   month: number,
   day: number,
@@ -342,9 +542,51 @@ function zonedWallClockToUtc(
     );
     const diffMs = desiredUtcMs - localAsUtcMs;
     if (diffMs === 0) {
-      break;
+      return new Date(guessMs);
     }
-    guessMs += diffMs;
+    const nextGuessMs = guessMs + diffMs;
+    if (diffMs < 0) {
+      const probe = getLocalDateParts(new Date(nextGuessMs), safeTz);
+      const probeAsUtcMs = Date.UTC(
+        probe.year,
+        probe.month - 1,
+        probe.day,
+        probe.hour,
+        probe.minute,
+        probe.second,
+        0,
+      );
+      if (probeAsUtcMs < desiredUtcMs) {
+        // Spring-forward DST transition detected (e.g. midnight 00:00 -> 01:00 in America/Havana
+        // or America/Santiago): binary search [nextGuessMs, guessMs] to locate the exact
+        // instant where local wall clock >= desired (the first valid instant after the gap).
+        let lo = nextGuessMs;
+        let hi = guessMs;
+        while (hi - lo > 1_000) {
+          const mid = lo + Math.floor((hi - lo) / 2_000) * 1_000;
+          if (mid <= lo || mid >= hi) {
+            break;
+          }
+          const midLocal = getLocalDateParts(new Date(mid), safeTz);
+          const midAsUtcMs = Date.UTC(
+            midLocal.year,
+            midLocal.month - 1,
+            midLocal.day,
+            midLocal.hour,
+            midLocal.minute,
+            midLocal.second,
+            0,
+          );
+          if (midAsUtcMs < desiredUtcMs) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        return new Date(hi);
+      }
+    }
+    guessMs = nextGuessMs;
   }
 
   return new Date(guessMs);
@@ -504,6 +746,61 @@ export function nextLocalDayActiveTime(
 }
 
 /**
+ * Computes the next upcoming UTC timestamp for the user's configured `morningDigestTime`
+ * (default `08:00` local time) in their IANA timezone.
+ */
+export function nextMorningDigestTimeUtc(
+  now: Date,
+  timezone: string,
+  morningDigestTime: string | null | undefined,
+  options: { strictNextLocalDay?: boolean } = {},
+): Date {
+  const safeTz = resolveSafeTimezone(timezone);
+  const digestMinutes =
+    parseTimeOfDayMinutes(morningDigestTime) ?? DEFAULT_MORNING_DIGEST_HOUR * 60;
+  const hour = Math.floor(digestMinutes / 60);
+  const minute = digestMinutes % 60;
+  const local = getLocalDateParts(now, safeTz);
+
+  if (!options.strictNextLocalDay) {
+    const todayCandidate = zonedWallClockToUtc(
+      local.year,
+      local.month,
+      local.day,
+      hour,
+      minute,
+      safeTz,
+    );
+    if (todayCandidate.getTime() > now.getTime()) {
+      return todayCandidate;
+    }
+  }
+
+  const nextCalDay = new Date(Date.UTC(local.year, local.month - 1, local.day + 1));
+  const tomorrowCandidate = zonedWallClockToUtc(
+    nextCalDay.getUTCFullYear(),
+    nextCalDay.getUTCMonth() + 1,
+    nextCalDay.getUTCDate(),
+    hour,
+    minute,
+    safeTz,
+  );
+  if (tomorrowCandidate.getTime() > now.getTime()) {
+    return tomorrowCandidate;
+  }
+
+  const dayAfterCalDay = new Date(Date.UTC(local.year, local.month - 1, local.day + 2));
+  return zonedWallClockToUtc(
+    dayAfterCalDay.getUTCFullYear(),
+    dayAfterCalDay.getUTCMonth() + 1,
+    dayAfterCalDay.getUTCDate(),
+    hour,
+    minute,
+    safeTz,
+  );
+}
+
+/**
  * Progressive anti-spam backoff for "En mente" reminders (`3 -> 6 -> 14`, capped at `30` days).
  * After 2 consecutive ignored nudges (or progressive snooze), the interval expands smoothly
  * so reminders remain helpful without causing notification fatigue (ADR-007).
@@ -580,11 +877,111 @@ function parseJobPayload(rawJson: string | null): ParsedJobPayload {
   }
 }
 
+function buildDailyDigestBody(locale: Locale, counts: DailyDigestCounts): string {
+  const { openTasks, upcomingEvents, openInMind } = counts;
+  if (openTasks === 0 && upcomingEvents === 0 && openInMind === 0) {
+    return locale === 'en'
+      ? 'All clear for today. No open tasks, upcoming events, or in-mind items.'
+      : 'Todo despejado para hoy. Sin tareas abiertas, eventos próximos ni pendientes en mente.';
+  }
+
+  if (locale === 'en') {
+    const taskLabel = openTasks === 1 ? 'open task' : 'open tasks';
+    const eventLabel = upcomingEvents === 1 ? 'upcoming event' : 'upcoming events';
+    const inMindLabel = openInMind === 1 ? 'in-mind item' : 'in-mind items';
+    return `Today: ${openTasks} ${taskLabel}, ${upcomingEvents} ${eventLabel}, and ${openInMind} ${inMindLabel}.`;
+  }
+
+  const taskLabel = openTasks === 1 ? 'tarea abierta' : 'tareas abiertas';
+  const eventLabel = upcomingEvents === 1 ? 'evento próximo' : 'eventos próximos';
+  const inMindLabel = openInMind === 1 ? 'pendiente en mente' : 'pendientes en mente';
+  return `Hoy: ${openTasks} ${taskLabel}, ${upcomingEvents} ${eventLabel} y ${openInMind} ${inMindLabel}.`;
+}
+
+async function queryDailyDigestCounts(
+  d1: D1Database,
+  userId: string,
+  nowIso: string,
+  startUtcIso: string,
+  endUtcIso: string,
+): Promise<DailyDigestCounts> {
+  const [openTasksRow, eventRows, openInMindRow] = await Promise.all([
+    d1
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM tasks
+         WHERE user_id = ?
+           AND deleted_at IS NULL
+           AND status IN ('todo', 'in_progress')
+           AND (
+             due_at IS NULL
+             OR due_at < ?
+             OR (scheduled_start_at >= ? AND scheduled_start_at < ?)
+           )`,
+      )
+      .bind(userId, endUtcIso, startUtcIso, endUtcIso)
+      .first<{ count: number }>(),
+    d1
+      .prepare(
+        `SELECT start_at, end_at, recurrence_rule, timezone, all_day
+         FROM calendar_events
+         WHERE user_id = ?
+           AND deleted_at IS NULL
+           AND status = 'confirmed'
+           AND start_at < ?
+           AND (end_at > ? OR recurrence_rule IS NOT NULL)`,
+      )
+      .bind(userId, endUtcIso, nowIso)
+      .all<RawDigestEventRow>(),
+    d1
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM in_mind_items
+         WHERE user_id = ?
+           AND deleted_at IS NULL
+           AND status IN ('active', 'snoozed', 'proposed')`,
+      )
+      .bind(userId)
+      .first<{ count: number }>(),
+  ]);
+
+  const nowMs = Date.parse(nowIso);
+  let upcomingEvents = 0;
+  for (const row of eventRows.results) {
+    if (row.recurrence_rule !== null && row.recurrence_rule.trim().length > 0) {
+      const durationMs = Math.max(0, Date.parse(row.end_at) - Date.parse(row.start_at));
+      const thresholdIso = new Date(nowMs - durationMs).toISOString();
+      if (isRecurrenceRuleEndedBefore(row.recurrence_rule, thresholdIso)) {
+        continue;
+      }
+      const expanded = expandRecurrenceWindow({
+        startAt: row.start_at,
+        endAt: row.end_at,
+        recurrenceRule: row.recurrence_rule,
+        windowStart: nowIso,
+        windowEnd: endUtcIso,
+        timezone: row.timezone,
+        allDay: Boolean(row.all_day),
+      });
+      upcomingEvents += expanded.length;
+    } else if (row.end_at > nowIso) {
+      upcomingEvents += 1;
+    }
+  }
+
+  return {
+    openTasks: Number(openTasksRow?.count ?? 0),
+    upcomingEvents,
+    openInMind: Number(openInMindRow?.count ?? 0),
+  };
+}
+
 function buildNotificationContent(
   job: RawNotificationJobRow,
   item: RawInMindItemRow | null,
   locale: Locale,
   nextIgnoredCount: number,
+  digestCounts: DailyDigestCounts | null = null,
 ): { title: string; body: string; deepLink: string | null } {
   const payload = parseJobPayload(job.payload_json);
 
@@ -622,11 +1019,12 @@ function buildNotificationContent(
   }
 
   if (job.kind === 'daily_digest') {
+    const fallbackBody = digestCounts ? buildDailyDigestBody(locale, digestCounts) : '';
     return {
       title:
         (payload.title && payload.title.length > 0 ? payload.title : null) ??
         (locale === 'en' ? 'Morning digest' : 'Resumen matutino'),
-      body: payload.body ?? '',
+      body: payload.body && payload.body.length > 0 ? payload.body : fallbackBody,
       deepLink: payload.deepLink !== undefined ? payload.deepLink : '/inbox',
     };
   }
@@ -664,7 +1062,9 @@ export async function processDueJobsForUser(
 
   const userProfile = await d1
     .prepare(
-      `SELECT id, locale, timezone, quiet_hours_start, quiet_hours_end, morning_digest_time
+      `SELECT
+         id, locale, timezone, quiet_hours_start, quiet_hours_end,
+         morning_digest_time, morning_digest_email_enabled
        FROM user
        WHERE id = ?
        LIMIT 1`,
@@ -772,6 +1172,18 @@ export async function processDueJobsForUser(
         }
       }
 
+      if (job.kind === 'daily_digest' && !userProfile.morning_digest_email_enabled) {
+        await d1
+          .prepare(
+            `UPDATE notification_jobs
+             SET status = 'cancelled', updated_at = ?
+             WHERE id = ? AND user_id = ? AND status = 'pending'`,
+          )
+          .bind(nowIso, job.id, userId)
+          .run();
+        continue;
+      }
+
       // Quiet Hours guard: defer non-exact notifications until the next active window.
       if (inQuietHours && job.kind !== 'exact') {
         const nextActiveIso = nextActiveTimeAfterQuietHours(
@@ -847,12 +1259,33 @@ export async function processDueJobsForUser(
 
       const nextNudgeCount = inMindItem ? Number(inMindItem.nudge_count) + 1 : 0;
       const nextIgnoredCount = inMindItem ? Number(inMindItem.ignored_nudge_count) + 1 : 0;
+      const digestCounts =
+        job.kind === 'daily_digest'
+          ? await queryDailyDigestCounts(d1, userId, nowIso, startUtcIso, endUtcIso)
+          : null;
       const content = buildNotificationContent(
         job,
         inMindItem,
         userProfile.locale,
         nextIgnoredCount,
+        digestCounts,
       );
+
+      const isInMindJob = job.kind === 'in_mind_nudge';
+      const dailyNudgeCapSql = isInMindJob
+        ? ` AND (
+             SELECT COUNT(*)
+             FROM notification_jobs
+             WHERE user_id = ?
+               AND kind = 'in_mind_nudge'
+               AND status = 'sent'
+               AND sent_at >= ?
+               AND sent_at < ?
+           ) < ?`
+        : '';
+      const dailyNudgeCapBindings: unknown[] = isInMindJob
+        ? [userId, startUtcIso, endUtcIso, MAX_DAILY_IN_MIND_NUDGES]
+        : [];
 
       const notificationId = crypto.randomUUID();
       const deliveryStatements: D1PreparedStatement[] = [
@@ -866,7 +1299,7 @@ export async function processDueJobsForUser(
              WHERE EXISTS (
                SELECT 1 FROM notification_jobs
                WHERE id = ? AND user_id = ? AND status = 'pending'
-             )`,
+             )${dailyNudgeCapSql}`,
           )
           .bind(
             notificationId,
@@ -880,6 +1313,7 @@ export async function processDueJobsForUser(
             nowIso,
             job.id,
             userId,
+            ...dailyNudgeCapBindings,
           ),
       ];
 
@@ -913,12 +1347,12 @@ export async function processDueJobsForUser(
                WHERE EXISTS (
                  SELECT 1 FROM notification_jobs
                  WHERE id = ? AND user_id = ? AND status = 'pending'
-               )
+               )${dailyNudgeCapSql}
                ON CONFLICT(user_id) DO UPDATE SET
                  current_seq = user_sync_cursors.current_seq + 1,
                  updated_at = excluded.updated_at`,
             )
-            .bind(userId, nowIso, job.id, userId),
+            .bind(userId, nowIso, job.id, userId, ...dailyNudgeCapBindings),
           d1
             .prepare(
               `UPDATE in_mind_items
@@ -936,7 +1370,7 @@ export async function processDueJobsForUser(
                  AND EXISTS (
                    SELECT 1 FROM notification_jobs
                    WHERE id = ? AND user_id = ? AND status = 'pending'
-                 )`,
+                 )${dailyNudgeCapSql}`,
             )
             .bind(
               nextStatus,
@@ -950,6 +1384,7 @@ export async function processDueJobsForUser(
               userId,
               job.id,
               userId,
+              ...dailyNudgeCapBindings,
             ),
           d1
             .prepare(
@@ -962,7 +1397,7 @@ export async function processDueJobsForUser(
                WHERE EXISTS (
                  SELECT 1 FROM notification_jobs
                  WHERE id = ? AND user_id = ? AND status = 'pending'
-               )`,
+               )${dailyNudgeCapSql}`,
             )
             .bind(
               nextJobId,
@@ -974,7 +1409,32 @@ export async function processDueJobsForUser(
               nowIso,
               job.id,
               userId,
+              ...dailyNudgeCapBindings,
             ),
+        );
+      } else if (job.kind === 'daily_digest') {
+        const nextDigestIso = nextMorningDigestTimeUtc(
+          now,
+          safeTz,
+          userProfile.morning_digest_time,
+          { strictNextLocalDay: true },
+        ).toISOString();
+        const nextDigestJobId = crypto.randomUUID();
+        deliveryStatements.push(
+          d1
+            .prepare(
+              `INSERT INTO notification_jobs (
+                 id, user_id, kind, entity_type, entity_id,
+                 scheduled_for_utc, status, attempt_count, payload_json,
+                 last_error, sent_at, created_at, updated_at
+               )
+               SELECT ?, ?, 'daily_digest', NULL, NULL, ?, 'pending', 0, NULL, NULL, NULL, ?, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM notification_jobs
+                 WHERE id = ? AND user_id = ? AND status = 'pending'
+               )`,
+            )
+            .bind(nextDigestJobId, userId, nextDigestIso, nowIso, nowIso, job.id, userId),
         );
       }
 
@@ -987,20 +1447,66 @@ export async function processDueJobsForUser(
                  attempt_count = attempt_count + 1,
                  sent_at = ?,
                  updated_at = ?
-             WHERE id = ? AND user_id = ? AND status = 'pending'
+             WHERE id = ? AND user_id = ? AND status = 'pending'${dailyNudgeCapSql}
              RETURNING id`,
           )
-          .bind(nowIso, nowIso, job.id, userId),
+          .bind(nowIso, nowIso, job.id, userId, ...dailyNudgeCapBindings),
       );
 
-      // Atomically claim the job, insert the inbox notification, and schedule the next recurring nudge in one D1 batch.
+      // Atomically claim the job, insert the inbox notification, and schedule the next recurring nudge/digest in one D1 batch.
       const batchResults = await d1.batch(deliveryStatements);
       const claimed = batchResults[claimStatementIndex]?.results[0] as { id: string } | undefined;
       if (!claimed) {
+        if (isInMindJob) {
+          const refreshedSentRow = await d1
+            .prepare(
+              `SELECT COUNT(*) AS count
+               FROM notification_jobs
+               WHERE user_id = ?
+                 AND kind = 'in_mind_nudge'
+                 AND status = 'sent'
+                 AND sent_at >= ?
+                 AND sent_at < ?`,
+            )
+            .bind(userId, startUtcIso, endUtcIso)
+            .first<{ count: number }>();
+          nudgesDeliveredToday = Number(refreshedSentRow?.count ?? nudgesDeliveredToday);
+          if (nudgesDeliveredToday >= MAX_DAILY_IN_MIND_NUDGES) {
+            const nextDayActiveIso = nextLocalDayActiveTime(
+              now,
+              safeTz,
+              userProfile.quiet_hours_start,
+              userProfile.quiet_hours_end,
+              userProfile.morning_digest_time,
+            ).toISOString();
+            const deferRes = await d1
+              .prepare(
+                `UPDATE notification_jobs
+                 SET scheduled_for_utc = ?, updated_at = ?
+                 WHERE id = ? AND user_id = ? AND status = 'pending'
+                 RETURNING id`,
+              )
+              .bind(nextDayActiveIso, nowIso, job.id, userId)
+              .first<{ id: string }>();
+            if (deferRes) {
+              if (inMindItem) {
+                await d1
+                  .prepare(
+                    `UPDATE in_mind_items
+                     SET next_nudge_at = ?, updated_at = ?
+                     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+                  )
+                  .bind(nextDayActiveIso, nowIso, inMindItem.id, userId)
+                  .run();
+              }
+              deferred += 1;
+            }
+          }
+        }
         continue;
       }
 
-      if (isInMindRecurring) {
+      if (isInMindJob) {
         nudgesDeliveredToday += 1;
       }
 
@@ -1209,6 +1715,7 @@ export async function reconcileDueNotificationJobs(
 export class NotificationsService {
   private readonly d1: D1Database;
   private readonly db: CedarDb;
+  private readonly userHub: AppEnv['USER_HUB'] | undefined;
   private readonly vapidPublicKey: string | null;
   private readonly appEnv: string | undefined;
   private readonly apiUrl: string | undefined;
@@ -1218,6 +1725,7 @@ export class NotificationsService {
   constructor(deps: NotificationsServiceDeps) {
     this.d1 = deps.d1;
     this.db = createDb(deps.d1);
+    this.userHub = deps.userHub;
     const trimmedKey = deps.vapidPublicKey?.trim() ?? '';
     this.vapidPublicKey = trimmedKey.length > 0 ? trimmedKey : null;
     this.appEnv = deps.appEnv;
@@ -1524,7 +2032,12 @@ export class NotificationsService {
     }
 
     const [existing] = await this.db
-      .select({ id: user.id })
+      .select({
+        id: user.id,
+        timezone: user.timezone,
+        morningDigestTime: user.morningDigestTime,
+        morningDigestEmailEnabled: user.morningDigestEmailEnabled,
+      })
       .from(user)
       .where(eq(user.id, userId))
       .limit(1);
@@ -1533,8 +2046,9 @@ export class NotificationsService {
       throw new NotificationsError('NOT_FOUND', 404, 'User not found');
     }
 
+    const nowDate = this.now();
     const updateValues: Partial<typeof user.$inferInsert> = {
-      updatedAt: this.now(),
+      updatedAt: nowDate,
     };
 
     if (patch.locale !== undefined) {
@@ -1566,6 +2080,71 @@ export class NotificationsService {
     }
 
     await this.db.update(user).set(updateValues).where(eq(user.id, userId)).run();
+
+    const digestScheduleChanged =
+      patch.morningDigestTime !== undefined ||
+      patch.morningDigestEmailEnabled !== undefined ||
+      patch.timezone !== undefined;
+
+    if (digestScheduleChanged) {
+      const effectiveTimezone =
+        patch.timezone !== undefined ? patch.timezone.trim() : existing.timezone;
+      const effectiveDigestTime =
+        patch.morningDigestTime !== undefined
+          ? patch.morningDigestTime
+          : existing.morningDigestTime;
+      const effectiveDigestEnabled =
+        patch.morningDigestEmailEnabled !== undefined
+          ? patch.morningDigestEmailEnabled
+          : existing.morningDigestEmailEnabled;
+
+      const nowIso = nowDate.toISOString();
+      const digestStatements: D1PreparedStatement[] = [
+        this.d1
+          .prepare(
+            `UPDATE notification_jobs
+             SET status = 'cancelled', updated_at = ?
+             WHERE user_id = ? AND kind = 'daily_digest' AND status = 'pending'`,
+          )
+          .bind(nowIso, userId),
+      ];
+
+      let nextDigestJob: { id: string; fireAtMs: number } | null = null;
+      if (effectiveDigestEnabled) {
+        const nextFireDate = nextMorningDigestTimeUtc(
+          nowDate,
+          effectiveTimezone,
+          effectiveDigestTime,
+        );
+        const digestJobId = crypto.randomUUID();
+        digestStatements.push(
+          this.d1
+            .prepare(
+              `INSERT INTO notification_jobs (
+                 id, user_id, kind, entity_type, entity_id,
+                 scheduled_for_utc, status, attempt_count, payload_json,
+                 last_error, sent_at, created_at, updated_at
+               ) VALUES (?, ?, 'daily_digest', NULL, NULL, ?, 'pending', 0, NULL, NULL, NULL, ?, ?)`,
+            )
+            .bind(digestJobId, userId, nextFireDate.toISOString(), nowIso, nowIso),
+        );
+        nextDigestJob = { id: digestJobId, fireAtMs: nextFireDate.getTime() };
+      }
+
+      await this.d1.batch(digestStatements);
+
+      if (nextDigestJob !== null) {
+        await scheduleHubAlarmBestEffort(this.userHub, {
+          id: nextDigestJob.id,
+          userId,
+          kind: 'daily_digest',
+          entityType: null,
+          entityId: null,
+          fireAtMs: nextDigestJob.fireAtMs,
+          payloadJson: null,
+        });
+      }
+    }
 
     return this.getPreferences(userId);
   }

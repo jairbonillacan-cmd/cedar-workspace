@@ -22,9 +22,11 @@ import {
   type ProposedTask,
   TagSlugSchema,
   TaskPrioritySchema,
+  expandRecurrenceWindow,
+  isRecurrenceRuleEndedBefore,
   normalizeTagSlug,
 } from '@cedar/domain';
-import { and, asc, desc, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { createDb } from '../../db/client';
@@ -41,6 +43,7 @@ import {
 } from '../../db/schema';
 import type { AppEnv } from '../../env';
 import { resolveAppEnv } from '../../middleware/security';
+import { type BusyIntervalInput, mergeBusySlots } from '../calendar/service';
 import { createCreditsService } from '../credits';
 import {
   type AgentHistoryMessage,
@@ -1135,6 +1138,10 @@ export async function extractNoteWithAi(
         startAt: calendarEvents.startAt,
         endAt: calendarEvents.endAt,
         providerId: calendarEvents.providerId,
+        connectionId: calendarEvents.connectionId,
+        recurrenceRule: calendarEvents.recurrenceRule,
+        timezone: calendarEvents.timezone,
+        allDay: calendarEvents.allDay,
       })
       .from(calendarEvents)
       .where(
@@ -1142,12 +1149,12 @@ export async function extractNoteWithAi(
           eq(calendarEvents.userId, userId),
           isNull(calendarEvents.deletedAt),
           inArray(calendarEvents.status, ['confirmed', 'proposed']),
-          gt(calendarEvents.endAt, nowIso),
+          or(gt(calendarEvents.endAt, nowIso), isNotNull(calendarEvents.recurrenceRule)),
           lt(calendarEvents.startAt, horizonIso),
         ),
       )
       .orderBy(asc(calendarEvents.startAt))
-      .limit(100),
+      .limit(200),
   ]);
 
   const userRow = userRows[0];
@@ -1478,13 +1485,57 @@ export async function extractNoteWithAi(
       });
     }
 
-    const freeBusySlots: FreeBusySlot[] = upcomingBusyRows
-      .filter((row) => new Date(row.endAt).getTime() > new Date(row.startAt).getTime())
-      .map((row) => ({
-        startAt: row.startAt,
-        endAt: row.endAt,
-        source: row.providerId !== null ? ('external' as const) : ('internal' as const),
-      }));
+    const nowMs = now.getTime();
+    const horizonMs = Date.parse(horizonIso);
+    const expandedBusyIntervals: BusyIntervalInput[] = [];
+    for (const row of upcomingBusyRows) {
+      const source: 'internal' | 'external' =
+        row.providerId !== null || row.connectionId !== null ? 'external' : 'internal';
+      const anchorStartMs = Date.parse(row.startAt);
+      const anchorEndMs = Date.parse(row.endAt);
+      if (
+        !Number.isFinite(anchorStartMs) ||
+        !Number.isFinite(anchorEndMs) ||
+        anchorEndMs <= anchorStartMs
+      ) {
+        continue;
+      }
+
+      if (row.recurrenceRule !== null && row.recurrenceRule.trim().length > 0) {
+        const durationMs = anchorEndMs - anchorStartMs;
+        const endedThresholdIso = new Date(nowMs - durationMs).toISOString();
+        if (isRecurrenceRuleEndedBefore(row.recurrenceRule, endedThresholdIso)) {
+          continue;
+        }
+        const instances = expandRecurrenceWindow({
+          startAt: row.startAt,
+          endAt: row.endAt,
+          recurrenceRule: row.recurrenceRule,
+          windowStart: nowIso,
+          windowEnd: horizonIso,
+          timezone: row.timezone,
+          allDay: row.allDay,
+        });
+        for (const inst of instances) {
+          const instStartMs = Date.parse(inst.startAt);
+          const instEndMs = Date.parse(inst.endAt);
+          if (instEndMs > instStartMs && instStartMs < horizonMs && instEndMs > nowMs) {
+            expandedBusyIntervals.push({
+              startMs: instStartMs,
+              endMs: instEndMs,
+              source,
+            });
+          }
+        }
+      } else if (anchorStartMs < horizonMs && anchorEndMs > nowMs) {
+        expandedBusyIntervals.push({
+          startMs: anchorStartMs,
+          endMs: anchorEndMs,
+          source,
+        });
+      }
+    }
+    const freeBusySlots: FreeBusySlot[] = mergeBusySlots(expandedBusyIntervals);
 
     const mergedExistingTasks: ExistingTaskContext[] = [...existingTaskRows];
     if (input.clientTasks && input.clientTasks.length > 0) {

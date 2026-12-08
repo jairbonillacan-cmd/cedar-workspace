@@ -1,38 +1,30 @@
 import { ATTACHMENT_LIMITS } from '@cedar/domain/constants';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  IconButton,
-  cn,
-} from '@cedar/ui';
+import { IconButton, cn } from '@cedar/ui';
 import { type Editor, useEditorState } from '@tiptap/react';
 import {
   Bold,
   ChevronDown,
   FileText,
-  Heading1,
-  Heading2,
-  Heading3,
   Image as ImageIcon,
   Italic,
   List,
   ListOrdered,
+  ListTodo,
   Mic,
-  Quote,
   Redo2,
   Strikethrough,
-  Type,
   Underline as UnderlineIcon,
   Undo2,
 } from 'lucide-react';
 import {
   type ChangeEvent,
+  type ComponentType,
   type FocusEvent,
   type MouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  Suspense,
+  lazy,
   memo,
   useCallback,
   useEffect,
@@ -41,6 +33,20 @@ import {
   useState,
 } from 'react';
 import { useI18n } from '../../lib/i18n';
+import type { NoteBlockFormatMenuProps } from './NoteBlockFormatMenu';
+
+let noteBlockFormatMenuPromise: Promise<{
+  default: ComponentType<NoteBlockFormatMenuProps>;
+}> | null = null;
+const loadNoteBlockFormatMenu = () => {
+  if (!noteBlockFormatMenuPromise) {
+    noteBlockFormatMenuPromise = import('./NoteBlockFormatMenu').then((module) => ({
+      default: module.NoteBlockFormatMenu,
+    }));
+  }
+  return noteBlockFormatMenuPromise;
+};
+const LazyNoteBlockFormatMenu = lazy(loadNoteBlockFormatMenu);
 
 const TOOLBAR_ITEM_IDS = [
   'block-format',
@@ -52,6 +58,7 @@ const TOOLBAR_ITEM_IDS = [
   'strike',
   'bullet-list',
   'ordered-list',
+  'task-list',
   'attach-image',
   'attach-pdf',
   'voice',
@@ -73,6 +80,7 @@ export interface EditorToolbarState {
   readonly strike: boolean;
   readonly bulletList: boolean;
   readonly orderedList: boolean;
+  readonly taskList: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 }
@@ -85,6 +93,7 @@ export const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
   strike: false,
   bulletList: false,
   orderedList: false,
+  taskList: false,
   canUndo: false,
   canRedo: false,
 };
@@ -101,6 +110,7 @@ function areToolbarStatesEqual(a: EditorToolbarState, b: EditorToolbarState | nu
     a.strike === b.strike &&
     a.bulletList === b.bulletList &&
     a.orderedList === b.orderedList &&
+    a.taskList === b.taskList &&
     a.canUndo === b.canUndo &&
     a.canRedo === b.canRedo
   );
@@ -133,6 +143,8 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Partial<Record<ToolbarItemId, HTMLButtonElement | null>>>({});
   const [activeItemId, setActiveItemId] = useState<ToolbarItemId>('block-format');
+  const [blockMenuMounted, setBlockMenuMounted] = useState(false);
+  const [blockMenuOpen, setBlockMenuOpen] = useState(false);
 
   const copy = useMemo(
     () =>
@@ -158,6 +170,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
             strike: 'Strikethrough',
             bulletList: 'Bullet list',
             numberedList: 'Numbered list',
+            taskList: 'Checklist',
           }
         : {
             toolbarLabel: 'Formato y captura de nota',
@@ -180,6 +193,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
             strike: 'Tachado',
             bulletList: 'Lista con viñetas',
             numberedList: 'Lista numerada',
+            taskList: 'Lista de tareas',
           },
     [locale],
   );
@@ -211,6 +225,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           strike: activeEditor.isActive('strike'),
           bulletList: activeEditor.isActive('bulletList'),
           orderedList: activeEditor.isActive('orderedList'),
+          taskList: activeEditor.isActive('taskList'),
           canUndo: activeEditor.can().undo(),
           canRedo: activeEditor.can().redo(),
         };
@@ -295,12 +310,16 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
     }
   }, [activeItemId, effectiveActiveItemId]);
 
-  const setItemRef = useCallback(
-    (id: ToolbarItemId) => (node: HTMLButtonElement | null) => {
-      itemRefs.current[id] = node;
-    },
-    [],
-  );
+  // Precompute stable ref callbacks once to avoid 13x detach/re-attach ref churn per render
+  const itemRefCallbacks = useMemo(() => {
+    const callbacks = {} as Record<ToolbarItemId, (node: HTMLButtonElement | null) => void>;
+    for (const id of TOOLBAR_ITEM_IDS) {
+      callbacks[id] = (node: HTMLButtonElement | null) => {
+        itemRefs.current[id] = node;
+      };
+    }
+    return callbacks;
+  }, []);
 
   const getItemTabIndex = (id: ToolbarItemId): number | undefined => {
     if (supportsNativeFocusgroup) {
@@ -423,11 +442,53 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
     [editor],
   );
 
+  const handlePrewarmBlockMenu = useCallback(() => {
+    void loadNoteBlockFormatMenu();
+  }, []);
+
+  const handleActivateBlockMenu = useCallback(() => {
+    setBlockMenuMounted(true);
+    setBlockMenuOpen(true);
+  }, []);
+
+  const handlePlainBlockMenuKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        setBlockMenuMounted(true);
+        setBlockMenuOpen(true);
+      }
+    },
+    [],
+  );
+
   const keepEditorFocusOnMouseDown = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
   }, []);
 
   const focusgroupAttrs = { focusgroup: 'toolbar wrap' } as Record<string, string>;
+  const blockFormatTabIndex = getItemTabIndex('block-format');
+
+  const plainBlockFormatTrigger = (
+    <button
+      ref={itemRefCallbacks['block-format']}
+      type="button"
+      tabIndex={blockFormatTabIndex}
+      data-toolbar-item="block-format"
+      aria-label={copy.blockMenuLabel}
+      aria-haspopup="menu"
+      aria-expanded={blockMenuOpen}
+      title={copy.blockMenuLabel}
+      className="cedar-note-toolbar__format-trigger cedar-pressable"
+      onPointerEnter={handlePrewarmBlockMenu}
+      onFocus={handlePrewarmBlockMenu}
+      onClick={handleActivateBlockMenu}
+      onKeyDown={handlePlainBlockMenuKeyDown}
+    >
+      <span>{copy.blockLabels[toolbarState.activeBlock]}</span>
+      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  );
 
   return (
     <div
@@ -440,59 +501,22 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
       onKeyDown={handleToolbarKeyDown}
       {...focusgroupAttrs}
     >
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            ref={setItemRef('block-format')}
-            type="button"
-            tabIndex={getItemTabIndex('block-format')}
-            data-toolbar-item="block-format"
-            aria-label={copy.blockMenuLabel}
-            title={copy.blockMenuLabel}
-            className="cedar-note-toolbar__format-trigger cedar-pressable"
-          >
-            <span>{copy.blockLabels[toolbarState.activeBlock]}</span>
-            <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </DropdownMenuTrigger>
-
-        <DropdownMenuContent align="start">
-          <DropdownMenuItem
-            icon={<Type size={16} strokeWidth={1.5} />}
-            onSelect={() => handleApplyBlockFormat('paragraph')}
-          >
-            {copy.blockLabels.paragraph}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            icon={<Heading1 size={16} strokeWidth={1.5} />}
-            shortcut="#"
-            onSelect={() => handleApplyBlockFormat('h1')}
-          >
-            {copy.blockLabels.h1}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            icon={<Heading2 size={16} strokeWidth={1.5} />}
-            shortcut="##"
-            onSelect={() => handleApplyBlockFormat('h2')}
-          >
-            {copy.blockLabels.h2}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            icon={<Heading3 size={16} strokeWidth={1.5} />}
-            shortcut="###"
-            onSelect={() => handleApplyBlockFormat('h3')}
-          >
-            {copy.blockLabels.h3}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            icon={<Quote size={16} strokeWidth={1.5} />}
-            shortcut=">"
-            onSelect={() => handleApplyBlockFormat('quote')}
-          >
-            {copy.blockLabels.quote}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {blockMenuMounted ? (
+        <Suspense fallback={plainBlockFormatTrigger}>
+          <LazyNoteBlockFormatMenu
+            open={blockMenuOpen}
+            onOpenChange={setBlockMenuOpen}
+            triggerRef={itemRefCallbacks['block-format']}
+            tabIndex={blockFormatTabIndex}
+            activeBlock={toolbarState.activeBlock}
+            blockMenuLabel={copy.blockMenuLabel}
+            blockLabels={copy.blockLabels}
+            onApplyBlockFormat={handleApplyBlockFormat}
+          />
+        </Suspense>
+      ) : (
+        plainBlockFormatTrigger
+      )}
 
       <hr
         aria-orientation="vertical"
@@ -506,7 +530,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         className="cedar-note-toolbar__group cedar-note-toolbar__group--history"
       >
         <IconButton
-          ref={setItemRef('undo')}
+          ref={itemRefCallbacks.undo}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -520,7 +544,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().undo().run()}
         />
         <IconButton
-          ref={setItemRef('redo')}
+          ref={itemRefCallbacks.redo}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -540,7 +564,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
       {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA toolbar groups use role="group" instead of legendless <fieldset> */}
       <div role="group" aria-label={copy.formatGroupLabel} className="cedar-note-toolbar__group">
         <IconButton
-          ref={setItemRef('bold')}
+          ref={itemRefCallbacks.bold}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -555,7 +579,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleBold().run()}
         />
         <IconButton
-          ref={setItemRef('italic')}
+          ref={itemRefCallbacks.italic}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -570,7 +594,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleItalic().run()}
         />
         <IconButton
-          ref={setItemRef('underline')}
+          ref={itemRefCallbacks.underline}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -585,7 +609,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleUnderline().run()}
         />
         <IconButton
-          ref={setItemRef('strike')}
+          ref={itemRefCallbacks.strike}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -600,7 +624,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleStrike().run()}
         />
         <IconButton
-          ref={setItemRef('bullet-list')}
+          ref={itemRefCallbacks['bullet-list']}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -615,7 +639,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleBulletList().run()}
         />
         <IconButton
-          ref={setItemRef('ordered-list')}
+          ref={itemRefCallbacks['ordered-list']}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -629,6 +653,21 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onMouseDown={keepEditorFocusOnMouseDown}
           onClick={() => editor?.chain().focus().toggleOrderedList().run()}
         />
+        <IconButton
+          ref={itemRefCallbacks['task-list']}
+          variant="ghost"
+          size="sm"
+          shape="squircle"
+          active={toolbarState.taskList}
+          aria-pressed={toolbarState.taskList}
+          tabIndex={getItemTabIndex('task-list')}
+          data-toolbar-item="task-list"
+          aria-label={copy.taskList}
+          title={copy.taskList}
+          icon={<ListTodo size={15} strokeWidth={1.75} />}
+          onMouseDown={keepEditorFocusOnMouseDown}
+          onClick={() => editor?.chain().focus().toggleTaskList().run()}
+        />
       </div>
 
       <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
@@ -637,7 +676,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
       <div role="group" aria-label={copy.captureGroupLabel} className="cedar-note-toolbar__group">
         <span className="cedar-note-toolbar__attach-wrap">
           <IconButton
-            ref={setItemRef('attach-image')}
+            ref={itemRefCallbacks['attach-image']}
             variant="ghost"
             size="sm"
             shape="squircle"
@@ -656,7 +695,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         </span>
 
         <IconButton
-          ref={setItemRef('attach-pdf')}
+          ref={itemRefCallbacks['attach-pdf']}
           variant="ghost"
           size="sm"
           shape="squircle"
@@ -669,7 +708,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         />
 
         <IconButton
-          ref={setItemRef('voice')}
+          ref={itemRefCallbacks.voice}
           variant={isRecordingOrPaused ? 'secondary' : 'ghost'}
           size="sm"
           shape="squircle"

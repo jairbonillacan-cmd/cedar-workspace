@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  FileText,
   Gauge,
   LogOut,
   SlidersHorizontal,
@@ -24,9 +25,10 @@ import {
   useState,
 } from 'react';
 import { useAuthState } from '../../lib/auth-context';
-import { useApiClient } from '../../lib/clients';
+import { useApiClient, useSyncEngine } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import { Link, useRouter } from '../../lib/router';
+import { useCompactViewport } from '../../lib/use-compact-viewport';
 import {
   DEFAULT_AI_STORAGE_KEY,
   type SettingsTab,
@@ -54,37 +56,7 @@ const LazySettingsDeleteAccountDialog = lazy(() =>
   })),
 );
 
-const COMPACT_VIEWPORT_QUERY = '(max-width: 767px)';
-
-function useIsCompactViewport(): boolean {
-  const [isCompact, setIsCompact] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-    const mql = window.matchMedia(COMPACT_VIEWPORT_QUERY);
-    const update = (event?: MediaQueryListEvent) => {
-      setIsCompact(event ? event.matches : mql.matches);
-    };
-    update();
-
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', update);
-      return () => {
-        mql.removeEventListener('change', update);
-      };
-    }
-    return undefined;
-  }, []);
-
-  return isCompact;
-}
+const SETTINGS_COMPACT_VIEWPORT_REM = 47.9375;
 
 interface SettingsShellCopy {
   readonly navLabel: string;
@@ -96,8 +68,11 @@ interface SettingsShellCopy {
   readonly notSignedIn: string;
   readonly dataPrivacyTitle: string;
   readonly dataPrivacyDescription: string;
+  readonly dataPrivacyGuestDescription: string;
   readonly exportDataButton: string;
   readonly exportDataSuccess: string;
+  readonly exportMarkdownButton: string;
+  readonly exportMarkdownSuccess: string;
   readonly deleteAccountButton: string;
 }
 
@@ -112,9 +87,13 @@ const SETTINGS_SHELL_COPY: Readonly<Record<SupportedLocale, SettingsShellCopy>> 
     notSignedIn: 'Inicia sesión para ver los detalles de tu cuenta y sincronizar tus dispositivos',
     dataPrivacyTitle: 'Datos y privacidad',
     dataPrivacyDescription:
-      'Exporta una copia portátil de tus notas, tareas, eventos e ítems de En mente en JSON o elimina tu cuenta permanentemente.',
+      'Exporta una copia portátil de tus notas, tareas, eventos e ítems de En mente en JSON o Markdown, o elimina tu cuenta permanentemente.',
+    dataPrivacyGuestDescription:
+      'Exporta una copia portátil en Markdown de tus notas, tareas, eventos e ítems locales de En mente.',
     exportDataButton: 'Exportar datos (JSON)',
     exportDataSuccess: 'Copia de tus datos descargada en formato JSON.',
+    exportMarkdownButton: 'Exportar Markdown (.md)',
+    exportMarkdownSuccess: 'Copia de tus datos descargada en formato Markdown.',
     deleteAccountButton: 'Eliminar cuenta',
   },
   en: {
@@ -127,9 +106,13 @@ const SETTINGS_SHELL_COPY: Readonly<Record<SupportedLocale, SettingsShellCopy>> 
     notSignedIn: 'Sign in to manage your account and sync across devices',
     dataPrivacyTitle: 'Data & privacy',
     dataPrivacyDescription:
-      'Export a portable JSON copy of your notes, tasks, events, and In mind items, or permanently delete your account.',
+      'Export a portable JSON or Markdown copy of your notes, tasks, events, and In mind items, or permanently delete your account.',
+    dataPrivacyGuestDescription:
+      'Export a portable Markdown copy of your local notes, tasks, events, and In mind items.',
     exportDataButton: 'Export data (JSON)',
     exportDataSuccess: 'Your JSON data backup has been downloaded.',
+    exportMarkdownButton: 'Export Markdown (.md)',
+    exportMarkdownSuccess: 'Your Markdown data export has been downloaded.',
     deleteAccountButton: 'Delete account',
   },
 };
@@ -199,10 +182,11 @@ export function SettingsView({
   navigateToExternalUrl,
 }: SettingsViewProps): ReactNode {
   const { locale, t } = useI18n();
-  const { user, signOut } = useAuthState();
+  const { status, user, signOut } = useAuthState();
   const apiClient = useApiClient();
+  const syncEngine = useSyncEngine();
   const { query, replace } = useRouter();
-  const isCompactViewport = useIsCompactViewport();
+  const isCompactViewport = useCompactViewport(SETTINGS_COMPACT_VIEWPORT_REM);
 
   const copy = SETTINGS_SHELL_COPY[locale];
   const queryTabParam = query.get('tab');
@@ -228,6 +212,7 @@ export function SettingsView({
 
   // Account export & cascade deletion state
   const [isExportingData, setIsExportingData] = useState(false);
+  const [isExportingMarkdown, setIsExportingMarkdown] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -270,7 +255,7 @@ export function SettingsView({
   }, [onSignOut, replace]);
 
   const handleExportAccountData = useCallback(async () => {
-    if (isExportingData) {
+    if (isExportingData || isExportingMarkdown) {
       return;
     }
     setIsExportingData(true);
@@ -308,7 +293,66 @@ export function SettingsView({
         setIsExportingData(false);
       }
     }
-  }, [apiClient, copy.exportDataSuccess, isExportingData]);
+  }, [apiClient, copy.exportDataSuccess, isExportingData, isExportingMarkdown]);
+
+  const handleExportMarkdownData = useCallback(async () => {
+    if (isExportingData || isExportingMarkdown) {
+      return;
+    }
+    setIsExportingMarkdown(true);
+    setExportError(null);
+    setExportNotice(null);
+    try {
+      const {
+        formatAccountExportBundleAsMarkdown,
+        formatWorkspaceMarkdownExport,
+        readLocalWorkspaceMarkdownDocument,
+      } = await import('./export-markdown');
+      const markdown =
+        user !== null
+          ? formatAccountExportBundleAsMarkdown(await apiClient.account.exportData(), locale)
+          : formatWorkspaceMarkdownExport(
+              await readLocalWorkspaceMarkdownDocument(syncEngine, locale),
+              locale,
+            );
+      if (!mountedRef.current) {
+        return;
+      }
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = `cedar-export-${formatExportDateStamp(new Date())}.md`;
+        anchor.rel = 'noopener';
+        anchor.style.display = 'none';
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        window.setTimeout(() => {
+          URL.revokeObjectURL(objectUrl);
+        }, 1_000);
+      }
+      setExportNotice(copy.exportMarkdownSuccess);
+    } catch (error) {
+      if (mountedRef.current) {
+        setExportError(mapApiErrorMessage(error, tRef.current));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsExportingMarkdown(false);
+      }
+    }
+  }, [
+    apiClient,
+    copy.exportMarkdownSuccess,
+    isExportingData,
+    isExportingMarkdown,
+    locale,
+    syncEngine,
+    user,
+  ]);
 
   const handleSignOut = useCallback(async () => {
     if (isSigningOut) {
@@ -462,14 +506,18 @@ export function SettingsView({
                 </div>
               )}
 
-              {user !== null ? (
+              {status !== 'loading' ? (
                 <div
                   className="cedar-settings__surface-card cedar-settings__privacy-card"
                   data-testid="settings-account-privacy-card"
                 >
                   <div className="cedar-settings__control-copy">
                     <h3 className="cedar-settings__card-title">{copy.dataPrivacyTitle}</h3>
-                    <p className="cedar-settings__control-desc">{copy.dataPrivacyDescription}</p>
+                    <p className="cedar-settings__control-desc">
+                      {user !== null
+                        ? copy.dataPrivacyDescription
+                        : copy.dataPrivacyGuestDescription}
+                    </p>
                   </div>
 
                   {exportNotice !== null ? (
@@ -489,32 +537,52 @@ export function SettingsView({
                   ) : null}
 
                   <div className="cedar-settings__privacy-actions">
+                    {user !== null ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        pill
+                        leftIcon={<Download size={15} strokeWidth={1.5} />}
+                        loading={isExportingData}
+                        loadingLabel={t('common.loading')}
+                        disabled={isExportingMarkdown}
+                        onClick={() => void handleExportAccountData()}
+                      >
+                        {copy.exportDataButton}
+                      </Button>
+                    ) : null}
+
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
                       pill
-                      leftIcon={<Download size={15} strokeWidth={1.5} />}
-                      loading={isExportingData}
+                      leftIcon={<FileText size={15} strokeWidth={1.5} />}
+                      loading={isExportingMarkdown}
                       loadingLabel={t('common.loading')}
-                      onClick={() => void handleExportAccountData()}
+                      disabled={isExportingData}
+                      data-testid="settings-export-markdown"
+                      onClick={() => void handleExportMarkdownData()}
                     >
-                      {copy.exportDataButton}
+                      {copy.exportMarkdownButton}
                     </Button>
 
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      pill
-                      leftIcon={<Trash2 size={15} strokeWidth={1.5} />}
-                      onClick={handleOpenDeleteDialog}
-                    >
-                      {copy.deleteAccountButton}
-                    </Button>
+                    {user !== null ? (
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        pill
+                        leftIcon={<Trash2 size={15} strokeWidth={1.5} />}
+                        onClick={handleOpenDeleteDialog}
+                      >
+                        {copy.deleteAccountButton}
+                      </Button>
+                    ) : null}
                   </div>
 
-                  {deleteDialogMounted ? (
+                  {user !== null && deleteDialogMounted ? (
                     <Suspense fallback={null}>
                       <LazySettingsDeleteAccountDialog
                         open={deleteDialogOpen}

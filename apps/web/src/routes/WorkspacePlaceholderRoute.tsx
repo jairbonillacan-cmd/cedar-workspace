@@ -1,31 +1,22 @@
-import {
-  Button,
-  Checkbox,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  IconButton,
-  Input,
-  ToastStack,
-  cn,
-  useToastQueue,
-} from '@cedar/ui';
+import { Button, Checkbox, IconButton, Input, ToastStack, cn, useToastQueue } from '@cedar/ui';
 import {
   Archive,
   ArrowRightLeft,
+  ArrowUpRight,
   Calendar,
   CalendarClock,
   Check,
   ChevronDown,
   Clock,
   Columns3,
+  FileText,
   Flag,
   Layers,
   Lightbulb,
   List,
   ListChecks,
   ListFilter,
+  Pencil,
   Plus,
   Search,
   Tag,
@@ -36,12 +27,16 @@ import { AnimatePresence, useReducedMotionConfig } from 'motion/react';
 import * as m from 'motion/react-m';
 import {
   type CSSProperties,
+  type ComponentType,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactElement,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   Suspense,
   lazy,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -58,6 +53,7 @@ import {
 } from '../components/morph-motion';
 import '../features/notes/TaskCards.css';
 import '../features/notes/TasksRoute.css';
+import type { TaskRowMenuItem, TaskRowMenuProps } from '../features/notes/TaskRowMenu';
 import type { TaskDockMode } from '../features/notes/TaskSideDock';
 import { type WorkspaceInMindItem, useInMindItems } from '../features/notes/useInMindItems';
 import {
@@ -65,6 +61,7 @@ import {
   useUndoableTaskActions,
 } from '../features/notes/useUndoableTaskActions';
 import {
+  type CreateWorkspaceTaskInput,
   type QuickPostponePreset,
   type QuickPostponeResult,
   type TaskDateScopeCounts,
@@ -87,6 +84,7 @@ import {
 import { useAuthState } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useOptionalRouter } from '../lib/router';
+import { isEditableElement, normalizeSearchText } from '../lib/runtime-utils';
 
 const LazyCalendarWorkspace = lazy(() =>
   import('../features/calendar/CalendarWorkspace').then((module) => ({
@@ -106,6 +104,21 @@ const LazyTaskSideDock = lazy(() =>
   })),
 );
 
+let cachedTaskRowMenu: ComponentType<TaskRowMenuProps> | null = null;
+let taskRowMenuPromise: Promise<{ default: ComponentType<TaskRowMenuProps> }> | null = null;
+
+function loadTaskRowMenu(): Promise<{ default: ComponentType<TaskRowMenuProps> }> {
+  if (!taskRowMenuPromise) {
+    taskRowMenuPromise = import('../features/notes/TaskRowMenu').then((module) => {
+      cachedTaskRowMenu = module.default;
+      return { default: module.default };
+    });
+  }
+  return taskRowMenuPromise;
+}
+
+const LazyTaskRowMenu = lazy(loadTaskRowMenu);
+
 export interface WorkspacePlaceholderRouteProps {
   readonly section: 'notes' | 'tasks' | 'calendar';
 }
@@ -118,32 +131,8 @@ const OPEN_OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], dialog[open], [data-radix-popper-content-wrapper], [role="menu"]';
 const IN_MIND_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
 
-function normalizeSearchToken(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '');
-}
-
-function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tagName = target.tagName;
-  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
-    return true;
-  }
-  if (target.isContentEditable) {
-    return true;
-  }
-  const editableAttr = target.getAttribute('contenteditable');
-  if (editableAttr !== null && editableAttr.toLowerCase() !== 'false') {
-    return true;
-  }
-  return (
-    target.closest('[contenteditable]:not([contenteditable="false"]), [role="textbox"]') !== null
-  );
+function isModifiedNavigationClick(event: ReactMouseEvent<HTMLAnchorElement>): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
 }
 
 function hasOpenModalOrMenu(): boolean {
@@ -152,6 +141,78 @@ function hasOpenModalOrMenu(): boolean {
   }
   return document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
 }
+
+interface DeferredMenuTriggerHandlers {
+  readonly 'aria-haspopup'?: 'menu';
+  readonly 'aria-expanded'?: boolean;
+  readonly onClick?: () => void;
+  readonly onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onMouseEnter?: () => void;
+  readonly onFocus?: () => void;
+}
+
+interface DeferredTaskMenuProps {
+  readonly align?: 'start' | 'end' | 'center';
+  readonly items: readonly TaskRowMenuItem[];
+  readonly renderTrigger: (handlers: DeferredMenuTriggerHandlers) => ReactElement;
+}
+
+const DeferredTaskMenu = memo(function DeferredTaskMenu({
+  align = 'end',
+  items,
+  renderTrigger,
+}: DeferredTaskMenuProps): ReactNode {
+  const [hydrated, setHydrated] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  const prefetch = useCallback(() => {
+    void loadTaskRowMenu();
+  }, []);
+
+  const handleActivateClick = useCallback(() => {
+    void loadTaskRowMenu();
+    setHydrated(true);
+    setOpen(true);
+  }, []);
+
+  const handleActivateKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      void loadTaskRowMenu();
+      setHydrated(true);
+      setOpen(true);
+    }
+  }, []);
+
+  if (!hydrated) {
+    return renderTrigger({
+      'aria-haspopup': 'menu',
+      'aria-expanded': false,
+      onClick: handleActivateClick,
+      onKeyDown: handleActivateKeyDown,
+      onMouseEnter: prefetch,
+      onFocus: prefetch,
+    });
+  }
+
+  const MenuComponent = cachedTaskRowMenu ?? LazyTaskRowMenu;
+  const fallbackTrigger = renderTrigger({
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+  });
+
+  return (
+    <Suspense fallback={fallbackTrigger}>
+      <MenuComponent
+        open={open}
+        onOpenChange={setOpen}
+        align={align}
+        trigger={renderTrigger({})}
+        items={items}
+      />
+    </Suspense>
+  );
+});
 
 function getInMindDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
   const localeTag = locale === 'en' ? 'en-US' : 'es-MX';
@@ -309,6 +370,404 @@ interface TaskGroupBucket {
   readonly items: readonly WorkspaceTaskItem[];
 }
 
+interface BoardColumnOption {
+  readonly key: string;
+  readonly label: string;
+}
+
+interface TasksRouteCardCopy {
+  readonly postponeTask: string;
+  readonly postponeThisAfternoon: string;
+  readonly postponeTomorrow: string;
+  readonly postponeNextWeek: string;
+  readonly postponeNextWeekHint: string;
+  readonly moveTo: string;
+  readonly addSubtaskAction: string;
+  readonly deleteTask: string;
+  readonly toggleSubtasks: string;
+  readonly cycleStatus: string;
+  readonly subtaskPlaceholder: string;
+}
+
+interface TasksRouteCardProps {
+  readonly task: WorkspaceTaskItem;
+  readonly locale: 'es' | 'en';
+  readonly isBoard: boolean;
+  readonly showSubtaskTree: boolean;
+  readonly isKeyboardActive: boolean;
+  readonly isSubtasksExpanded: boolean;
+  readonly isAddingSubtask: boolean;
+  readonly isReducedMotion: boolean;
+  readonly afternoonDueTime: string;
+  readonly currentColKey: string;
+  readonly boardMoveOptions?: readonly BoardColumnOption[];
+  readonly copy: TasksRouteCardCopy;
+  readonly saveLabel: string;
+  readonly onFocusTask: (taskId: string) => void;
+  readonly onToggleTaskDone: (taskId: string) => void;
+  readonly onOpenTaskDetail: (taskId: string) => void;
+  readonly onPostponeTask: (task: WorkspaceTaskItem, preset: QuickPostponePreset) => void;
+  readonly onMoveTaskToColumn: (taskId: string, colKey: string) => void;
+  readonly onToggleInlineSubtask: (taskId: string) => void;
+  readonly onCancelInlineSubtask: (taskId: string) => void;
+  readonly onSubmitInlineSubtask: (taskId: string, title: string) => void;
+  readonly onDeleteTask: (taskId: string) => void;
+  readonly onToggleSubtasksVisibility: (taskId: string) => void;
+  readonly onCycleTaskStatus: (task: WorkspaceTaskItem) => void;
+  readonly onToggleSubtask: (taskId: string, subtaskId: string) => void;
+  readonly onDragStartTask?: (taskId: string, event: DragEvent<HTMLElement>) => void;
+  readonly onDragEndTask?: () => void;
+}
+
+const TasksRouteCard = memo(function TasksRouteCard({
+  task,
+  locale,
+  isBoard,
+  showSubtaskTree,
+  isKeyboardActive,
+  isSubtasksExpanded,
+  isAddingSubtask,
+  isReducedMotion,
+  afternoonDueTime,
+  currentColKey,
+  boardMoveOptions,
+  copy,
+  saveLabel,
+  onFocusTask,
+  onToggleTaskDone,
+  onOpenTaskDetail,
+  onPostponeTask,
+  onMoveTaskToColumn,
+  onToggleInlineSubtask,
+  onCancelInlineSubtask,
+  onSubmitInlineSubtask,
+  onDeleteTask,
+  onToggleSubtasksVisibility,
+  onCycleTaskStatus,
+  onToggleSubtask,
+  onDragStartTask,
+  onDragEndTask,
+}: TasksRouteCardProps): ReactNode {
+  const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+  const addSubtaskBtnRef = useRef<HTMLButtonElement | null>(null);
+  const titleBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!isAddingSubtask) {
+      setInlineSubtaskText('');
+    }
+  }, [isAddingSubtask]);
+
+  const isDone = task.status === 'done';
+  const statusMeta = getTaskStatusPresentation(task.status, locale);
+  const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
+  const hasSubtasks = task.subtasks.length > 0;
+  const completedSubtasks = task.subtasks.filter((sub) => sub.completed).length;
+  const hasMeta =
+    task.status === 'in_progress' ||
+    Boolean(priorityMeta) ||
+    Boolean(task.tag) ||
+    Boolean(task.dueLabel) ||
+    Boolean(task.dueTime) ||
+    (!showSubtaskTree && hasSubtasks);
+
+  const postponeMenuItems = useMemo<readonly TaskRowMenuItem[]>(
+    () => [
+      {
+        key: 'this_afternoon',
+        label: copy.postponeThisAfternoon,
+        shortcut: afternoonDueTime,
+        onSelect: () => onPostponeTask(task, 'this_afternoon'),
+      },
+      {
+        key: 'tomorrow',
+        label: copy.postponeTomorrow,
+        shortcut: '09:00',
+        onSelect: () => onPostponeTask(task, 'tomorrow'),
+      },
+      {
+        key: 'next_week',
+        label: copy.postponeNextWeek,
+        shortcut: copy.postponeNextWeekHint,
+        onSelect: () => onPostponeTask(task, 'next_week'),
+      },
+    ],
+    [
+      afternoonDueTime,
+      copy.postponeNextWeek,
+      copy.postponeNextWeekHint,
+      copy.postponeThisAfternoon,
+      copy.postponeTomorrow,
+      onPostponeTask,
+      task,
+    ],
+  );
+
+  const moveMenuItems = useMemo<readonly TaskRowMenuItem[]>(() => {
+    if (!isBoard || !boardMoveOptions) {
+      return [];
+    }
+    return boardMoveOptions.map((colOption) => ({
+      key: colOption.key,
+      label: colOption.label,
+      selected: currentColKey === colOption.key,
+      onSelect: () => onMoveTaskToColumn(task.id, colOption.key),
+    }));
+  }, [boardMoveOptions, currentColKey, isBoard, onMoveTaskToColumn, task.id]);
+
+  const renderPostponeTrigger = useCallback(
+    (handlers: DeferredMenuTriggerHandlers) => (
+      <IconButton
+        variant="ghost"
+        size="sm"
+        aria-label={`${copy.postponeTask}: ${task.title}`}
+        title={copy.postponeTask}
+        icon={<CalendarClock size={14} strokeWidth={1.5} />}
+        className="cedar-task-card__tool-btn cedar-task-card__postpone-btn"
+        {...handlers}
+      />
+    ),
+    [copy.postponeTask, task.title],
+  );
+
+  const renderMoveTrigger = useCallback(
+    (handlers: DeferredMenuTriggerHandlers) => (
+      <IconButton
+        variant="ghost"
+        size="sm"
+        aria-label={`${copy.moveTo}: ${task.title}`}
+        title={copy.moveTo}
+        icon={<ArrowRightLeft size={14} strokeWidth={1.5} />}
+        className="cedar-task-card__tool-btn cedar-task-card__move-btn"
+        {...handlers}
+      />
+    ),
+    [copy.moveTo, task.title],
+  );
+
+  const restoreInlineSubtaskFocus = useCallback(() => {
+    const target = addSubtaskBtnRef.current ?? titleBtnRef.current;
+    if (target?.isConnected) {
+      target.focus({ preventScroll: true });
+    } else if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        (addSubtaskBtnRef.current ?? titleBtnRef.current)?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  return (
+    <m.div className="cedar-task-motion-wrap" {...(isReducedMotion ? {} : morphListItemMotion)}>
+      <article
+        draggable={isBoard || undefined}
+        data-task-morph-id={task.id}
+        data-keyboard-active={isKeyboardActive ? 'true' : undefined}
+        className={cn(
+          isBoard ? 'cedar-task-card' : 'cedar-task-row',
+          isDone && (isBoard ? 'cedar-task-card--done' : 'cedar-task-row--done'),
+          isKeyboardActive && (isBoard ? 'cedar-task-card--active' : 'cedar-task-row--active'),
+        )}
+        onFocusCapture={() => onFocusTask(task.id)}
+        onDragStart={
+          isBoard && onDragStartTask ? (event) => onDragStartTask(task.id, event) : undefined
+        }
+        onDragEnd={isBoard ? onDragEndTask : undefined}
+      >
+        <div className="cedar-task-row__main">
+          <div className="cedar-task-card__lead">
+            <Checkbox
+              checked={isDone}
+              strikethroughOnChecked
+              onCheckedChange={() => onToggleTaskDone(task.id)}
+              aria-label={task.title}
+              className="cedar-task-card__checkbox-only"
+            />
+            <button
+              ref={titleBtnRef}
+              type="button"
+              className={cn(
+                'cedar-task-card__title-btn',
+                isDone && 'cedar-task-card__title-btn--done',
+              )}
+              onClick={() => onOpenTaskDetail(task.id)}
+            >
+              {task.title}
+            </button>
+          </div>
+          <div className="cedar-task-row__end-controls">
+            <div className="cedar-task-card__tools">
+              <DeferredTaskMenu
+                align="end"
+                items={postponeMenuItems}
+                renderTrigger={renderPostponeTrigger}
+              />
+              {isBoard ? (
+                <DeferredTaskMenu
+                  align="end"
+                  items={moveMenuItems}
+                  renderTrigger={renderMoveTrigger}
+                />
+              ) : (
+                <IconButton
+                  ref={addSubtaskBtnRef}
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${copy.addSubtaskAction}: ${task.title}`}
+                  icon={<Plus size={14} strokeWidth={1.5} />}
+                  className="cedar-task-card__tool-btn"
+                  onClick={() => onToggleInlineSubtask(task.id)}
+                />
+              )}
+              <IconButton
+                variant="ghost"
+                size="sm"
+                aria-label={`${copy.deleteTask}: ${task.title}`}
+                icon={<Trash2 size={14} strokeWidth={1.5} />}
+                className="cedar-task-card__tool-btn cedar-task-card__delete-btn"
+                onClick={() => onDeleteTask(task.id)}
+              />
+            </div>
+
+            {showSubtaskTree && hasSubtasks ? (
+              <button
+                type="button"
+                className="cedar-task-row__chevron-btn cedar-pressable"
+                aria-expanded={isSubtasksExpanded}
+                data-expanded={isSubtasksExpanded ? 'true' : undefined}
+                aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
+                onClick={() => onToggleSubtasksVisibility(task.id)}
+              >
+                <span className="cedar-task-row__chevron-count cedar-tabular">
+                  {completedSubtasks}/{task.subtasks.length}
+                </span>
+                <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
+
+        {hasMeta ? (
+          <div className="cedar-task-row__meta">
+            {task.status === 'in_progress' ? (
+              <button
+                type="button"
+                className="cedar-task-meta-item cedar-task-meta-item--accent"
+                aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
+                onClick={() => onCycleTaskStatus(task)}
+              >
+                <span className="cedar-task-meta-dot" aria-hidden="true" />
+                <span>{statusMeta.label}</span>
+              </button>
+            ) : null}
+
+            {priorityMeta ? (
+              <span className="cedar-task-meta-item" data-priority={task.priority}>
+                <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{priorityMeta.label}</span>
+              </span>
+            ) : null}
+
+            {task.tag ? (
+              <span className="cedar-task-meta-item">
+                <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.tag}</span>
+              </span>
+            ) : null}
+
+            {task.dueLabel ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueLabel}</span>
+              </span>
+            ) : null}
+
+            {task.dueTime ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueTime}</span>
+              </span>
+            ) : null}
+
+            {!showSubtaskTree && hasSubtasks ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <ListChecks size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  {completedSubtasks}/{task.subtasks.length}
+                </span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {showSubtaskTree && isAddingSubtask ? (
+          <form
+            className="cedar-task-card__inline-subtask"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const clean = inlineSubtaskText.trim();
+              if (clean.length === 0) {
+                return;
+              }
+              onSubmitInlineSubtask(task.id, clean);
+              setInlineSubtaskText('');
+              restoreInlineSubtaskFocus();
+            }}
+          >
+            <Input
+              size="sm"
+              autoFocus
+              autoComplete="off"
+              aria-label={copy.subtaskPlaceholder}
+              placeholder={copy.subtaskPlaceholder}
+              value={inlineSubtaskText}
+              onChange={(event) => setInlineSubtaskText(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setInlineSubtaskText('');
+                  onCancelInlineSubtask(task.id);
+                  restoreInlineSubtaskFocus();
+                }
+              }}
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              disabled={!inlineSubtaskText.trim()}
+            >
+              {saveLabel}
+            </Button>
+          </form>
+        ) : null}
+      </article>
+
+      {showSubtaskTree && hasSubtasks ? (
+        <TaskSubtasksDisclosure
+          open={isSubtasksExpanded}
+          isReducedMotion={isReducedMotion}
+          ariaLabel={copy.toggleSubtasks}
+        >
+          {task.subtasks.map((sub) => (
+            <li key={sub.id} className="cedar-task-subtasks__item">
+              <Checkbox
+                checked={sub.completed}
+                strikethroughOnChecked
+                onCheckedChange={() => onToggleSubtask(task.id, sub.id)}
+                label={sub.title}
+                className="cedar-task-subtasks__checkbox"
+              />
+            </li>
+          ))}
+        </TaskSubtasksDisclosure>
+      ) : null}
+    </m.div>
+  );
+});
+
 function TasksRouteView(): ReactNode {
   const { t, locale } = useI18n();
   const { user, isAuthenticated } = useAuthState();
@@ -327,6 +786,7 @@ function TasksRouteView(): ReactNode {
     toggleSubtask,
     addSubtask,
     updateSubtask,
+    reorderSubtasks,
     deleteSubtask,
     deleteTask: removeTask,
     reinsertTask,
@@ -337,9 +797,11 @@ function TasksRouteView(): ReactNode {
   const {
     items: inMindItems,
     addItem: addInMindItem,
+    updateItem: updateInMindItem,
     scheduleToday: scheduleInMindToday,
     snoozeItem: snoozeInMindItem,
     completeItem: completeInMindItem,
+    deleteItem: deleteInMindItem,
   } = useInMindItems(userId);
 
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 4 });
@@ -417,16 +879,38 @@ function TasksRouteView(): ReactNode {
 
   const [collapsedTaskIds, setCollapsedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [addingSubtaskForId, setAddingSubtaskForId] = useState<string | null>(null);
-  const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+
+  const [addingBoardColKey, setAddingBoardColKey] = useState<string | null>(null);
+  const [boardQuickAddDraft, setBoardQuickAddDraft] = useState('');
+  const boardQuickAddInputRef = useRef<HTMLInputElement | null>(null);
+  const boardQuickAddCompositionEndAtRef = useRef<number | null>(null);
 
   const inMindInputId = useId();
   const inMindInputRef = useRef<HTMLInputElement | null>(null);
   const [inMindDraft, setInMindDraft] = useState('');
+  const [editingInMindId, setEditingInMindId] = useState<string | null>(null);
+  const [editingInMindTitle, setEditingInMindTitle] = useState('');
+  const [editingInMindContext, setEditingInMindContext] = useState('');
+  const editingInMindTitleRef = useRef<HTMLInputElement | null>(null);
   const lastCompositionEndAtRef = useRef<number | null>(null);
   const busyInMindIdsRef = useRef<Map<string, 'snooze' | 'terminal'>>(new Map());
   const [busyInMindIds, setBusyInMindIds] = useState<ReadonlyMap<string, 'snooze' | 'terminal'>>(
     () => new Map(),
   );
+
+  useEffect(() => {
+    if (addingBoardColKey === null) {
+      return;
+    }
+    boardQuickAddInputRef.current?.focus();
+  }, [addingBoardColKey]);
+
+  useEffect(() => {
+    if (editingInMindId === null) {
+      return;
+    }
+    editingInMindTitleRef.current?.focus();
+  }, [editingInMindId]);
 
   useEffect(() => {
     if (!router || handledViewQueryRef.current === router.query) {
@@ -575,15 +1059,17 @@ function TasksRouteView(): ReactNode {
     });
   }, []);
 
-  const handleInlineSubtaskSubmit = useCallback(
-    (event: FormEvent<HTMLFormElement>, taskId: string) => {
-      event.preventDefault();
-      const clean = inlineSubtaskText.trim();
-      if (clean.length === 0) {
-        return;
-      }
-      addSubtask(taskId, clean);
-      setInlineSubtaskText('');
+  const handleToggleInlineSubtask = useCallback((taskId: string) => {
+    setAddingSubtaskForId((current) => (current === taskId ? null : taskId));
+  }, []);
+
+  const handleCancelInlineSubtask = useCallback((taskId: string) => {
+    setAddingSubtaskForId((current) => (current === taskId ? null : current));
+  }, []);
+
+  const handleSubmitInlineSubtask = useCallback(
+    (taskId: string, cleanTitle: string) => {
+      addSubtask(taskId, cleanTitle);
       setAddingSubtaskForId(null);
       setCollapsedTaskIds((prev) => {
         if (!prev.has(taskId)) {
@@ -594,7 +1080,7 @@ function TasksRouteView(): ReactNode {
         return next;
       });
     },
-    [addSubtask, inlineSubtaskText],
+    [addSubtask],
   );
 
   const submitInMindDraft = useCallback(() => {
@@ -659,18 +1145,19 @@ function TasksRouteView(): ReactNode {
   const handleScheduleInMindToday = useCallback(
     (item: WorkspaceInMindItem) => {
       void runInMindAction(item.id, 'terminal', async () => {
-        const localCreatedTask = !isAuthenticated
-          ? addTask({
-              title: item.title,
-              description: item.context ?? null,
-              noteId: item.sourceNoteId ?? null,
-              sourceQuote: item.sourceQuote ?? null,
-              dueLabel: locale === 'en' ? 'Today' : 'Hoy',
-            })
-          : null;
-
         const remoteTaskId = await scheduleInMindToday(item.id);
-        const createdTaskId = isAuthenticated ? remoteTaskId : (localCreatedTask?.id ?? null);
+        const optimisticTask =
+          remoteTaskId === null
+            ? addTask({
+                title: item.title,
+                description: item.context ?? null,
+                noteId: item.sourceNoteId ?? null,
+                sourceQuote: item.sourceQuote ?? null,
+                dueLabel: locale === 'en' ? 'Today' : 'Hoy',
+                localOnly: isAuthenticated,
+              })
+            : null;
+        const createdTaskId = remoteTaskId ?? optimisticTask?.id ?? null;
 
         notify({
           tone: 'success',
@@ -706,12 +1193,24 @@ function TasksRouteView(): ReactNode {
   );
 
   const handleSnoozeInMind = useCallback(
-    (item: WorkspaceInMindItem) => {
+    (item: WorkspaceInMindItem, days: 1 | 3 | 7 = 3) => {
       void runInMindAction(item.id, 'snooze', async () => {
-        await snoozeInMindItem(item.id, 3);
+        await snoozeInMindItem(item.id, days);
+        const title =
+          days === 1
+            ? locale === 'en'
+              ? 'Snoozed for 1 day'
+              : 'Pospuesto 1 día'
+            : days === 7
+              ? locale === 'en'
+                ? 'Snoozed for 1 week'
+                : 'Pospuesto 1 semana'
+              : locale === 'en'
+                ? 'Snoozed for 3 days'
+                : 'Pospuesto 3 días';
         notify({
           tone: 'neutral',
-          title: locale === 'en' ? 'Snoozed for 3 days' : 'Pospuesto 3 días',
+          title,
         });
       });
     },
@@ -741,6 +1240,81 @@ function TasksRouteView(): ReactNode {
       });
     },
     [addInMindItem, completeInMindItem, locale, notify, runInMindAction],
+  );
+
+  const handleDeleteInMind = useCallback(
+    (item: WorkspaceInMindItem) => {
+      void runInMindAction(item.id, 'terminal', async () => {
+        if (editingInMindId === item.id) {
+          setEditingInMindId(null);
+        }
+        await deleteInMindItem(item.id);
+        notify({
+          tone: 'neutral',
+          title: locale === 'en' ? 'Removed from In mind' : 'Eliminado de En mente',
+          action: {
+            label: locale === 'en' ? 'Undo' : 'Deshacer',
+            onClick: () => {
+              addInMindItem({
+                title: item.title,
+                context: item.context,
+                nudgeIntervalDays: item.nudgeIntervalDays,
+                sourceNoteId: item.sourceNoteId,
+                sourceQuote: item.sourceQuote,
+              });
+            },
+          },
+        });
+      });
+    },
+    [addInMindItem, deleteInMindItem, editingInMindId, locale, notify, runInMindAction],
+  );
+
+  const startEditingInMind = useCallback((item: WorkspaceInMindItem) => {
+    setEditingInMindId(item.id);
+    setEditingInMindTitle(item.title);
+    setEditingInMindContext(item.context ?? '');
+  }, []);
+
+  const cancelEditingInMind = useCallback((itemId: string) => {
+    setEditingInMindId(null);
+    setEditingInMindTitle('');
+    setEditingInMindContext('');
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const container = tasksMainRef.current;
+        const cards = container?.querySelectorAll<HTMLElement>('[data-in-mind-id]');
+        const card = cards ? Array.from(cards).find((el) => el.dataset.inMindId === itemId) : null;
+        card?.querySelector<HTMLButtonElement>('.cedar-in-mind-card__edit-btn')?.focus();
+      });
+    }
+  }, []);
+
+  const submitEditingInMind = useCallback(
+    (event: FormEvent<HTMLFormElement>, item: WorkspaceInMindItem) => {
+      event.preventDefault();
+      const cleanTitle = editingInMindTitle.trim();
+      if (cleanTitle.length === 0) {
+        return;
+      }
+      const cleanContext = editingInMindContext.trim() || null;
+      void updateInMindItem(item.id, { title: cleanTitle, context: cleanContext });
+      setEditingInMindId(null);
+      setEditingInMindTitle('');
+      setEditingInMindContext('');
+    },
+    [editingInMindContext, editingInMindTitle, updateInMindItem],
+  );
+
+  const handleOpenInMindSourceNote = useCallback(
+    (event: ReactMouseEvent<HTMLAnchorElement>, sourceNoteId: string) => {
+      if (isModifiedNavigationClick(event) || !router) {
+        return;
+      }
+      event.preventDefault();
+      router.push('/notes', { query: { note: sourceNoteId } });
+    },
+    [router],
   );
 
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
@@ -805,10 +1379,25 @@ function TasksRouteView(): ReactNode {
             inMindEmptyBody: 'Keep undated ideas or open thoughts here for gentle reminders',
             inMindSnoozed: 'Snoozed',
             scheduleToday: 'Schedule today',
+            snoozeGroupLabel: 'Snooze reminder',
+            snooze1Day: 'Snooze 1 day',
             snooze3Days: 'Snooze 3 days',
+            snooze7Days: 'Snooze 1 week',
+            snooze1DayShort: '1d',
+            snooze3DaysShort: '3d',
+            snooze7DaysShort: '1w',
+            editInMind: 'Edit item',
+            deleteInMind: 'Delete item',
+            inMindTitleLabel: 'Title',
+            inMindContextLabel: 'Context',
+            inMindContextPlaceholder: 'Add context…',
+            cancel: 'Cancel',
+            viewSourceNote: 'View source note',
             markDone: 'Done',
             quickAddPlaceholder: 'Add a task…',
             quickAddSubmit: 'Add',
+            addTaskInColumn: 'Add task',
+            archiveCompleted: 'Archive completed',
             addSubtaskAction: 'Add subtask',
             subtaskPlaceholder: 'New subtask…',
             toggleSubtasks: 'Show or hide subtasks',
@@ -865,10 +1454,25 @@ function TasksRouteView(): ReactNode {
             inMindEmptyBody: 'Guarda ideas o pendientes sin fecha fija para recordarlos con calma',
             inMindSnoozed: 'Pospuesto',
             scheduleToday: 'Agendar hoy',
+            snoozeGroupLabel: 'Posponer recordatorio',
+            snooze1Day: 'Posponer 1 día',
             snooze3Days: 'Posponer 3 días',
+            snooze7Days: 'Posponer 1 semana',
+            snooze1DayShort: '1d',
+            snooze3DaysShort: '3d',
+            snooze7DaysShort: '1 sem',
+            editInMind: 'Editar elemento',
+            deleteInMind: 'Eliminar elemento',
+            inMindTitleLabel: 'Título',
+            inMindContextLabel: 'Contexto',
+            inMindContextPlaceholder: 'Añade contexto…',
+            cancel: 'Cancelar',
+            viewSourceNote: 'Ver nota de origen',
             markDone: 'Listo',
             quickAddPlaceholder: 'Añadir una tarea…',
             quickAddSubmit: 'Añadir',
+            addTaskInColumn: 'Añadir tarea',
+            archiveCompleted: 'Archivar completadas',
             addSubtaskAction: 'Añadir subtarea',
             subtaskPlaceholder: 'Nueva subtarea…',
             toggleSubtasks: 'Mostrar u ocultar subtareas',
@@ -893,7 +1497,7 @@ function TasksRouteView(): ReactNode {
     [locale],
   );
 
-  const normalizedSearch = useMemo(() => normalizeSearchToken(searchQuery), [searchQuery]);
+  const normalizedSearch = useMemo(() => normalizeSearchText(searchQuery), [searchQuery]);
 
   const baseFilteredTasks = useMemo(() => {
     return tasks.filter((item) => {
@@ -910,7 +1514,7 @@ function TasksRouteView(): ReactNode {
         return false;
       }
       if (normalizedSearch.length > 0) {
-        const haystack = normalizeSearchToken(
+        const haystack = normalizeSearchText(
           [
             item.title,
             item.description ?? '',
@@ -1081,25 +1685,116 @@ function TasksRouteView(): ReactNode {
     [boardGroupMode, kanbanColumns, updateTask, updateTaskStatus],
   );
 
-  const handleDropOnColumn = (event: DragEvent<HTMLElement>, colKey: string) => {
-    event.preventDefault();
-    const droppedId = event.dataTransfer.getData('text/plain') || draggedTaskId;
-    if (droppedId) {
-      moveTaskToColumn(droppedId, colKey);
-    }
+  const handleDropOnColumn = useCallback(
+    (event: DragEvent<HTMLElement>, colKey: string) => {
+      event.preventDefault();
+      const droppedId = event.dataTransfer.getData('text/plain') || draggedTaskId;
+      if (droppedId) {
+        moveTaskToColumn(droppedId, colKey);
+      }
+      setDraggedTaskId(null);
+      setDragOverCol(null);
+    },
+    [draggedTaskId, moveTaskToColumn],
+  );
+
+  const handleDragStartTask = useCallback((taskId: string, event: DragEvent<HTMLElement>) => {
+    setDraggedTaskId(taskId);
+    event.dataTransfer.setData('text/plain', taskId);
+    event.dataTransfer.effectAllowed = 'move';
+  }, []);
+
+  const handleDragEndTask = useCallback(() => {
     setDraggedTaskId(null);
     setDragOverCol(null);
-  };
+  }, []);
 
-  const cycleTaskStatus = (task: WorkspaceTaskItem) => {
-    const next: WorkspaceTaskStatus =
-      task.status === 'pending'
-        ? 'in_progress'
-        : task.status === 'in_progress'
-          ? 'done'
-          : 'pending';
-    updateTaskStatus(task.id, next);
-  };
+  const cycleTaskStatus = useCallback(
+    (task: WorkspaceTaskItem) => {
+      const next: WorkspaceTaskStatus =
+        task.status === 'pending'
+          ? 'in_progress'
+          : task.status === 'in_progress'
+            ? 'done'
+            : 'pending';
+      updateTaskStatus(task.id, next);
+    },
+    [updateTaskStatus],
+  );
+
+  const handleArchiveCompleted = useCallback(() => {
+    const completedIds = tasks.filter((task) => task.status === 'done').map((task) => task.id);
+    if (completedIds.length === 0) {
+      return;
+    }
+    for (const id of completedIds) {
+      archiveTaskRaw(id);
+    }
+    const count = completedIds.length;
+    const title =
+      locale === 'en'
+        ? count === 1
+          ? '1 completed task archived'
+          : `${count} completed tasks archived`
+        : count === 1
+          ? '1 tarea completada archivada'
+          : `${count} tareas completadas archivadas`;
+    notify({
+      tone: 'neutral',
+      title,
+      action: {
+        label: copy.undo,
+        onClick: () => {
+          for (const id of completedIds) {
+            restoreTask(id);
+          }
+        },
+      },
+    });
+  }, [archiveTaskRaw, copy.undo, locale, notify, restoreTask, tasks]);
+
+  const submitBoardColumnQuickAdd = useCallback(
+    (col: KanbanColumnSpec) => {
+      const cleanTitle = boardQuickAddDraft.trim();
+      if (cleanTitle.length === 0) {
+        return;
+      }
+      let input: CreateWorkspaceTaskInput;
+      if (boardGroupMode === 'status') {
+        input = { title: cleanTitle, status: col.key as WorkspaceTaskStatus };
+      } else if (boardGroupMode === 'priority') {
+        input = {
+          title: cleanTitle,
+          priority: col.key === 'none' ? null : (col.key as WorkspaceTaskPriority),
+        };
+      } else {
+        input = {
+          title: cleanTitle,
+          tag: col.key === '__none__' ? null : col.label,
+        };
+      }
+      const created = addTask(input);
+      if (created) {
+        setBoardQuickAddDraft('');
+      }
+    },
+    [addTask, boardGroupMode, boardQuickAddDraft],
+  );
+
+  const closeBoardColumnQuickAdd = useCallback((colKey: string) => {
+    setAddingBoardColKey(null);
+    setBoardQuickAddDraft('');
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const container = tasksMainRef.current;
+        const buttons = container?.querySelectorAll<HTMLButtonElement>('[data-board-add-col]');
+        const trigger = buttons
+          ? Array.from(buttons).find((btn) => btn.dataset.boardAddCol === colKey)
+          : null;
+        trigger?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
 
   const resetFilters = useCallback(() => {
     setGroupBy('none');
@@ -1206,7 +1901,7 @@ function TasksRouteView(): ReactNode {
         return;
       }
       if (
-        isEditableShortcutTarget(event.target) ||
+        isEditableElement(event.target) ||
         activeDock !== null ||
         selectedTaskId !== null ||
         hasOpenModalOrMenu()
@@ -1238,10 +1933,13 @@ function TasksRouteView(): ReactNode {
         } else if (viewMode === 'list') {
           quickAddInputRef.current?.focus();
         } else {
-          switchViewMode('list');
-          window.requestAnimationFrame(() => {
-            quickAddInputRef.current?.focus();
-          });
+          const firstCol = kanbanColumns[0];
+          if (tasks.length > 0 && filteredTasks.length > 0 && firstCol) {
+            setAddingBoardColKey(firstCol.key);
+            setBoardQuickAddDraft('');
+          } else {
+            setActiveDock('create');
+          }
         }
         return;
       }
@@ -1299,9 +1997,12 @@ function TasksRouteView(): ReactNode {
   }, [
     activeDock,
     activeTaskId,
+    filteredTasks.length,
     focusTaskById,
+    kanbanColumns,
     selectedTaskId,
     switchViewMode,
+    tasks.length,
     toggleTaskDone,
     viewMode,
     visibleTaskIds,
@@ -1314,300 +2015,82 @@ function TasksRouteView(): ReactNode {
         ? copy.groupByTag
         : copy.groupByStatus;
 
-  const afternoonPreview = computeQuickPostponeTarget('this_afternoon', locale);
+  const boardGroupMenuItems = useMemo<readonly TaskRowMenuItem[]>(
+    () => [
+      {
+        key: 'status',
+        label: copy.groupByStatus,
+        selected: boardGroupMode === 'status',
+        onSelect: () => setBoardGroupMode('status'),
+      },
+      {
+        key: 'priority',
+        label: copy.groupByPriority,
+        selected: boardGroupMode === 'priority',
+        onSelect: () => setBoardGroupMode('priority'),
+      },
+      {
+        key: 'tag',
+        label: copy.groupByTag,
+        selected: boardGroupMode === 'tag',
+        onSelect: () => setBoardGroupMode('tag'),
+      },
+    ],
+    [boardGroupMode, copy.groupByPriority, copy.groupByStatus, copy.groupByTag],
+  );
 
-  const renderCleanTaskRow = (task: WorkspaceTaskItem, showSubtaskTree = true) => {
-    const isBoard = viewMode === 'board';
-    const isDone = task.status === 'done';
-    const isKeyboardActive = activeTaskId === task.id;
-    const statusMeta = getTaskStatusPresentation(task.status, locale);
-    const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
-    const hasSubtasks = task.subtasks.length > 0;
-    const isSubtasksExpanded = !collapsedTaskIds.has(task.id);
-    const completedSubtasks = task.subtasks.filter((sub) => sub.completed).length;
-    const hasMeta =
-      task.status === 'in_progress' ||
-      Boolean(priorityMeta) ||
-      Boolean(task.tag) ||
-      Boolean(task.dueLabel) ||
-      Boolean(task.dueTime) ||
-      (!showSubtaskTree && hasSubtasks);
-
-    const currentColKey =
-      boardGroupMode === 'status'
-        ? task.status
-        : boardGroupMode === 'priority'
-          ? (task.priority ?? 'none')
-          : (task.tag?.toLowerCase() ?? '__none__');
-
-    // Motion wrapper (the <article> keeps native HTML5 drag on Board cards):
-    // rows fade out on delete while siblings close the gap smoothly without O(N) layoutId snapshots.
-    return (
-      <m.div
-        key={task.id}
-        className="cedar-task-motion-wrap"
-        {...(isReducedMotion ? {} : morphListItemMotion)}
+  const renderBoardGroupTrigger = useCallback(
+    (handlers: DeferredMenuTriggerHandlers) => (
+      <button
+        type="button"
+        aria-label={copy.groupMenuLabel}
+        className="cedar-route-view__group-trigger cedar-pressable"
+        {...handlers}
       >
-        <article
-          draggable={isBoard || undefined}
-          data-task-morph-id={task.id}
-          data-keyboard-active={isKeyboardActive ? 'true' : undefined}
-          className={cn(
-            isBoard ? 'cedar-task-card' : 'cedar-task-row',
-            isDone && (isBoard ? 'cedar-task-card--done' : 'cedar-task-row--done'),
-            isKeyboardActive && (isBoard ? 'cedar-task-card--active' : 'cedar-task-row--active'),
-          )}
-          onFocusCapture={() => setActiveTaskId(task.id)}
-          onDragStart={
-            isBoard
-              ? (event) => {
-                  setDraggedTaskId(task.id);
-                  event.dataTransfer.setData('text/plain', task.id);
-                  event.dataTransfer.effectAllowed = 'move';
-                }
-              : undefined
-          }
-          onDragEnd={
-            isBoard
-              ? () => {
-                  setDraggedTaskId(null);
-                  setDragOverCol(null);
-                }
-              : undefined
-          }
-        >
-          <div className="cedar-task-row__main">
-            <div className="cedar-task-card__lead">
-              <Checkbox
-                checked={isDone}
-                strikethroughOnChecked
-                onCheckedChange={() => toggleTaskDone(task.id)}
-                aria-label={task.title}
-                className="cedar-task-card__checkbox-only"
-              />
-              <button
-                type="button"
-                className={cn(
-                  'cedar-task-card__title-btn',
-                  isDone && 'cedar-task-card__title-btn--done',
-                )}
-                onClick={() => openTaskDetail(task.id)}
-              >
-                {task.title}
-              </button>
-            </div>
-            <div className="cedar-task-row__end-controls">
-              <div className="cedar-task-card__tools">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <IconButton
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`${copy.postponeTask}: ${task.title}`}
-                      title={copy.postponeTask}
-                      icon={<CalendarClock size={14} strokeWidth={1.5} />}
-                      className="cedar-task-card__tool-btn cedar-task-card__postpone-btn"
-                    />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      shortcut={afternoonPreview.dueTime}
-                      onSelect={() => handlePostponeTask(task, 'this_afternoon')}
-                    >
-                      {copy.postponeThisAfternoon}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      shortcut="09:00"
-                      onSelect={() => handlePostponeTask(task, 'tomorrow')}
-                    >
-                      {copy.postponeTomorrow}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      shortcut={copy.postponeNextWeekHint}
-                      onSelect={() => handlePostponeTask(task, 'next_week')}
-                    >
-                      {copy.postponeNextWeek}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                {isBoard ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`${copy.moveTo}: ${task.title}`}
-                        title={copy.moveTo}
-                        icon={<ArrowRightLeft size={14} strokeWidth={1.5} />}
-                        className="cedar-task-card__tool-btn cedar-task-card__move-btn"
-                      />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      {kanbanColumns.map((colOption) => (
-                        <DropdownMenuItem
-                          key={colOption.key}
-                          selected={currentColKey === colOption.key}
-                          icon={
-                            currentColKey === colOption.key ? (
-                              <Check size={14} strokeWidth={1.75} />
-                            ) : undefined
-                          }
-                          onSelect={() => moveTaskToColumn(task.id, colOption.key)}
-                        >
-                          {colOption.label}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`${copy.addSubtaskAction}: ${task.title}`}
-                    icon={<Plus size={14} strokeWidth={1.5} />}
-                    className="cedar-task-card__tool-btn"
-                    onClick={() => {
-                      setAddingSubtaskForId((current) => (current === task.id ? null : task.id));
-                      setInlineSubtaskText('');
-                    }}
-                  />
-                )}
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${copy.deleteTask}: ${task.title}`}
-                  icon={<Trash2 size={14} strokeWidth={1.5} />}
-                  className="cedar-task-card__tool-btn cedar-task-card__delete-btn"
-                  onClick={() => deleteTask(task.id)}
-                />
-              </div>
+        <Layers size={14} strokeWidth={1.5} aria-hidden="true" />
+        <span>{groupModeLabel}</span>
+        <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+    ),
+    [copy.groupMenuLabel, groupModeLabel],
+  );
 
-              {showSubtaskTree && hasSubtasks ? (
-                <button
-                  type="button"
-                  className="cedar-task-row__chevron-btn cedar-pressable"
-                  aria-expanded={isSubtasksExpanded}
-                  data-expanded={isSubtasksExpanded ? 'true' : undefined}
-                  aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
-                  onClick={() => toggleSubtasksVisibility(task.id)}
-                >
-                  <span className="cedar-task-row__chevron-count cedar-tabular">
-                    {completedSubtasks}/{task.subtasks.length}
-                  </span>
-                  <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          </div>
+  const boardMoveOptions = useMemo<readonly BoardColumnOption[]>(() => {
+    if (boardGroupMode === 'status') {
+      return copy.columns.map((col) => ({ key: col.status, label: col.label }));
+    }
+    if (boardGroupMode === 'priority') {
+      return [
+        { key: 'high', label: copy.priorityHigh },
+        { key: 'medium', label: copy.priorityMedium },
+        { key: 'low', label: copy.priorityLow },
+        { key: 'none', label: copy.noPriority },
+      ];
+    }
+    return kanbanColumns.map((col) => ({ key: col.key, label: col.label }));
+  }, [
+    boardGroupMode,
+    copy.columns,
+    copy.noPriority,
+    copy.priorityHigh,
+    copy.priorityLow,
+    copy.priorityMedium,
+    kanbanColumns,
+  ]);
 
-          {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
+  const afternoonDueTime = useMemo(
+    () => computeQuickPostponeTarget('this_afternoon', locale).dueTime,
+    [locale],
+  );
 
-          {hasMeta ? (
-            <div className="cedar-task-row__meta">
-              {task.status === 'in_progress' ? (
-                <button
-                  type="button"
-                  className="cedar-task-meta-item cedar-task-meta-item--accent"
-                  aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
-                  onClick={() => cycleTaskStatus(task)}
-                >
-                  <span className="cedar-task-meta-dot" aria-hidden="true" />
-                  <span>{statusMeta.label}</span>
-                </button>
-              ) : null}
+  const saveLabel = t('common.save');
 
-              {priorityMeta ? (
-                <span className="cedar-task-meta-item" data-priority={task.priority}>
-                  <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{priorityMeta.label}</span>
-                </span>
-              ) : null}
-
-              {task.tag ? (
-                <span className="cedar-task-meta-item">
-                  <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.tag}</span>
-                </span>
-              ) : null}
-
-              {task.dueLabel ? (
-                <span className="cedar-task-meta-item cedar-tabular">
-                  <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.dueLabel}</span>
-                </span>
-              ) : null}
-
-              {task.dueTime ? (
-                <span className="cedar-task-meta-item cedar-tabular">
-                  <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.dueTime}</span>
-                </span>
-              ) : null}
-
-              {!showSubtaskTree && hasSubtasks ? (
-                <span className="cedar-task-meta-item cedar-tabular">
-                  <ListChecks size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>
-                    {completedSubtasks}/{task.subtasks.length}
-                  </span>
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-
-          {showSubtaskTree && addingSubtaskForId === task.id ? (
-            <form
-              className="cedar-task-card__inline-subtask"
-              onSubmit={(event) => handleInlineSubtaskSubmit(event, task.id)}
-            >
-              <Input
-                size="sm"
-                autoFocus
-                autoComplete="off"
-                aria-label={copy.subtaskPlaceholder}
-                placeholder={copy.subtaskPlaceholder}
-                value={inlineSubtaskText}
-                onChange={(event) => setInlineSubtaskText(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    setAddingSubtaskForId(null);
-                  }
-                }}
-              />
-              <Button
-                type="submit"
-                variant="secondary"
-                size="sm"
-                disabled={!inlineSubtaskText.trim()}
-              >
-                {t('common.save')}
-              </Button>
-            </form>
-          ) : null}
-        </article>
-
-        {showSubtaskTree && hasSubtasks ? (
-          <TaskSubtasksDisclosure
-            open={isSubtasksExpanded}
-            isReducedMotion={isReducedMotion}
-            ariaLabel={copy.toggleSubtasks}
-          >
-            {task.subtasks.map((sub) => (
-              <li key={sub.id} className="cedar-task-subtasks__item">
-                <Checkbox
-                  checked={sub.completed}
-                  strikethroughOnChecked
-                  onCheckedChange={() => toggleSubtask(task.id, sub.id)}
-                  label={sub.title}
-                  className="cedar-task-subtasks__checkbox"
-                />
-              </li>
-            ))}
-          </TaskSubtasksDisclosure>
-        ) : null}
-      </m.div>
-    );
-  };
+  const resolveTaskColumnKey = (task: WorkspaceTaskItem): string =>
+    boardGroupMode === 'status'
+      ? task.status
+      : boardGroupMode === 'priority'
+        ? (task.priority ?? 'none')
+        : (task.tag?.toLowerCase() ?? '__none__');
 
   return (
     <section
@@ -1631,38 +2114,11 @@ function TasksRouteView(): ReactNode {
 
           <div className="cedar-route-view__controls">
             {viewMode === 'board' ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={copy.groupMenuLabel}
-                    className="cedar-route-view__group-trigger cedar-pressable"
-                  >
-                    <Layers size={14} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{groupModeLabel}</span>
-                    <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {(
-                    [
-                      ['status', copy.groupByStatus],
-                      ['priority', copy.groupByPriority],
-                      ['tag', copy.groupByTag],
-                    ] as const
-                  ).map(([mode, label]) => (
-                    <DropdownMenuItem
-                      key={mode}
-                      icon={
-                        boardGroupMode === mode ? <Check size={14} strokeWidth={1.75} /> : undefined
-                      }
-                      onSelect={() => setBoardGroupMode(mode)}
-                    >
-                      {label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <DeferredTaskMenu
+                align="end"
+                items={boardGroupMenuItems}
+                renderTrigger={renderBoardGroupTrigger}
+              />
             ) : null}
 
             <button
@@ -1784,33 +2240,47 @@ function TasksRouteView(): ReactNode {
               })}
             </fieldset>
 
-            <div className="cedar-tasks-search">
-              <label htmlFor={searchInputId} className="sr-only">
-                {copy.searchPlaceholder}
-              </label>
-              <span className="cedar-tasks-search__icon" aria-hidden="true">
-                <Search size={14} strokeWidth={1.5} />
-              </span>
-              <input
-                id={searchInputId}
-                type="search"
-                autoComplete="off"
-                enterKeyHint="search"
-                placeholder={copy.searchPlaceholder}
-                value={searchQuery}
-                className="cedar-tasks-search__input"
-                onChange={(event) => setSearchQuery(event.currentTarget.value)}
-              />
-              {searchQuery.length > 0 ? (
+            <div className="cedar-tasks-filterbar__end">
+              {counts.done > 0 ? (
                 <button
                   type="button"
-                  aria-label={copy.clearSearch}
-                  className="cedar-tasks-search__clear"
-                  onClick={() => setSearchQuery('')}
+                  data-testid="tasks-archive-completed-btn"
+                  className="cedar-tasks-archive-done-btn cedar-pressable"
+                  onClick={handleArchiveCompleted}
                 >
-                  <X size={13} strokeWidth={1.6} aria-hidden="true" />
+                  <Archive size={13} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{copy.archiveCompleted}</span>
                 </button>
               ) : null}
+
+              <div className="cedar-tasks-search">
+                <label htmlFor={searchInputId} className="sr-only">
+                  {copy.searchPlaceholder}
+                </label>
+                <span className="cedar-tasks-search__icon" aria-hidden="true">
+                  <Search size={14} strokeWidth={1.5} />
+                </span>
+                <input
+                  id={searchInputId}
+                  type="search"
+                  autoComplete="off"
+                  enterKeyHint="search"
+                  placeholder={copy.searchPlaceholder}
+                  value={searchQuery}
+                  className="cedar-tasks-search__input"
+                  onChange={(event) => setSearchQuery(event.currentTarget.value)}
+                />
+                {searchQuery.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-label={copy.clearSearch}
+                    className="cedar-tasks-search__clear"
+                    onClick={() => setSearchQuery('')}
+                  >
+                    <X size={13} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
         ) : null}
@@ -1877,6 +2347,11 @@ function TasksRouteView(): ReactNode {
                       const busyKind = busyInMindIds.get(item.id);
                       const isTerminalBusy = busyKind === 'terminal';
                       const isHighlighted = highlightedInMindId === item.id;
+                      const isEditing = editingInMindId === item.id;
+                      const sourceNoteId = item.sourceNoteId?.trim() || null;
+                      const sourceNoteHref = sourceNoteId
+                        ? `/notes?note=${encodeURIComponent(sourceNoteId)}`
+                        : null;
 
                       return (
                         <m.li
@@ -1893,61 +2368,192 @@ function TasksRouteView(): ReactNode {
                               isHighlighted && 'cedar-in-mind-card--highlighted',
                             )}
                           >
-                            <div className="cedar-in-mind-card__body">
-                              <h2 className="cedar-in-mind-card__title">{item.title}</h2>
-                              {item.context ? (
-                                <p className="cedar-in-mind-card__context">{item.context}</p>
-                              ) : null}
-                              <div className="cedar-in-mind-card__meta">
-                                <Clock size={12} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{nudgeHint.relativeLabel}</span>
-                                {nudgeHint.dateLabel ? (
-                                  <>
-                                    <span className="cedar-in-mind-card__sep" aria-hidden="true">
-                                      ·
-                                    </span>
-                                    <span className="cedar-in-mind-card__date cedar-tabular">
-                                      {nudgeHint.dateLabel}
-                                    </span>
-                                  </>
-                                ) : null}
-                                {item.status === 'snoozed' ? (
-                                  <span className="cedar-in-mind-card__badge">
-                                    {copy.inMindSnoozed}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
+                            {isEditing ? (
+                              <form
+                                className="cedar-in-mind-card__edit-form"
+                                onSubmit={(event) => submitEditingInMind(event, item)}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Escape') {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    cancelEditingInMind(item.id);
+                                  }
+                                }}
+                              >
+                                <input
+                                  ref={editingInMindTitleRef}
+                                  type="text"
+                                  autoComplete="off"
+                                  enterKeyHint="next"
+                                  aria-label={copy.inMindTitleLabel}
+                                  placeholder={copy.inMindTitleLabel}
+                                  value={editingInMindTitle}
+                                  className="cedar-in-mind-card__edit-input"
+                                  onChange={(event) =>
+                                    setEditingInMindTitle(event.currentTarget.value)
+                                  }
+                                />
+                                <textarea
+                                  rows={2}
+                                  autoComplete="off"
+                                  aria-label={copy.inMindContextLabel}
+                                  placeholder={copy.inMindContextPlaceholder}
+                                  value={editingInMindContext}
+                                  className="cedar-in-mind-card__edit-textarea"
+                                  onChange={(event) =>
+                                    setEditingInMindContext(event.currentTarget.value)
+                                  }
+                                />
+                                <div className="cedar-in-mind-card__edit-actions">
+                                  <button
+                                    type="button"
+                                    className="cedar-in-mind-card__action cedar-pressable"
+                                    onClick={() => cancelEditingInMind(item.id)}
+                                  >
+                                    {copy.cancel}
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    disabled={!editingInMindTitle.trim()}
+                                    className="cedar-in-mind-card__action cedar-in-mind-card__action--primary cedar-pressable"
+                                  >
+                                    {copy.inMindSave}
+                                  </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <>
+                                <div className="cedar-in-mind-card__head">
+                                  <div className="cedar-in-mind-card__body">
+                                    <h2 className="cedar-in-mind-card__title">{item.title}</h2>
+                                    {item.context ? (
+                                      <p className="cedar-in-mind-card__context">{item.context}</p>
+                                    ) : null}
+                                    <div className="cedar-in-mind-card__meta">
+                                      <Clock size={12} strokeWidth={1.5} aria-hidden="true" />
+                                      <span>{nudgeHint.relativeLabel}</span>
+                                      {nudgeHint.dateLabel ? (
+                                        <>
+                                          <span
+                                            className="cedar-in-mind-card__sep"
+                                            aria-hidden="true"
+                                          >
+                                            ·
+                                          </span>
+                                          <span className="cedar-in-mind-card__date cedar-tabular">
+                                            {nudgeHint.dateLabel}
+                                          </span>
+                                        </>
+                                      ) : null}
+                                      {item.status === 'snoozed' ? (
+                                        <span className="cedar-in-mind-card__badge">
+                                          {copy.inMindSnoozed}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    {sourceNoteHref && sourceNoteId ? (
+                                      <a
+                                        href={sourceNoteHref}
+                                        className="cedar-in-mind-card__source-link cedar-pressable"
+                                        onClick={(event) =>
+                                          handleOpenInMindSourceNote(event, sourceNoteId)
+                                        }
+                                      >
+                                        <FileText size={12} strokeWidth={1.5} aria-hidden="true" />
+                                        <span>{copy.viewSourceNote}</span>
+                                        <ArrowUpRight
+                                          size={12}
+                                          strokeWidth={1.5}
+                                          aria-hidden="true"
+                                        />
+                                      </a>
+                                    ) : null}
+                                  </div>
 
-                            <div className="cedar-in-mind-card__actions">
-                              <button
-                                type="button"
-                                disabled={isTerminalBusy}
-                                className="cedar-in-mind-card__action cedar-in-mind-card__action--primary cedar-pressable"
-                                onClick={() => handleScheduleInMindToday(item)}
-                              >
-                                <Calendar size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.scheduleToday}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyKind !== undefined}
-                                className="cedar-in-mind-card__action cedar-pressable"
-                                onClick={() => handleSnoozeInMind(item)}
-                              >
-                                <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.snooze3Days}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isTerminalBusy}
-                                className="cedar-in-mind-card__action cedar-pressable"
-                                onClick={() => handleCompleteInMind(item)}
-                              >
-                                <Check size={13} strokeWidth={1.5} aria-hidden="true" />
-                                <span>{copy.markDone}</span>
-                              </button>
-                            </div>
+                                  <div className="cedar-in-mind-card__tools">
+                                    <IconButton
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={isTerminalBusy}
+                                      aria-label={`${copy.editInMind}: ${item.title}`}
+                                      title={copy.editInMind}
+                                      icon={<Pencil size={14} strokeWidth={1.5} />}
+                                      className="cedar-task-card__tool-btn cedar-in-mind-card__edit-btn"
+                                      onClick={() => startEditingInMind(item)}
+                                    />
+                                    <IconButton
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={isTerminalBusy}
+                                      aria-label={`${copy.deleteInMind}: ${item.title}`}
+                                      title={copy.deleteInMind}
+                                      icon={<Trash2 size={14} strokeWidth={1.5} />}
+                                      className="cedar-task-card__tool-btn cedar-in-mind-card__delete-btn"
+                                      onClick={() => handleDeleteInMind(item)}
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="cedar-in-mind-card__actions">
+                                  <button
+                                    type="button"
+                                    disabled={isTerminalBusy}
+                                    className="cedar-in-mind-card__action cedar-in-mind-card__action--primary cedar-pressable"
+                                    onClick={() => handleScheduleInMindToday(item)}
+                                  >
+                                    <Calendar size={13} strokeWidth={1.5} aria-hidden="true" />
+                                    <span>{copy.scheduleToday}</span>
+                                  </button>
+
+                                  <fieldset
+                                    aria-label={copy.snoozeGroupLabel}
+                                    className="cedar-in-mind-card__snooze-strip"
+                                  >
+                                    <span
+                                      className="cedar-in-mind-card__snooze-icon"
+                                      aria-hidden="true"
+                                    >
+                                      <Clock size={12} strokeWidth={1.5} />
+                                    </span>
+                                    {(
+                                      [
+                                        [1, copy.snooze1DayShort, copy.snooze1Day],
+                                        [3, copy.snooze3DaysShort, copy.snooze3Days],
+                                        [7, copy.snooze7DaysShort, copy.snooze7Days],
+                                      ] as const
+                                    ).map(([days, shortLabel, ariaLabel]) => (
+                                      <button
+                                        key={days}
+                                        type="button"
+                                        disabled={busyKind !== undefined}
+                                        aria-label={ariaLabel}
+                                        title={ariaLabel}
+                                        data-active={
+                                          item.status === 'snoozed' &&
+                                          item.nudgeIntervalDays === days
+                                            ? 'true'
+                                            : undefined
+                                        }
+                                        className="cedar-in-mind-card__snooze-option cedar-tabular cedar-pressable"
+                                        onClick={() => handleSnoozeInMind(item, days)}
+                                      >
+                                        {shortLabel}
+                                      </button>
+                                    ))}
+                                  </fieldset>
+
+                                  <button
+                                    type="button"
+                                    disabled={isTerminalBusy}
+                                    className="cedar-in-mind-card__action cedar-pressable"
+                                    onClick={() => handleCompleteInMind(item)}
+                                  >
+                                    <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+                                    <span>{copy.markDone}</span>
+                                  </button>
+                                </div>
+                              </>
+                            )}
                           </article>
                         </m.li>
                       );
@@ -2045,9 +2651,122 @@ function TasksRouteView(): ReactNode {
 
                       <div className="cedar-kanban-col__cards">
                         <AnimatePresence initial={false}>
-                          {col.tasks.map((task) => renderCleanTaskRow(task, false))}
+                          {col.tasks.map((task) => (
+                            <TasksRouteCard
+                              key={task.id}
+                              task={task}
+                              locale={locale}
+                              isBoard
+                              showSubtaskTree={false}
+                              isKeyboardActive={activeTaskId === task.id}
+                              isSubtasksExpanded={false}
+                              isAddingSubtask={false}
+                              isReducedMotion={isReducedMotion}
+                              afternoonDueTime={afternoonDueTime}
+                              currentColKey={resolveTaskColumnKey(task)}
+                              boardMoveOptions={boardMoveOptions}
+                              copy={copy}
+                              saveLabel={saveLabel}
+                              onFocusTask={setActiveTaskId}
+                              onToggleTaskDone={toggleTaskDone}
+                              onOpenTaskDetail={openTaskDetail}
+                              onPostponeTask={handlePostponeTask}
+                              onMoveTaskToColumn={moveTaskToColumn}
+                              onToggleInlineSubtask={handleToggleInlineSubtask}
+                              onCancelInlineSubtask={handleCancelInlineSubtask}
+                              onSubmitInlineSubtask={handleSubmitInlineSubtask}
+                              onDeleteTask={deleteTask}
+                              onToggleSubtasksVisibility={toggleSubtasksVisibility}
+                              onCycleTaskStatus={cycleTaskStatus}
+                              onToggleSubtask={toggleSubtask}
+                              onDragStartTask={handleDragStartTask}
+                              onDragEndTask={handleDragEndTask}
+                            />
+                          ))}
                         </AnimatePresence>
                         <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
+                      </div>
+
+                      <div className="cedar-kanban-col__footer">
+                        {addingBoardColKey === col.key ? (
+                          <form
+                            className="cedar-kanban-col__quick-add"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              submitBoardColumnQuickAdd(col);
+                            }}
+                          >
+                            <input
+                              ref={boardQuickAddInputRef}
+                              type="text"
+                              autoComplete="off"
+                              enterKeyHint="done"
+                              aria-label={`${copy.addTaskInColumn}: ${col.label}`}
+                              placeholder={copy.quickAddPlaceholder}
+                              value={boardQuickAddDraft}
+                              className="cedar-kanban-col__quick-add-input"
+                              onChange={(event) => setBoardQuickAddDraft(event.currentTarget.value)}
+                              onCompositionEnd={(event) => {
+                                boardQuickAddCompositionEndAtRef.current = event.timeStamp;
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  closeBoardColumnQuickAdd(col.key);
+                                  return;
+                                }
+                                if (event.key !== 'Enter') {
+                                  return;
+                                }
+                                event.preventDefault();
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                                  return;
+                                }
+                                if (
+                                  boardQuickAddCompositionEndAtRef.current !== null &&
+                                  Math.abs(
+                                    event.timeStamp - boardQuickAddCompositionEndAtRef.current,
+                                  ) < 50
+                                ) {
+                                  return;
+                                }
+                                submitBoardColumnQuickAdd(col);
+                              }}
+                            />
+                            <div className="cedar-kanban-col__quick-add-actions">
+                              <button
+                                type="button"
+                                aria-label={copy.cancel}
+                                className="cedar-kanban-col__quick-add-cancel cedar-pressable"
+                                onClick={() => closeBoardColumnQuickAdd(col.key)}
+                              >
+                                <X size={13} strokeWidth={1.6} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={!boardQuickAddDraft.trim()}
+                                className="cedar-kanban-col__quick-add-submit cedar-pressable"
+                              >
+                                {copy.quickAddSubmit}
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            data-board-add-col={col.key}
+                            aria-label={`${copy.addTaskInColumn}: ${col.label}`}
+                            className="cedar-kanban-col__add-trigger cedar-pressable"
+                            onClick={() => {
+                              setAddingBoardColKey(col.key);
+                              setBoardQuickAddDraft('');
+                            }}
+                          >
+                            <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
+                            <span>{copy.addTaskInColumn}</span>
+                          </button>
+                        )}
                       </div>
                     </section>
                   );
@@ -2138,7 +2857,35 @@ function TasksRouteView(): ReactNode {
                       ) : null}
                       <div className="cedar-tasks-list">
                         <AnimatePresence initial={false}>
-                          {group.items.map((task) => renderCleanTaskRow(task, true))}
+                          {group.items.map((task) => (
+                            <TasksRouteCard
+                              key={task.id}
+                              task={task}
+                              locale={locale}
+                              isBoard={false}
+                              showSubtaskTree
+                              isKeyboardActive={activeTaskId === task.id}
+                              isSubtasksExpanded={!collapsedTaskIds.has(task.id)}
+                              isAddingSubtask={addingSubtaskForId === task.id}
+                              isReducedMotion={isReducedMotion}
+                              afternoonDueTime={afternoonDueTime}
+                              currentColKey={resolveTaskColumnKey(task)}
+                              copy={copy}
+                              saveLabel={saveLabel}
+                              onFocusTask={setActiveTaskId}
+                              onToggleTaskDone={toggleTaskDone}
+                              onOpenTaskDetail={openTaskDetail}
+                              onPostponeTask={handlePostponeTask}
+                              onMoveTaskToColumn={moveTaskToColumn}
+                              onToggleInlineSubtask={handleToggleInlineSubtask}
+                              onCancelInlineSubtask={handleCancelInlineSubtask}
+                              onSubmitInlineSubtask={handleSubmitInlineSubtask}
+                              onDeleteTask={deleteTask}
+                              onToggleSubtasksVisibility={toggleSubtasksVisibility}
+                              onCycleTaskStatus={cycleTaskStatus}
+                              onToggleSubtask={toggleSubtask}
+                            />
+                          ))}
                         </AnimatePresence>
                       </div>
                     </div>
@@ -2199,6 +2946,7 @@ function TasksRouteView(): ReactNode {
             onToggleSubtask={toggleSubtask}
             onAddSubtask={addSubtask}
             onUpdateSubtask={updateSubtask}
+            onReorderSubtasks={reorderSubtasks}
             onDeleteSubtask={deleteSubtask}
             onArchiveTask={archiveTask}
             onDeleteTask={deleteTask}

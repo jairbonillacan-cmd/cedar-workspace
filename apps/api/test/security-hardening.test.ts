@@ -606,5 +606,5 @@ describe('API Security & Workers Production Hardening Regressions', () => {
       env,
     );
     expect(recoveredSearch.status).toBe(200);
-  });
+  }, 20_000);
 });

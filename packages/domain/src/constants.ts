@@ -160,3 +160,19 @@ export const PLAN_DEFAULTS: Readonly<Record<PlanCodeValue, PlanDefinitionValue>>
     maxVoiceSecondsPerNote: 300,
   },
 };
+
+export {
+  expandPlainDateRecurrence,
+  expandRecurrenceWindow,
+  getWeekdayCodeForDateIso,
+  isRecurrenceRuleEndedBefore,
+  parseRecurrenceRule,
+} from './recurrence';
+export type {
+  ExpandedRecurrenceInstance,
+  ExpandPlainDateRecurrenceInput,
+  ExpandRecurrenceInput,
+  ParsedRecurrenceRule,
+  RecurrenceFrequency,
+  RecurrenceWeekday,
+} from './recurrence';

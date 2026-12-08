@@ -1,12 +1,5 @@
-import {
-  BottomSheet,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  ToastStack,
-  cn,
-  useToastQueue,
-} from '@cedar/ui';
+import type { Note } from '@cedar/domain';
+import { ToastStack, cn, useToastQueue } from '@cedar/ui';
 import { ChevronDown, FileText, ListChecks } from 'lucide-react';
 import {
   type ComponentType,
@@ -21,8 +14,12 @@ import {
 } from 'react';
 import { useI18n } from '../../lib/i18n';
 import { useOptionalRouter } from '../../lib/router';
+import { isEditableElement } from '../../lib/runtime-utils';
+import { useCompactViewport } from '../../lib/use-compact-viewport';
 import { NoteEditor } from './NoteEditor';
 import type { NoteListProps } from './NoteList';
+import type { NotesMobileBottomSheetProps } from './NotesMobileBottomSheet';
+import type { NotesSwitcherOverlayProps } from './NotesSwitcherOverlay';
 import './NotesWorkspace.css';
 import type { TaskDetailModalProps } from './TaskDetailModal';
 import { TasksSidePanel } from './TasksSidePanel';
@@ -49,18 +46,31 @@ const LazyTaskDetailModal = lazy(() =>
   })),
 );
 
-let cachedNoteList: ComponentType<NoteListProps> | null = null;
-let noteListPromise: Promise<{ default: ComponentType<NoteListProps> }> | null = null;
-const loadNoteList = () => {
-  if (!noteListPromise) {
-    noteListPromise = import('./NoteList').then((module) => {
-      cachedNoteList = module.NoteList;
-      return { default: module.NoteList };
-    });
+let notesSwitcherOverlayPromise: Promise<{
+  default: ComponentType<NotesSwitcherOverlayProps>;
+}> | null = null;
+const loadNotesSwitcherOverlay = () => {
+  if (!notesSwitcherOverlayPromise) {
+    notesSwitcherOverlayPromise = import('./NotesSwitcherOverlay').then((module) => ({
+      default: module.NotesSwitcherOverlay,
+    }));
   }
-  return noteListPromise;
+  return notesSwitcherOverlayPromise;
 };
-const LazyNoteList = lazy(loadNoteList);
+const LazyNotesSwitcherOverlay = lazy(loadNotesSwitcherOverlay);
+
+let notesMobileBottomSheetPromise: Promise<{
+  default: ComponentType<NotesMobileBottomSheetProps>;
+}> | null = null;
+const loadNotesMobileBottomSheet = () => {
+  if (!notesMobileBottomSheetPromise) {
+    notesMobileBottomSheetPromise = import('./NotesMobileBottomSheet').then((module) => ({
+      default: module.NotesMobileBottomSheet,
+    }));
+  }
+  return notesMobileBottomSheetPromise;
+};
+const LazyNotesMobileBottomSheet = lazy(loadNotesMobileBottomSheet);
 
 export interface NotesWorkspaceProps {
   readonly defaultAiEnabled?: boolean;
@@ -75,68 +85,6 @@ export interface NotesWorkspaceProps {
 }
 
 const UNDO_TOAST_DURATION_MS = 8000;
-const MOBILE_BREAKPOINT_REM_QUERY = '(max-width: 59.99rem)';
-const MOBILE_BREAKPOINT_PX_QUERY = '(max-width: 959px)';
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tagName = target.tagName;
-  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
-    return true;
-  }
-  if (target.isContentEditable) {
-    return true;
-  }
-  const editableAttr = target.getAttribute('contenteditable');
-  if (editableAttr !== null && editableAttr.toLowerCase() !== 'false') {
-    return true;
-  }
-  if (target.closest('[contenteditable]:not([contenteditable="false"]), [role="textbox"]')) {
-    return true;
-  }
-  return false;
-}
-
-function useIsCompactWorkspace(): boolean {
-  const [isCompact, setIsCompact] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return (
-      window.matchMedia(MOBILE_BREAKPOINT_REM_QUERY).matches ||
-      window.matchMedia(MOBILE_BREAKPOINT_PX_QUERY).matches
-    );
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-    const mqlRem = window.matchMedia(MOBILE_BREAKPOINT_REM_QUERY);
-    const mqlPx = window.matchMedia(MOBILE_BREAKPOINT_PX_QUERY);
-    const sync = () => {
-      setIsCompact(mqlRem.matches || mqlPx.matches);
-    };
-    sync();
-
-    if (
-      typeof mqlRem.addEventListener === 'function' &&
-      typeof mqlPx.addEventListener === 'function'
-    ) {
-      mqlRem.addEventListener('change', sync);
-      mqlPx.addEventListener('change', sync);
-      return () => {
-        mqlRem.removeEventListener('change', sync);
-        mqlPx.removeEventListener('change', sync);
-      };
-    }
-    return undefined;
-  }, []);
-
-  return isCompact;
-}
 
 export function NotesWorkspace({
   defaultAiEnabled = false,
@@ -149,7 +97,7 @@ export function NotesWorkspace({
   const { t, locale } = useI18n();
   const router = useOptionalRouter();
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 6 });
-  const isCompactWorkspace = useIsCompactWorkspace();
+  const isCompactWorkspace = useCompactViewport(59.99);
 
   const workspace = useNotesWorkspace({
     defaultAiEnabled,
@@ -171,7 +119,9 @@ export function NotesWorkspace({
   const [filterQuery, setFilterQuery] = useState('');
   const [selectedTagFilter, setSelectedTagFilter] = useState<string | null>(null);
   const [notesSwitcherOpen, setNotesSwitcherOpen] = useState(false);
+  const [notesSwitcherMounted, setNotesSwitcherMounted] = useState(false);
   const [mobileTasksSheetOpen, setMobileTasksSheetOpen] = useState(false);
+  const [mobileTasksSheetMounted, setMobileTasksSheetMounted] = useState(false);
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [taskModalMounted, setTaskModalMounted] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -198,6 +148,7 @@ export function NotesWorkspace({
   // Headless AI + tasks orchestrator stays mounted even when the mobile Tasks BottomSheet is closed.
   const noteAi = useNoteAiOrchestrator({
     activeNote: workspace.selectedNote,
+    attachments: workspace.selectedAttachments,
     isOnline: workspace.isOnline,
     aiSyncMode,
     blurFlushSignal,
@@ -270,43 +221,23 @@ export function NotesWorkspace({
     setBlurFlushSignal((count) => count + 1);
   }, []);
 
-  // Warm NoteList async chunk after initial paint so opening the Notes switcher stays instant
-  useEffect(() => {
-    if (cachedNoteList !== null || typeof window === 'undefined') {
-      return undefined;
-    }
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let idleHandle: number | null = null;
-    let fallbackTimer: number | null = null;
-    if (typeof win.requestIdleCallback === 'function') {
-      idleHandle = win.requestIdleCallback(() => {
-        void loadNoteList();
-      });
-    } else {
-      fallbackTimer = window.setTimeout(() => {
-        void loadNoteList();
-      }, 0);
-    }
-    return () => {
-      if (idleHandle !== null) {
-        win.cancelIdleCallback?.(idleHandle);
-      }
-      if (fallbackTimer !== null) {
-        window.clearTimeout(fallbackTimer);
-      }
-    };
+  const handlePrewarmNotesSwitcher = useCallback(() => {
+    void loadNotesSwitcherOverlay();
   }, []);
 
-  const handleOpenNotesSwitcherMobile = useCallback(() => {
+  const handleOpenNotesSwitcher = useCallback(() => {
+    setNotesSwitcherMounted(true);
     setNotesSwitcherOpen(true);
+  }, []);
+
+  const handlePrewarmMobileTasksSheet = useCallback(() => {
+    void loadNotesMobileBottomSheet();
   }, []);
 
   const handleOpenMobileTasksSheet = useCallback(() => {
     restoreTasksSheetOnDetailCloseRef.current = false;
     setInspectedTaskId(null);
+    setMobileTasksSheetMounted(true);
     setMobileTasksSheetOpen(true);
   }, []);
 
@@ -537,6 +468,19 @@ export function NotesWorkspace({
     [handleDeleteNote],
   );
 
+  const handleRestoreDeletedNote = useCallback(
+    (note: Note) => {
+      void restoreNote(note).then(() => {
+        setNotesSwitcherOpen(false);
+        pushToast({
+          tone: 'success',
+          title: locale === 'en' ? 'Note restored' : 'Nota restaurada',
+        });
+      });
+    },
+    [locale, pushToast, restoreNote],
+  );
+
   const handleCreateBlankNote = useCallback(() => {
     handleCreateNote();
   }, [handleCreateNote]);
@@ -619,37 +563,37 @@ export function NotesWorkspace({
     [workspace.notes],
   );
 
-  const handlePrewarmNoteList = useCallback(() => {
-    void loadNoteList();
-  }, []);
-
-  const lockedNoteListRef = useRef<ComponentType<NoteListProps> | null>(null);
-  if (notesSwitcherOpen && lockedNoteListRef.current === null) {
-    lockedNoteListRef.current = cachedNoteList ?? LazyNoteList;
-  } else if (!notesSwitcherOpen) {
-    lockedNoteListRef.current = null;
-  }
-  const activeNoteListComponent = lockedNoteListRef.current;
-
-  const openNoteListProps = useMemo(
-    () =>
-      notesSwitcherOpen
-        ? {
-            notes: workspace.notes,
-            selectedNoteId: workspace.selectedNoteId,
-            attachmentsByNoteId: workspace.attachmentsByNoteId,
-            filterQuery,
-            selectedTag: selectedTagFilter,
-            isLoading: workspace.isInitialLoading,
-            hideHeading: isCompactWorkspace,
-          }
-        : null,
+  const noteListProps = useMemo<NoteListProps>(
+    () => ({
+      notes: workspace.notes,
+      deletedNotes: workspace.deletedNotes,
+      selectedNoteId: workspace.selectedNoteId,
+      attachmentsByNoteId: workspace.attachmentsByNoteId,
+      filterQuery,
+      selectedTag: selectedTagFilter,
+      isLoading: workspace.isInitialLoading,
+      hideHeading: isCompactWorkspace,
+      onFilterChange: setFilterQuery,
+      onSelectTag: setSelectedTagFilter,
+      onSelectNote: handleSelectNote,
+      onCreateNote: handleCreateBlankNote,
+      onTogglePinNote: handleTogglePinNote,
+      onToggleArchiveNote: handleToggleArchiveNote,
+      onDeleteNote: handleDeleteNoteClick,
+      onRestoreNote: handleRestoreDeletedNote,
+    }),
     [
       filterQuery,
+      handleCreateBlankNote,
+      handleDeleteNoteClick,
+      handleRestoreDeletedNote,
+      handleSelectNote,
+      handleToggleArchiveNote,
+      handleTogglePinNote,
       isCompactWorkspace,
-      notesSwitcherOpen,
       selectedTagFilter,
       workspace.attachmentsByNoteId,
+      workspace.deletedNotes,
       workspace.isInitialLoading,
       workspace.notes,
       workspace.selectedNoteId,
@@ -662,16 +606,17 @@ export function NotesWorkspace({
         ? `Recent notes (${activeNotesCount})`
         : `Notas recientes (${activeNotesCount})`;
 
-    const switcherTriggerButton = (
+    const standaloneTriggerButton = (
       <button
         type="button"
         data-testid="notes-switcher-trigger"
         aria-label={switcherTriggerLabel}
+        aria-haspopup="dialog"
         aria-expanded={notesSwitcherOpen}
         className="cedar-note-toolbar__notes-pill cedar-pressable"
-        onPointerEnter={handlePrewarmNoteList}
-        onFocus={handlePrewarmNoteList}
-        onClick={isCompactWorkspace ? handleOpenNotesSwitcherMobile : undefined}
+        onPointerEnter={handlePrewarmNotesSwitcher}
+        onFocus={handlePrewarmNotesSwitcher}
+        onClick={handleOpenNotesSwitcher}
       >
         <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
         <span>{t('nav.notes')}</span>
@@ -680,63 +625,48 @@ export function NotesWorkspace({
       </button>
     );
 
-    const NoteListComponent = activeNoteListComponent ?? LazyNoteList;
-    const noteListNode = openNoteListProps ? (
-      <Suspense fallback={null}>
-        <NoteListComponent
-          notes={openNoteListProps.notes}
-          selectedNoteId={openNoteListProps.selectedNoteId}
-          attachmentsByNoteId={openNoteListProps.attachmentsByNoteId}
-          filterQuery={openNoteListProps.filterQuery}
-          selectedTag={openNoteListProps.selectedTag}
-          isLoading={openNoteListProps.isLoading}
-          hideHeading={openNoteListProps.hideHeading}
-          onFilterChange={setFilterQuery}
-          onSelectTag={setSelectedTagFilter}
-          onSelectNote={handleSelectNote}
-          onCreateNote={handleCreateBlankNote}
-          onTogglePinNote={handleTogglePinNote}
-          onToggleArchiveNote={handleToggleArchiveNote}
-          onDeleteNote={handleDeleteNoteClick}
-        />
-      </Suspense>
-    ) : null;
+    if (!notesSwitcherMounted) {
+      return standaloneTriggerButton;
+    }
 
-    return isCompactWorkspace ? (
-      <>
-        {switcherTriggerButton}
-        <BottomSheet
+    const overlayTriggerButton = (
+      <button
+        type="button"
+        data-testid="notes-switcher-trigger"
+        aria-label={switcherTriggerLabel}
+        aria-expanded={notesSwitcherOpen}
+        className="cedar-note-toolbar__notes-pill cedar-pressable"
+        onClick={isCompactWorkspace ? handleOpenNotesSwitcher : undefined}
+      >
+        <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
+        <span>{t('nav.notes')}</span>
+        <span className="cedar-note-toolbar__notes-count cedar-tabular">{activeNotesCount}</span>
+        <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+    );
+
+    return (
+      <Suspense fallback={standaloneTriggerButton}>
+        <LazyNotesSwitcherOverlay
           open={notesSwitcherOpen}
           onOpenChange={setNotesSwitcherOpen}
+          isCompactWorkspace={isCompactWorkspace}
+          triggerButton={overlayTriggerButton}
           title={t('nav.notes')}
           closeLabel={t('common.close')}
-          className="cedar-notes-switcher-sheet"
-        >
-          {noteListNode}
-        </BottomSheet>
-      </>
-    ) : (
-      <Popover open={notesSwitcherOpen} onOpenChange={setNotesSwitcherOpen}>
-        <PopoverTrigger asChild>{switcherTriggerButton}</PopoverTrigger>
-        <PopoverContent align="end" width="lg" compact className="cedar-notes-switcher-popover">
-          {noteListNode}
-        </PopoverContent>
-      </Popover>
+          noteListProps={noteListProps}
+        />
+      </Suspense>
     );
   }, [
-    activeNoteListComponent,
     activeNotesCount,
-    handleCreateBlankNote,
-    handleDeleteNoteClick,
-    handleOpenNotesSwitcherMobile,
-    handlePrewarmNoteList,
-    handleSelectNote,
-    handleToggleArchiveNote,
-    handleTogglePinNote,
+    handleOpenNotesSwitcher,
+    handlePrewarmNotesSwitcher,
     isCompactWorkspace,
     locale,
+    noteListProps,
+    notesSwitcherMounted,
     notesSwitcherOpen,
-    openNoteListProps,
     t,
   ]);
 
@@ -763,6 +693,8 @@ export function NotesWorkspace({
           aria-expanded={mobileTasksSheetOpen}
           data-has-proposals={hasPendingProposals ? 'true' : undefined}
           className="cedar-note-toolbar__mobile-tasks-btn cedar-pressable"
+          onPointerEnter={handlePrewarmMobileTasksSheet}
+          onFocus={handlePrewarmMobileTasksSheet}
           onClick={handleOpenMobileTasksSheet}
         >
           <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
@@ -779,6 +711,7 @@ export function NotesWorkspace({
       ) : null,
     [
       handleOpenMobileTasksSheet,
+      handlePrewarmMobileTasksSheet,
       hasPendingProposals,
       isCompactWorkspace,
       mobileTasksAriaLabel,
@@ -791,6 +724,7 @@ export function NotesWorkspace({
   const tasksSidePanelNode = (
     <TasksSidePanel
       activeNote={workspace.selectedNote}
+      activeAttachments={workspace.selectedAttachments}
       controller={noteAi}
       isOnline={workspace.isOnline}
       hideHeading={isCompactWorkspace}
@@ -847,15 +781,18 @@ export function NotesWorkspace({
         </div>
 
         {isCompactWorkspace ? (
-          <BottomSheet
-            open={mobileTasksSheetOpen}
-            onOpenChange={setMobileTasksSheetOpen}
-            title={t('nav.tasks')}
-            closeLabel={t('common.close')}
-            className="cedar-mobile-tasks-sheet"
-          >
-            {tasksSidePanelNode}
-          </BottomSheet>
+          mobileTasksSheetMounted ? (
+            <Suspense fallback={null}>
+              <LazyNotesMobileBottomSheet
+                open={mobileTasksSheetOpen}
+                onOpenChange={setMobileTasksSheetOpen}
+                title={t('nav.tasks')}
+                closeLabel={t('common.close')}
+              >
+                {tasksSidePanelNode}
+              </LazyNotesMobileBottomSheet>
+            </Suspense>
+          ) : null
         ) : (
           <div className="cedar-notes-workspace__tasks-pane">{tasksSidePanelNode}</div>
         )}

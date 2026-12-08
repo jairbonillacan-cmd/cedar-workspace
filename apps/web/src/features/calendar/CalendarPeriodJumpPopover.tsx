@@ -1,7 +1,7 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@cedar/ui';
 import { ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { CalendarPickerSurface } from '../notes/DateTimePickers';
+import { CalendarPickerSurface } from '../notes/DatePickerPopover';
 import { parseLocalDateIso } from './calendar-date-utils';
 
 export interface CalendarPeriodJumpPopoverProps {

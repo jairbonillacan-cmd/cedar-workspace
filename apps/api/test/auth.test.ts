@@ -1127,4 +1127,366 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
     expect(getByName).toHaveBeenCalledWith(signUpData.user.id);
     expect(closeWebSockets).toHaveBeenCalledWith('Signed out', 4401);
   });
+
+  it('tears down ONLY the signed-out session WebSockets on POST /api/auth/sign-out when closeWebSocketsForSession is available', async () => {
+    const db = openDb();
+    const closeWebSockets = vi.fn(async (_reason?: string, _code?: number) => ({ closedCount: 0 }));
+    const closeWebSocketsForSession = vi.fn(
+      async (_sessionId: string, _reason?: string, _code?: number) => ({ closedCount: 1 }),
+    );
+    const getByName = vi.fn(() => ({ closeWebSockets, closeWebSocketsForSession }));
+    const env = createTestEnv(db, {
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    });
+    const app = createTestApp();
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    // Create user (Device 1 session)
+    const signUpRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          name: 'Multi Device User',
+          email: 'multidevice@cedar.local',
+          password: 'CedarPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signUpRes.status).toBe(200);
+    const device1Cookie = toCookieHeader(extractSetCookies(signUpRes));
+    const device1Me = (await (
+      await app.fetch(
+        new Request('http://localhost:8787/v1/me', { headers: { cookie: device1Cookie } }),
+        env,
+      )
+    ).json()) as MePayload;
+
+    // Sign in from Device 2 (second concurrent session)
+    const signInRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          email: 'multidevice@cedar.local',
+          password: 'CedarPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signInRes.status).toBe(200);
+    const device2Cookie = toCookieHeader(extractSetCookies(signInRes));
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    // Device 1 signs out -> ONLY device1Me.sessionId WS is closed; Device 2 remains signed in
+    const signOutRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-out', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: device1Cookie,
+        },
+        body: JSON.stringify({}),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(signOutRes.status).toBe(200);
+    await Promise.all(waitUntilPromises);
+
+    expect(getByName).toHaveBeenCalledWith(device1Me.userId);
+    expect(closeWebSocketsForSession).toHaveBeenCalledWith(device1Me.sessionId, 'Signed out', 4401);
+    expect(closeWebSockets).not.toHaveBeenCalled();
+
+    const device2MeRes = await app.fetch(
+      new Request('http://localhost:8787/v1/me', { headers: { cookie: device2Cookie } }),
+      env,
+    );
+    expect(device2MeRes.status).toBe(200);
+  });
+
+  it('revokes sessions on password reset and tears down affected WebSockets on reset-password, change-password, revoke-sessions, revoke-other-sessions, and revoke-session', async () => {
+    const db = openDb();
+    const closeWebSockets = vi.fn(async (_reason?: string, _code?: number) => ({ closedCount: 2 }));
+    const closeWebSocketsForSession = vi.fn(
+      async (_sessionId: string, _reason?: string, _code?: number) => ({ closedCount: 1 }),
+    );
+    const closeOtherWebSockets = vi.fn(
+      async (_exceptSessionId: string, _reason?: string, _code?: number) => ({ closedCount: 1 }),
+    );
+    const getByName = vi.fn(() => ({
+      closeWebSockets,
+      closeWebSocketsForSession,
+      closeOtherWebSockets,
+    }));
+    const env = createTestEnv(db, {
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    });
+    const app = createTestApp({ rateLimitMaxRequests: 100 });
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const flushWaitUntil = async () => {
+      await Promise.all(waitUntilPromises.splice(0, waitUntilPromises.length));
+    };
+
+    const signUpRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          name: 'Session Control User',
+          email: 'sessions@cedar.local',
+          password: 'InitialPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signUpRes.status).toBe(200);
+    const session1Cookie = toCookieHeader(extractSetCookies(signUpRes));
+    const session1Me = (await (
+      await app.fetch(
+        new Request('http://localhost:8787/v1/me', { headers: { cookie: session1Cookie } }),
+        env,
+      )
+    ).json()) as MePayload;
+
+    const signIn2 = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          email: 'sessions@cedar.local',
+          password: 'InitialPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signIn2.status).toBe(200);
+    const session2Cookie = toCookieHeader(extractSetCookies(signIn2));
+    const session2Me = (await (
+      await app.fetch(
+        new Request('http://localhost:8787/v1/me', { headers: { cookie: session2Cookie } }),
+        env,
+      )
+    ).json()) as MePayload;
+
+    // 1. POST /api/auth/revoke-session maps token -> target sessionId and closes ONLY that session
+    const session2Row = await db
+      .prepare('SELECT token FROM session WHERE id = ?')
+      .bind(session2Me.sessionId)
+      .first<{ token: string }>();
+    expect(session2Row?.token).toBeTruthy();
+
+    const revokeOneRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/revoke-session', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: session1Cookie,
+        },
+        body: JSON.stringify({ token: session2Row?.token }),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(revokeOneRes.status).toBe(200);
+    await flushWaitUntil();
+    expect(closeWebSocketsForSession).toHaveBeenCalledWith(
+      session2Me.sessionId,
+      'Session revoked',
+      4401,
+    );
+    expect(closeWebSockets).not.toHaveBeenCalled();
+
+    // Unknown token on /revoke-session falls back to closeWebSockets()
+    closeWebSocketsForSession.mockClear();
+    closeWebSockets.mockClear();
+    const revokeUnknownRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/revoke-session', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: session1Cookie,
+        },
+        body: JSON.stringify({ token: 'unmapped-token-xyz' }),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(revokeUnknownRes.status).toBe(200);
+    await flushWaitUntil();
+    expect(closeWebSockets).toHaveBeenCalledWith('Session revoked', 4401);
+
+    // 2. POST /api/auth/revoke-other-sessions calls closeOtherWebSockets(currentSessionId)
+    closeOtherWebSockets.mockClear();
+    closeWebSockets.mockClear();
+    const revokeOtherRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/revoke-other-sessions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: session1Cookie,
+        },
+        body: JSON.stringify({}),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(revokeOtherRes.status).toBe(200);
+    await flushWaitUntil();
+    expect(closeOtherWebSockets).toHaveBeenCalledWith(
+      session1Me.sessionId,
+      'Other sessions revoked',
+      4401,
+    );
+    expect(closeWebSockets).not.toHaveBeenCalled();
+
+    // 3. POST /api/auth/change-password with revokeOtherSessions: false skips WS teardown
+    closeOtherWebSockets.mockClear();
+    closeWebSockets.mockClear();
+    const changePwKeepRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: session1Cookie,
+        },
+        body: JSON.stringify({
+          currentPassword: 'InitialPassword123!',
+          newPassword: 'UpdatedPassword123!',
+          revokeOtherSessions: false,
+        }),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(changePwKeepRes.status).toBe(200);
+    await flushWaitUntil();
+    expect(closeOtherWebSockets).not.toHaveBeenCalled();
+    expect(closeWebSockets).not.toHaveBeenCalled();
+
+    // POST /api/auth/change-password with revokeOtherSessions: true calls closeOtherWebSockets(currentSessionId)
+    const changePwRevokeRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: session1Cookie,
+        },
+        body: JSON.stringify({
+          currentPassword: 'UpdatedPassword123!',
+          newPassword: 'RotatedPassword123!',
+          revokeOtherSessions: true,
+        }),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(changePwRevokeRes.status).toBe(200);
+    const rotatedCookie = toCookieHeader(extractSetCookies(changePwRevokeRes));
+    await flushWaitUntil();
+    expect(closeOtherWebSockets).toHaveBeenCalledWith(
+      session1Me.sessionId,
+      'Password changed',
+      4401,
+    );
+
+    // 4. POST /api/auth/revoke-sessions calls closeWebSockets('Sessions revoked', 4401)
+    closeWebSockets.mockClear();
+    const revokeAllRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/revoke-sessions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: rotatedCookie,
+        },
+        body: JSON.stringify({}),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(revokeAllRes.status).toBe(200);
+    await flushWaitUntil();
+    expect(closeWebSockets).toHaveBeenCalledWith('Sessions revoked', 4401);
+
+    // 5. POST /api/auth/reset-password revokes ALL active D1 sessions (revokeSessionsOnPasswordReset: true)
+    // AND closes ALL WebSockets via verification token lookup even when caller has NO session cookie!
+    const freshSignIn = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          email: 'sessions@cedar.local',
+          password: 'RotatedPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(freshSignIn.status).toBe(200);
+    const activeBeforeResetCookie = toCookieHeader(extractSetCookies(freshSignIn));
+
+    const resetToken = 'reset-tok-verify-ws-revocation';
+    const nowMs = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at)
+         VALUES ('verif-reset-1', ?, ?, ?, ?, ?)`,
+      )
+      .bind(`reset-password:${resetToken}`, session1Me.userId, nowMs + 3_600_000, nowMs, nowMs)
+      .run();
+
+    closeWebSockets.mockClear();
+    getByName.mockClear();
+
+    const resetPwRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/reset-password', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+        },
+        body: JSON.stringify({
+          token: resetToken,
+          newPassword: 'BrandNewPassword123!',
+        }),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(resetPwRes.status).toBe(200);
+    await flushWaitUntil();
+
+    expect(getByName).toHaveBeenCalledWith(session1Me.userId);
+    expect(closeWebSockets).toHaveBeenCalledWith('Password reset', 4401);
+
+    // Existing session cookie must now be invalid (401) because revokeSessionsOnPasswordReset is enabled
+    const afterResetMe = await app.fetch(
+      new Request('http://localhost:8787/v1/me', { headers: { cookie: activeBeforeResetCookie } }),
+      env,
+    );
+    expect(afterResetMe.status).toBe(401);
+  });
 });

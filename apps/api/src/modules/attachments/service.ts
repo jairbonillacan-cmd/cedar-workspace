@@ -14,7 +14,7 @@ import {
   canonicalizeAllowedMimeType,
   getMaxAttachmentBytes,
 } from '@cedar/domain';
-import { and, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type CedarDb, createDb } from '../../db/client';
 import {
@@ -117,6 +117,23 @@ const PENDING_ATTACHMENT_GRACE_SECONDS = 300;
 export const PRESIGN_EXPIRY_MS =
   (DEFAULT_UPLOAD_TOKEN_TTL_SECONDS + PENDING_ATTACHMENT_GRACE_SECONDS) * 1000;
 const DEFAULT_PENDING_CLEANUP_LIMIT = 100;
+const MAGIC_HEADER_MAX_BYTES = 32;
+const HEIF_BRANDS = new Set(['heic', 'heix', 'mif1', 'msf1', 'hevc']);
+
+const INLINE_SAFE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/x-m4a',
+]);
 
 class UploadSizeExceededError extends Error {
   readonly bytesRead: number;
@@ -127,6 +144,133 @@ class UploadSizeExceededError extends Error {
     this.name = 'UploadSizeExceededError';
     this.bytesRead = bytesRead;
     this.maxAllowedBytes = maxAllowedBytes;
+  }
+}
+
+class MagicByteMismatchError extends Error {
+  readonly mimeType: string;
+
+  constructor(mimeType: string) {
+    super(`Uploaded file content does not match declared MIME type '${mimeType}'`);
+    this.name = 'MagicByteMismatchError';
+    this.mimeType = mimeType;
+  }
+}
+
+class EmptyUploadError extends Error {
+  constructor() {
+    super('Uploaded attachment cannot be empty');
+    this.name = 'EmptyUploadError';
+  }
+}
+
+function readAscii4(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset] ?? 0,
+    bytes[offset + 1] ?? 0,
+    bytes[offset + 2] ?? 0,
+    bytes[offset + 3] ?? 0,
+  );
+}
+
+function getRequiredMagicHeaderBytes(mimeType: string): number {
+  switch (getBaseMimeType(mimeType)) {
+    case 'image/jpeg':
+      return 3;
+    case 'image/png':
+      return 8;
+    case 'image/webp':
+    case 'image/heic':
+    case 'image/heif':
+    case 'audio/wav':
+      return 12;
+    case 'application/pdf':
+      return 5;
+    case 'audio/webm':
+    case 'audio/ogg':
+      return 4;
+    case 'audio/mpeg':
+      return 3;
+    case 'audio/mp4':
+    case 'audio/x-m4a':
+    case 'audio/aac':
+      return 8;
+    default:
+      return MAGIC_HEADER_MAX_BYTES;
+  }
+}
+
+/**
+ * Verifies strict magic-byte file signatures against a declared attachment MIME type.
+ */
+export function matchesAttachmentMagicBytes(mimeType: string, bytes: Uint8Array): boolean {
+  const baseMime = getBaseMimeType(mimeType);
+  switch (baseMime) {
+    case 'image/jpeg':
+      return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'image/png':
+      return (
+        bytes.byteLength >= 8 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      );
+    case 'image/webp':
+      return (
+        bytes.byteLength >= 12 && readAscii4(bytes, 0) === 'RIFF' && readAscii4(bytes, 8) === 'WEBP'
+      );
+    case 'image/heic':
+    case 'image/heif':
+      return (
+        bytes.byteLength >= 12 &&
+        readAscii4(bytes, 4) === 'ftyp' &&
+        HEIF_BRANDS.has(readAscii4(bytes, 8))
+      );
+    case 'application/pdf':
+      return (
+        bytes.byteLength >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d
+      );
+    case 'audio/webm':
+      return (
+        bytes.byteLength >= 4 &&
+        bytes[0] === 0x1a &&
+        bytes[1] === 0x45 &&
+        bytes[2] === 0xdf &&
+        bytes[3] === 0xa3
+      );
+    case 'audio/ogg':
+      return bytes.byteLength >= 4 && readAscii4(bytes, 0) === 'OggS';
+    case 'audio/wav':
+      return (
+        bytes.byteLength >= 12 && readAscii4(bytes, 0) === 'RIFF' && readAscii4(bytes, 8) === 'WAVE'
+      );
+    case 'audio/mpeg': {
+      const isId3 =
+        bytes.byteLength >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
+      const isFrameSync =
+        bytes.byteLength >= 2 && bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0;
+      return isId3 || isFrameSync;
+    }
+    case 'audio/mp4':
+    case 'audio/x-m4a':
+    case 'audio/aac': {
+      const isFtyp = bytes.byteLength >= 8 && readAscii4(bytes, 4) === 'ftyp';
+      const isAdtsSync =
+        bytes.byteLength >= 2 && bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0;
+      return isFtyp || isAdtsSync;
+    }
+    default:
+      return false;
   }
 }
 
@@ -237,6 +381,46 @@ function sanitizeFileName(rawFileName: string, fallbackExt: string): string {
     return `attachment.${fallbackExt}`;
   }
   return stripped.slice(0, 255);
+}
+
+function sanitizeContentDispositionFileName(rawFileName: string, mimeType: string): string {
+  const baseMime = getBaseMimeType(mimeType);
+  const fallbackExt = MIME_TO_EXTENSION[baseMime] ?? 'bin';
+  const base = sanitizeFileName(rawFileName, fallbackExt);
+  let asciiSafe = '';
+  for (let index = 0; index < base.length; index += 1) {
+    const ch = base[index] ?? '';
+    const code = base.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e || ch === '"' || ch === '\\' || ch === ';') {
+      asciiSafe += '_';
+    } else {
+      asciiSafe += ch;
+    }
+  }
+  const trimmed = asciiSafe.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    return `attachment.${fallbackExt}`;
+  }
+  return trimmed.slice(0, 255);
+}
+
+function buildContentDispositionHeader(
+  storedMimeType: string,
+  resolvedContentType: string,
+  fileName: string,
+): string {
+  const storedBase = getBaseMimeType(storedMimeType);
+  const resolvedBase = getBaseMimeType(resolvedContentType);
+  if (
+    storedBase !== 'application/pdf' &&
+    resolvedBase !== 'application/pdf' &&
+    INLINE_SAFE_MIME_TYPES.has(storedBase) &&
+    INLINE_SAFE_MIME_TYPES.has(resolvedBase)
+  ) {
+    return 'inline';
+  }
+  const safeFileName = sanitizeContentDispositionFileName(fileName, storedMimeType);
+  return `attachment; filename="${safeFileName}"`;
 }
 
 function parseContentLengthHeader(raw: string | null): number | null {
@@ -372,22 +556,24 @@ export class AttachmentsService {
       pdf: { max: ATTACHMENT_LIMITS.MAX_PDFS_PER_NOTE, label: 'PDF documents' },
     };
     const kindCap = perNoteLimitByKind[input.kind];
-    const existingOfKind = await this.db
-      .select({ id: noteAttachments.id })
-      .from(noteAttachments)
-      .where(
-        and(
-          eq(noteAttachments.noteId, input.noteId),
-          eq(noteAttachments.userId, userId),
-          eq(noteAttachments.kind, input.kind),
-          isNull(noteAttachments.deletedAt),
-          ne(noteAttachments.uploadStatus, 'failed'),
-          or(
-            ne(noteAttachments.uploadStatus, 'pending'),
-            gt(noteAttachments.createdAt, pendingCutoffIso),
-          ),
-        ),
-      );
+    const existingOfKindResult = await this.d1
+      .prepare(
+        `SELECT id
+         FROM note_attachments
+         WHERE note_id = ?
+           AND user_id = ?
+           AND kind = ?
+           AND deleted_at IS NULL
+           AND upload_status != 'failed'
+           AND (
+             upload_status NOT IN ('pending', 'uploading')
+             OR (upload_status = 'pending' AND created_at > ?)
+             OR (upload_status = 'uploading' AND updated_at > ?)
+           )`,
+      )
+      .bind(input.noteId, userId, input.kind, pendingCutoffIso, pendingCutoffIso)
+      .all<{ id: string }>();
+    const existingOfKind = existingOfKindResult.results;
 
     if (existingOfKind.length >= kindCap.max) {
       throw new AttachmentError(
@@ -614,12 +800,68 @@ export class AttachmentsService {
       });
     }
 
-    // Pipe body through a byte-counting TransformStream that aborts immediately once
-    // bytesRead exceeds min(claims.sizeBytes, kindLimit) before committing unbounded bytes to R2.
-    const streamState: { bytesRead: number; sizeExceededError: UploadSizeExceededError | null } = {
+    // Atomically claim the pending row BEFORE touching R2 so concurrent uploads for the
+    // same attachment fail immediately with 409 CONFLICT and never race on R2 writes/deletes.
+    const claimNowIso = nowDate.toISOString();
+    const claimedRow = await this.d1
+      .prepare(
+        `UPDATE note_attachments
+         SET upload_status = 'uploading',
+             updated_at = ?
+         WHERE id = ?
+           AND user_id = ?
+           AND deleted_at IS NULL
+           AND upload_status = 'pending'
+         RETURNING id`,
+      )
+      .bind(claimNowIso, claims.attachmentId, claims.userId)
+      .first<{ id: string }>();
+
+    if (!claimedRow) {
+      throw new AttachmentError(
+        'CONFLICT',
+        409,
+        'Attachment upload is already in progress or completed',
+      );
+    }
+
+    const releaseUploadingClaim = async (): Promise<void> => {
+      await this.d1
+        .prepare(
+          `UPDATE note_attachments
+           SET upload_status = 'pending',
+               updated_at = ?
+           WHERE id = ?
+             AND user_id = ?
+             AND deleted_at IS NULL
+             AND upload_status = 'uploading'`,
+        )
+        .bind(this.now().toISOString(), claims.attachmentId, claims.userId)
+        .run()
+        .catch(() => undefined);
+    };
+
+    // Pipe body through a byte-counting and magic-byte-validating TransformStream that aborts
+    // immediately if bytesRead exceeds min(claims.sizeBytes, kindLimit) or the leading <= 32
+    // bytes do not match the signed MIME type, before committing bytes to R2.
+    const requiredHeaderBytes = getRequiredMagicHeaderBytes(claims.mimeType);
+    const headerBuffer = new Uint8Array(MAGIC_HEADER_MAX_BYTES);
+    let headerFilled = 0;
+    let magicVerified = false;
+    const pendingHeaderChunks: Uint8Array[] = [];
+
+    const streamState: {
+      bytesRead: number;
+      sizeExceededError: UploadSizeExceededError | null;
+      magicMismatchError: MagicByteMismatchError | null;
+      emptyUploadError: EmptyUploadError | null;
+    } = {
       bytesRead: 0,
       sizeExceededError: null,
+      magicMismatchError: null,
+      emptyUploadError: null,
     };
+
     const byteLimiter = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         const bytes = toUint8ArrayChunk(chunk);
@@ -627,15 +869,70 @@ export class AttachmentsService {
         if (streamState.bytesRead > maxAllowedBytes) {
           const err = new UploadSizeExceededError(streamState.bytesRead, maxAllowedBytes);
           streamState.sizeExceededError = err;
+          pendingHeaderChunks.length = 0;
           controller.error(err);
+          return;
+        }
+        if (bytes.byteLength === 0) {
+          return;
+        }
+        if (!magicVerified) {
+          const remaining = MAGIC_HEADER_MAX_BYTES - headerFilled;
+          if (remaining > 0) {
+            const copyLen = Math.min(remaining, bytes.byteLength);
+            headerBuffer.set(bytes.subarray(0, copyLen), headerFilled);
+            headerFilled += copyLen;
+          }
+          pendingHeaderChunks.push(bytes);
+          if (headerFilled >= requiredHeaderBytes) {
+            if (
+              !matchesAttachmentMagicBytes(claims.mimeType, headerBuffer.subarray(0, headerFilled))
+            ) {
+              const err = new MagicByteMismatchError(claims.mimeType);
+              streamState.magicMismatchError = err;
+              pendingHeaderChunks.length = 0;
+              controller.error(err);
+              return;
+            }
+            magicVerified = true;
+            for (const buffered of pendingHeaderChunks) {
+              controller.enqueue(buffered);
+            }
+            pendingHeaderChunks.length = 0;
+          }
           return;
         }
         controller.enqueue(bytes);
       },
+      flush(controller) {
+        if (streamState.bytesRead === 0) {
+          const err = new EmptyUploadError();
+          streamState.emptyUploadError = err;
+          controller.error(err);
+          return;
+        }
+        if (!magicVerified) {
+          if (
+            !matchesAttachmentMagicBytes(claims.mimeType, headerBuffer.subarray(0, headerFilled))
+          ) {
+            const err = new MagicByteMismatchError(claims.mimeType);
+            streamState.magicMismatchError = err;
+            pendingHeaderChunks.length = 0;
+            controller.error(err);
+            return;
+          }
+          magicVerified = true;
+          for (const buffered of pendingHeaderChunks) {
+            controller.enqueue(buffered);
+          }
+          pendingHeaderChunks.length = 0;
+        }
+      },
     });
 
     const boundedStream = (input.body as ReadableStream<Uint8Array>).pipeThrough(byteLimiter);
-    const putOptions: R2PutOptions = {
+    const putOptions = {
+      onlyIf: { etagDoesNotMatch: '*' },
       httpMetadata: {
         contentType: claims.mimeType,
       },
@@ -644,8 +941,9 @@ export class AttachmentsService {
         noteId: attachmentRow.noteId,
         userId: claims.userId,
       },
-    };
+    } satisfies R2PutOptions & { onlyIf: R2Conditional };
 
+    let wroteR2 = false;
     let r2Object: R2Object | null;
     try {
       if (typeof FixedLengthStream === 'function') {
@@ -670,8 +968,14 @@ export class AttachmentsService {
       } else {
         r2Object = await this.mediaBucket.put(claims.r2Key, boundedStream, putOptions);
       }
+      if (r2Object !== null) {
+        wroteR2 = true;
+      }
     } catch (error) {
-      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      if (wroteR2) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      }
+      await releaseUploadingClaim();
       if (streamState.sizeExceededError !== null || error instanceof UploadSizeExceededError) {
         throw new AttachmentError(
           'ATTACHMENT_LIMIT_EXCEEDED',
@@ -681,6 +985,17 @@ export class AttachmentsService {
             maxSizeBytes: maxAllowedBytes,
             actualSize: streamState.sizeExceededError?.bytesRead ?? streamState.bytesRead,
           },
+        );
+      }
+      if (streamState.emptyUploadError !== null || error instanceof EmptyUploadError) {
+        throw new AttachmentError('VALIDATION_ERROR', 400, 'Uploaded attachment cannot be empty');
+      }
+      if (streamState.magicMismatchError !== null || error instanceof MagicByteMismatchError) {
+        throw new AttachmentError(
+          'VALIDATION_ERROR',
+          400,
+          'Uploaded file content does not match declared MIME type',
+          { mimeType: claims.mimeType },
         );
       }
       if (error instanceof AttachmentError) {
@@ -698,17 +1013,25 @@ export class AttachmentsService {
     }
 
     if (!r2Object) {
-      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
-      throw new AttachmentError('INTERNAL_ERROR', 500, 'Failed to store uploaded attachment');
+      // R2 conditional put (etagDoesNotMatch: '*') failed because an object already exists.
+      // Never delete an object that this request did not write.
+      await releaseUploadingClaim();
+      throw new AttachmentError('CONFLICT', 409, 'Attachment object already exists in storage');
     }
 
     const actualSize = r2Object.size;
     if (actualSize <= 0) {
-      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      if (wroteR2) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      }
+      await releaseUploadingClaim();
       throw new AttachmentError('VALIDATION_ERROR', 400, 'Uploaded attachment cannot be empty');
     }
     if (actualSize > maxAllowedBytes) {
-      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      if (wroteR2) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      }
+      await releaseUploadingClaim();
       throw new AttachmentError(
         'ATTACHMENT_LIMIT_EXCEEDED',
         413,
@@ -718,65 +1041,79 @@ export class AttachmentsService {
     }
 
     const nowIso = nowDate.toISOString();
-    await this.ensureCreditBalanceRow(claims.userId, periodYm, entitlements.monthlyCredits, nowIso);
+    let batchResults: D1Result<Record<string, unknown>>[];
+    try {
+      await this.ensureCreditBalanceRow(
+        claims.userId,
+        periodYm,
+        entitlements.monthlyCredits,
+        nowIso,
+      );
 
-    const batchResults = await this.d1.batch([
-      this.d1
-        .prepare(
-          `SELECT upload_status
-           FROM note_attachments
-           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-        )
-        .bind(claims.attachmentId, claims.userId),
-      this.d1
-        .prepare(
-          `SELECT storage_bytes_used
-           FROM credit_balances
-           WHERE user_id = ? AND period_ym = ?`,
-        )
-        .bind(claims.userId, periodYm),
-      this.d1
-        .prepare(
-          `UPDATE credit_balances
-           SET storage_bytes_used = storage_bytes_used + ?,
-               updated_at = ?
-           WHERE user_id = ?
-             AND period_ym = ?
-             AND (storage_bytes_used + ?) <= ?
-             AND EXISTS (
-               SELECT 1 FROM note_attachments
-               WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'pending'
-             )
-           RETURNING storage_bytes_used`,
-        )
-        .bind(
-          actualSize,
-          nowIso,
-          claims.userId,
-          periodYm,
-          actualSize,
-          storageLimitBytes,
-          claims.attachmentId,
-          claims.userId,
-        ),
-      this.d1
-        .prepare(
-          `UPDATE note_attachments
-           SET upload_status = 'uploaded',
-               size_bytes = ?,
-               updated_at = ?
-           WHERE id = ?
-             AND user_id = ?
-             AND deleted_at IS NULL
-             AND upload_status = 'pending'
-             AND changes() > 0
-           RETURNING id`,
-        )
-        .bind(actualSize, nowIso, claims.attachmentId, claims.userId),
-    ]);
+      batchResults = await this.d1.batch([
+        this.d1
+          .prepare(
+            `SELECT upload_status
+             FROM note_attachments
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(claims.attachmentId, claims.userId),
+        this.d1
+          .prepare(
+            `SELECT storage_bytes_used
+             FROM credit_balances
+             WHERE user_id = ? AND period_ym = ?`,
+          )
+          .bind(claims.userId, periodYm),
+        this.d1
+          .prepare(
+            `UPDATE credit_balances
+             SET storage_bytes_used = storage_bytes_used + ?,
+                 updated_at = ?
+             WHERE user_id = ?
+               AND period_ym = ?
+               AND (storage_bytes_used + ?) <= ?
+               AND EXISTS (
+                 SELECT 1 FROM note_attachments
+                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND upload_status = 'uploading'
+               )
+             RETURNING storage_bytes_used`,
+          )
+          .bind(
+            actualSize,
+            nowIso,
+            claims.userId,
+            periodYm,
+            actualSize,
+            storageLimitBytes,
+            claims.attachmentId,
+            claims.userId,
+          ),
+        this.d1
+          .prepare(
+            `UPDATE note_attachments
+             SET upload_status = 'uploaded',
+                 size_bytes = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND deleted_at IS NULL
+               AND upload_status = 'uploading'
+               AND changes() > 0
+             RETURNING id`,
+          )
+          .bind(actualSize, nowIso, claims.attachmentId, claims.userId),
+      ]);
+    } catch (error) {
+      if (wroteR2) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      }
+      await releaseUploadingClaim();
+      throw error;
+    }
 
     const beforeAttachment = batchResults[0]?.results[0] as
-      | { upload_status: AttachmentUploadStatus }
+      | { upload_status: AttachmentUploadStatus | 'uploading' }
       | undefined;
     const beforeBalance = batchResults[1]?.results[0] as { storage_bytes_used: number } | undefined;
     const balanceUpdate = batchResults[2];
@@ -787,17 +1124,29 @@ export class AttachmentsService {
 
     if (balanceChanges === 0 || attachmentChanges === 0) {
       if (!beforeAttachment) {
-        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+        if (wroteR2) {
+          await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+        }
         throw new AttachmentError('NOT_FOUND', 404, 'Attachment not found');
       }
-      if (beforeAttachment.upload_status !== 'pending') {
+      if (beforeAttachment.upload_status !== 'uploading') {
+        if (
+          wroteR2 &&
+          beforeAttachment.upload_status !== 'uploaded' &&
+          beforeAttachment.upload_status !== 'processed'
+        ) {
+          await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+        }
         throw new AttachmentError(
           'CONFLICT',
           409,
           `Attachment cannot be uploaded in '${beforeAttachment.upload_status}' state`,
         );
       }
-      await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      if (wroteR2) {
+        await this.mediaBucket.delete(claims.r2Key).catch(() => undefined);
+      }
+      await releaseUploadingClaim();
       throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
         storageBytesUsed: Number(beforeBalance?.storage_bytes_used ?? currentStorage),
         requestedBytes: actualSize,
@@ -905,8 +1254,14 @@ export class AttachmentsService {
 
     await this.ensureCreditBalanceRow(userId, periodYm, entitlements.monthlyCredits, nowIso);
 
-    let effectiveStatus: AttachmentUploadStatus = attachmentRow.uploadStatus;
+    let effectiveStatus: AttachmentUploadStatus | 'uploading' = attachmentRow.uploadStatus as
+      | AttachmentUploadStatus
+      | 'uploading';
     let effectiveStoredSize = attachmentRow.sizeBytes;
+
+    if (effectiveStatus === 'uploading') {
+      throw new AttachmentError('CONFLICT', 409, 'Attachment upload is still in progress');
+    }
 
     if (effectiveStatus === 'pending') {
       const pendingBatch = await this.d1.batch([
@@ -1022,6 +1377,10 @@ export class AttachmentsService {
           requestedBytes: actualSize,
           storageLimitBytes,
         });
+      }
+
+      if ((beforeAttachment.upload_status as string) === 'uploading') {
+        throw new AttachmentError('CONFLICT', 409, 'Attachment upload is still in progress');
       }
 
       effectiveStatus = beforeAttachment.upload_status;
@@ -1244,6 +1603,7 @@ export class AttachmentsService {
           eq(noteAttachments.id, attachmentId),
           eq(noteAttachments.userId, userId),
           isNull(noteAttachments.deletedAt),
+          inArray(noteAttachments.uploadStatus, ['uploaded', 'processed']),
         ),
       )
       .limit(1);
@@ -1332,13 +1692,18 @@ export class AttachmentsService {
       }
 
       const contentLength = endByte - startByte + 1;
+      const resolvedContentType = obj.httpMetadata?.contentType ?? attachmentRow.mimeType;
       const headers = new Headers({
-        'Content-Type': obj.httpMetadata?.contentType ?? attachmentRow.mimeType,
+        'Content-Type': resolvedContentType,
         'Accept-Ranges': 'bytes',
         'Content-Range': `bytes ${startByte}-${endByte}/${totalSize}`,
         'Content-Length': String(contentLength),
         'Cache-Control': 'private, max-age=3600',
-        'Content-Disposition': 'inline',
+        'Content-Disposition': buildContentDispositionHeader(
+          attachmentRow.mimeType,
+          resolvedContentType,
+          attachmentRow.fileName,
+        ),
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
       });
@@ -1358,12 +1723,17 @@ export class AttachmentsService {
       throw new AttachmentError('NOT_FOUND', 404, 'Attachment object not found');
     }
 
+    const resolvedContentType = obj.httpMetadata?.contentType ?? attachmentRow.mimeType;
     const headers = new Headers({
-      'Content-Type': obj.httpMetadata?.contentType ?? attachmentRow.mimeType,
+      'Content-Type': resolvedContentType,
       'Accept-Ranges': 'bytes',
       'Content-Length': String(obj.size),
       'Cache-Control': 'private, max-age=3600',
-      'Content-Disposition': 'inline',
+      'Content-Disposition': buildContentDispositionHeader(
+        attachmentRow.mimeType,
+        resolvedContentType,
+        attachmentRow.fileName,
+      ),
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
     });
@@ -1532,10 +1902,12 @@ export class AttachmentsService {
          FROM note_attachments
          WHERE user_id = ?
            AND deleted_at IS NULL
-           AND upload_status = 'pending'
-           AND created_at > ?`,
+           AND (
+             (upload_status = 'pending' AND created_at > ?)
+             OR (upload_status = 'uploading' AND updated_at > ?)
+           )`,
       )
-      .bind(userId, pendingCutoffIso)
+      .bind(userId, pendingCutoffIso, pendingCutoffIso)
       .first<{ pending_bytes: number }>();
 
     return row ? Number(row.pending_bytes) : 0;
@@ -1642,8 +2014,8 @@ export interface CleanupExpiredPendingAttachmentsResult {
 }
 
 /**
- * Marks abandoned `pending` attachments older than the presign expiry window as `'failed'`
- * (and soft-deleted) and deletes any unconfirmed R2 objects safely.
+ * Marks abandoned `pending` and stale `uploading` attachments older than the presign expiry
+ * window as `'failed'` (and soft-deleted) and deletes any unconfirmed R2 objects safely.
  */
 export async function cleanupExpiredPendingAttachments(
   options: CleanupExpiredPendingAttachmentsOptions,
@@ -1657,7 +2029,7 @@ export async function cleanupExpiredPendingAttachments(
   );
   const cutoffIso = new Date(now.getTime() - expiryMs).toISOString();
 
-  const expiredResult = await options.d1
+  const expiredPendingResult = await options.d1
     .prepare(
       `SELECT id, r2_key
        FROM note_attachments
@@ -1670,13 +2042,30 @@ export async function cleanupExpiredPendingAttachments(
     .bind(cutoffIso, limit)
     .all<{ id: string; r2_key: string }>();
 
-  const expiredRows = expiredResult.results;
+  const expiredRows: Array<{ id: string; r2_key: string }> = [...expiredPendingResult.results];
+  const remainingLimit = limit - expiredRows.length;
+  if (remainingLimit > 0) {
+    const staleUploadingResult = await options.d1
+      .prepare(
+        `SELECT id, r2_key
+         FROM note_attachments
+         WHERE deleted_at IS NULL
+           AND upload_status = 'uploading'
+           AND updated_at <= ?
+         ORDER BY updated_at ASC
+         LIMIT ?`,
+      )
+      .bind(cutoffIso, remainingLimit)
+      .all<{ id: string; r2_key: string }>();
+    expiredRows.push(...staleUploadingResult.results);
+  }
+
   if (expiredRows.length === 0) {
     return { checked: 0, cleaned: 0, r2Deleted: 0, r2Failed: 0 };
   }
 
-  // Atomically guard the transition on `upload_status = 'pending' AND deleted_at IS NULL` so an
-  // attachment uploaded concurrently between SELECT and UPDATE is never invalidated or removed.
+  // Atomically guard the transition so an attachment uploaded concurrently (or a freshly claimed
+  // in-flight upload) between SELECT and UPDATE is never invalidated or removed.
   const r2KeysToDelete: string[] = [];
   for (const idChunk of chunkArray(expiredRows.map((row) => row.id))) {
     const placeholders = idChunk.map(() => '?').join(', ');
@@ -1688,10 +2077,13 @@ export async function cleanupExpiredPendingAttachments(
              updated_at = ?
          WHERE id IN (${placeholders})
            AND deleted_at IS NULL
-           AND upload_status = 'pending'
+           AND (
+             upload_status = 'pending'
+             OR (upload_status = 'uploading' AND updated_at <= ?)
+           )
          RETURNING id, r2_key`,
       )
-      .bind(nowIso, nowIso, ...idChunk)
+      .bind(nowIso, nowIso, ...idChunk, cutoffIso)
       .all<{ id: string; r2_key: string }>();
 
     for (const updated of updateResult.results) {

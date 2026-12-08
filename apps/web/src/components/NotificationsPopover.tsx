@@ -1,7 +1,17 @@
 import type { NotificationItem, NotificationKind } from '@cedar/api-client';
 import type { SupportedLocale } from '@cedar/i18n';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger, Skeleton, cn } from '@cedar/ui';
-import { Bell, Calendar, Check, Clock, Sun, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Bell,
+  Calendar,
+  Check,
+  Clock,
+  RefreshCw,
+  Sun,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInMindItems } from '../features/notes/useInMindItems';
 import { useOptionalAuthState } from '../lib/auth-context';
@@ -34,6 +44,13 @@ interface NotificationsCopy {
   readonly scheduledFeedback: string;
   readonly completedFeedback: string;
   readonly actionError: string;
+  readonly loadErrorTitle: string;
+  readonly loadErrorHint: string;
+  readonly offlineTitle: string;
+  readonly offlineHint: string;
+  readonly refreshErrorBanner: string;
+  readonly offlineBanner: string;
+  readonly retry: string;
   readonly justNow: string;
 }
 
@@ -59,6 +76,13 @@ const NOTIFICATIONS_COPY: Readonly<Record<SupportedLocale, NotificationsCopy>> =
     scheduledFeedback: 'Agendado para hoy',
     completedFeedback: 'Marcado como listo',
     actionError: 'No se pudo actualizar la notificación. Inténtalo de nuevo.',
+    loadErrorTitle: 'No pudimos cargar tus notificaciones',
+    loadErrorHint: 'Revisa tu conexión e inténtalo de nuevo',
+    offlineTitle: 'Sin conexión',
+    offlineHint: 'Reconéctate para ver tus notificaciones recientes',
+    refreshErrorBanner: 'No se pudieron actualizar las notificaciones.',
+    offlineBanner: 'Sin conexión. Mostrando avisos recientes.',
+    retry: 'Reintentar',
     justNow: 'Ahora',
   },
   en: {
@@ -82,6 +106,13 @@ const NOTIFICATIONS_COPY: Readonly<Record<SupportedLocale, NotificationsCopy>> =
     scheduledFeedback: 'Scheduled for today',
     completedFeedback: 'Marked as done',
     actionError: 'Could not update notification. Please try again.',
+    loadErrorTitle: 'Could not load notifications',
+    loadErrorHint: 'Check your connection and try again',
+    offlineTitle: 'You are offline',
+    offlineHint: 'Reconnect to check your latest notifications',
+    refreshErrorBanner: 'Could not refresh notifications.',
+    offlineBanner: 'Offline. Showing recent notifications.',
+    retry: 'Retry',
     justNow: 'Just now',
   },
 };
@@ -277,11 +308,18 @@ export interface NotificationsRemoteSnapshot {
   readonly unreadCount: number;
 }
 
+function isNavigatorOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
 export interface NotificationsInboxController {
   readonly items: readonly NotificationsInboxItem[];
   readonly unreadCount: number;
   readonly isLoading: boolean;
+  readonly isRefreshing: boolean;
+  readonly isOffline: boolean;
   readonly isMarkingAllRead: boolean;
+  readonly loadError: string | null;
   readonly actionError: NotificationsActionError | null;
   readonly busyIds: ReadonlySet<string>;
   readonly clearActionError: () => void;
@@ -323,6 +361,8 @@ export function useNotificationsInbox(
   );
   const [isRemoteLoading, setIsRemoteLoading] = useState<boolean>(false);
   const [hasLoadedRemote, setHasLoadedRemote] = useState<boolean>(() => initialSnapshot !== null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(() => !isNavigatorOnline());
 
   const [guestReadIds, setGuestReadIds] = useState<ReadonlySet<string>>(() => new Set());
   const [guestDismissedIds, setGuestDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -350,6 +390,24 @@ export function useNotificationsInbox(
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const handleOnline = (): void => {
+      setIsOffline(false);
+    };
+    const handleOffline = (): void => {
+      setIsOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   const clearActionError = useCallback(() => {
     setActionError(null);
   }, []);
@@ -372,6 +430,20 @@ export function useNotificationsInbox(
     }
 
     const requestSeq = ++requestSeqRef.current;
+    const offlineNow = !isNavigatorOnline();
+    if (mountedRef.current) {
+      setIsOffline(offlineNow);
+    }
+
+    if (offlineNow) {
+      if (mountedRef.current && requestSeqRef.current === requestSeq) {
+        setLoadError('offline');
+        setHasLoadedRemote(true);
+        setIsRemoteLoading(false);
+      }
+      return;
+    }
+
     if (mountedRef.current) {
       setIsRemoteLoading(true);
     }
@@ -385,10 +457,18 @@ export function useNotificationsInbox(
       setRemoteItems(visible);
       setRemoteUnreadCount(response.unreadCount);
       setActionError(null);
+      setLoadError(null);
       setHasLoadedRemote(true);
-    } catch {
-      // Quietly degrade when offline or when notifications endpoint is unavailable.
+    } catch (error) {
       if (mountedRef.current && requestSeqRef.current === requestSeq) {
+        const isCurrentlyOffline = !isNavigatorOnline();
+        setIsOffline(isCurrentlyOffline);
+        const message = isCurrentlyOffline
+          ? 'offline'
+          : error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : 'fetch_failed';
+        setLoadError(message);
         setHasLoadedRemote(true);
       }
     } finally {
@@ -407,6 +487,7 @@ export function useNotificationsInbox(
       setIsRemoteLoading(false);
       setHasLoadedRemote(false);
       setResolvedActions({});
+      setLoadError(null);
       setActionError(null);
       return;
     }
@@ -798,13 +879,18 @@ export function useNotificationsInbox(
     [apiClient, guestInMind, markRemoteItemReadOptimistic, refresh, setItemBusy],
   );
 
-  const isLoading = isAuthLoading || (isRemoteMode && isRemoteLoading && !hasLoadedRemote);
+  const isLoading =
+    isAuthLoading ||
+    (isRemoteMode && isRemoteLoading && (!hasLoadedRemote || remoteItems.length === 0));
 
   return {
     items,
     unreadCount,
     isLoading,
+    isRefreshing: isRemoteMode && isRemoteLoading,
+    isOffline: isRemoteMode && isOffline,
     isMarkingAllRead,
+    loadError: isRemoteMode ? loadError : null,
     actionError,
     busyIds,
     clearActionError,
@@ -893,6 +979,8 @@ function NotificationsPopoverInner({
     [inbox, router, setOpen],
   );
 
+  const showOfflineTone = inbox.isOffline || inbox.loadError === 'offline';
+
   return (
     <Popover open={isOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -964,6 +1052,34 @@ function NotificationsPopoverInner({
             </p>
           ) : null}
 
+          {inbox.loadError !== null && inbox.items.length > 0 ? (
+            <div
+              role="alert"
+              className="cedar-notifications__load-banner"
+              data-tone={showOfflineTone ? 'offline' : 'error'}
+              data-testid="notifications-load-banner"
+            >
+              <span className="cedar-notifications__load-banner-copy">
+                {showOfflineTone ? (
+                  <WifiOff size={14} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <AlertCircle size={14} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{showOfflineTone ? copy.offlineBanner : copy.refreshErrorBanner}</span>
+              </span>
+              <button
+                type="button"
+                className="cedar-notifications__retry-inline cedar-pressable"
+                disabled={inbox.isRefreshing}
+                onClick={() => {
+                  void inbox.refresh();
+                }}
+              >
+                {copy.retry}
+              </button>
+            </div>
+          ) : null}
+
           {inbox.isLoading && inbox.items.length === 0 ? (
             <output className="cedar-notifications__loading" aria-label={copy.loadingLabel}>
               <div className="cedar-notifications__skeleton-row">
@@ -975,6 +1091,38 @@ function NotificationsPopoverInner({
                 <Skeleton width="40%" height="0.75rem" />
               </div>
             </output>
+          ) : inbox.loadError !== null && inbox.items.length === 0 ? (
+            <div
+              role="alert"
+              className="cedar-notifications__empty cedar-notifications__state-notice"
+              data-tone={showOfflineTone ? 'offline' : 'error'}
+              data-testid="notifications-load-error"
+            >
+              <span className="cedar-notifications__empty-icon" aria-hidden="true">
+                {showOfflineTone ? (
+                  <WifiOff size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </span>
+              <p className="cedar-notifications__empty-title">
+                {showOfflineTone ? copy.offlineTitle : copy.loadErrorTitle}
+              </p>
+              <p className="cedar-notifications__empty-hint">
+                {showOfflineTone ? copy.offlineHint : copy.loadErrorHint}
+              </p>
+              <button
+                type="button"
+                className="cedar-notifications__pill cedar-notifications__pill--primary cedar-notifications__retry-btn cedar-pressable"
+                disabled={inbox.isRefreshing}
+                onClick={() => {
+                  void inbox.refresh();
+                }}
+              >
+                <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.retry}</span>
+              </button>
+            </div>
           ) : inbox.items.length === 0 ? (
             <div className="cedar-notifications__empty">
               <span className="cedar-notifications__empty-icon" aria-hidden="true">

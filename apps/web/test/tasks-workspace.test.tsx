@@ -643,4 +643,115 @@ describe('/tasks Date Scope Filters, Quick-Postpone, Shortcuts, Deep-Link & Auth
     expect(taskHookRenders).toBe(tasksBefore);
     expect(inMindHookRenders).toBe(inMindBefore);
   });
+
+  it('restores focus to the row add-subtask trigger when Escape cancels inline subtask input', () => {
+    writeStoredWorkspaceTasks('local', [
+      makeTask({ id: 't-sub-esc', title: 'Preparar agenda trimestral' }),
+    ]);
+
+    renderTasksRoute();
+
+    const addSubBtn = screen.getByRole('button', {
+      name: 'Añadir subtarea: Preparar agenda trimestral',
+    });
+    fireEvent.click(addSubBtn);
+
+    const subtaskInput = screen.getByPlaceholderText('Nueva subtarea…');
+    expect(subtaskInput).toBeInTheDocument();
+    subtaskInput.focus();
+    fireEvent.change(subtaskInput, { target: { value: 'Borrador cancelado' } });
+
+    fireEvent.keyDown(subtaskInput, { key: 'Escape' });
+
+    expect(screen.queryByPlaceholderText('Nueva subtarea…')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Añadir subtarea: Preparar agenda trimestral' }),
+    );
+  });
+
+  it('supports per-column Kanban quick-add, keeps N shortcut in Board view, and bulk-archives completed tasks with Undo', async () => {
+    writeStoredWorkspaceTasks('local', [
+      makeTask({ id: 'b-pending', title: 'Definir alcance', status: 'pending' }),
+      makeTask({ id: 'b-progress', title: 'Revisar prototipo', status: 'in_progress' }),
+      makeTask({ id: 'b-done-1', title: 'Publicar notas', status: 'done' }),
+      makeTask({ id: 'b-done-2', title: 'Enviar confirmación', status: 'done' }),
+    ]);
+
+    renderTasksRoute({ initialUrl: '/tasks?view=board' });
+
+    const board = screen.getByTestId('tasks-kanban-board');
+    expect(board).toBeInTheDocument();
+
+    // Pressing 'N' inside Board view stays in Board view and opens & focuses the first column quick-add
+    fireEvent.keyDown(window, { key: 'n' });
+    expect(screen.getByTestId('tasks-kanban-board')).toBeInTheDocument();
+    const pendingInput = within(board).getByLabelText('Añadir tarea: Pendiente');
+    expect(document.activeElement).toBe(pendingInput);
+
+    // Escape closes the column quick-add cleanly
+    fireEvent.keyDown(pendingInput, { key: 'Escape' });
+    expect(within(board).queryByLabelText('Añadir tarea: Pendiente')).toBe(
+      within(board).getByRole('button', { name: 'Añadir tarea: Pendiente' }),
+    );
+
+    // Click "+ Añadir tarea" inside the "En proceso" column and create a task directly in `in_progress`
+    const inProgressCol = within(board).getByRole('region', { name: 'En proceso' });
+    fireEvent.click(
+      within(inProgressCol).getByRole('button', { name: 'Añadir tarea: En proceso' }),
+    );
+    const inProgressInput = within(inProgressCol).getByPlaceholderText('Añadir una tarea…');
+    fireEvent.change(inProgressInput, { target: { value: 'Afinar estados del tablero' } });
+    fireEvent.keyDown(inProgressInput, { key: 'Enter' });
+
+    const createdInProgress = readStoredWorkspaceTasks('local').find(
+      (task) => task.title === 'Afinar estados del tablero',
+    );
+    expect(createdInProgress?.status).toBe('in_progress');
+    expect(within(inProgressCol).getByText('Afinar estados del tablero')).toBeInTheDocument();
+
+    // Lazy Board move menu opens on first click without static vendor-radix boot
+    const moveBtn = within(inProgressCol).getByRole('button', {
+      name: 'Mover a…: Revisar prototipo',
+    });
+    fireEvent.click(moveBtn);
+    const doneOption = await screen.findByRole('menuitem', { name: 'Hecha' });
+    fireEvent.click(doneOption);
+
+    await waitFor(() => {
+      const moved = readStoredWorkspaceTasks('local').find((task) => task.id === 'b-progress');
+      expect(moved?.status).toBe('done');
+    });
+
+    // Bulk archive completed tasks (now 3 done tasks) with Undo toast
+    const archiveDoneBtn = screen.getByTestId('tasks-archive-completed-btn');
+    expect(archiveDoneBtn).toHaveTextContent('Archivar completadas');
+    fireEvent.click(archiveDoneBtn);
+
+    await waitFor(() => {
+      const stored = readStoredWorkspaceTasks('local');
+      const archived = stored.filter((task) => task.archived);
+      expect(archived).toHaveLength(3);
+    });
+    expect(screen.queryByTestId('tasks-archive-completed-btn')).not.toBeInTheDocument();
+
+    const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
+    expect(within(toastRegion).getByText('3 tareas completadas archivadas')).toBeInTheDocument();
+
+    // Undo restores all 3 archived tasks
+    fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+    await waitFor(() => {
+      const stored = readStoredWorkspaceTasks('local');
+      expect(stored.filter((task) => task.archived)).toHaveLength(0);
+    });
+    expect(screen.getByTestId('tasks-archive-completed-btn')).toBeInTheDocument();
+
+    // Lazy Board group-by menu switches columns to Priority cleanly
+    const groupTrigger = screen.getByRole('button', { name: 'Agrupar columnas por' });
+    fireEvent.click(groupTrigger);
+    const priorityItem = await screen.findByRole('menuitem', { name: 'Prioridad' });
+    fireEvent.click(priorityItem);
+    expect(
+      within(screen.getByTestId('tasks-kanban-board')).getByRole('region', { name: 'Alta' }),
+    ).toBeInTheDocument();
+  });
 });

@@ -1,4 +1,9 @@
-import type { CreateInMindInput, InMindItem, InMindStatus } from '@cedar/api-client';
+import type {
+  CreateInMindInput,
+  InMindItem,
+  InMindStatus,
+  UpdateInMindInput,
+} from '@cedar/api-client/lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
@@ -16,6 +21,7 @@ import {
   readOfflineEntityQueue,
   replayOfflineEntityQueue,
 } from '../../lib/offline-entity-queue';
+import { isRecord } from '../../lib/runtime-utils';
 
 export interface WorkspaceInMindItem {
   readonly id: string;
@@ -40,11 +46,18 @@ export interface CreateWorkspaceInMindInput {
   readonly sourceQuote?: string | null;
 }
 
+export interface UpdateWorkspaceInMindPatch {
+  readonly title?: string;
+  readonly context?: string | null;
+  readonly nudgeIntervalDays?: number;
+}
+
 export interface UseInMindItemsResult {
   readonly items: readonly WorkspaceInMindItem[];
   readonly isLoading: boolean;
   readonly refresh: () => Promise<void>;
   readonly addItem: (input: CreateWorkspaceInMindInput) => WorkspaceInMindItem | null;
+  readonly updateItem: (itemId: string, patch: UpdateWorkspaceInMindPatch) => Promise<void>;
   readonly scheduleToday: (itemId: string, dueAt?: string) => Promise<string | null>;
   readonly snoozeItem: (itemId: string, days?: number) => Promise<void>;
   readonly completeItem: (itemId: string) => Promise<void>;
@@ -78,10 +91,6 @@ export function generateInMindId(prefix = 'inmind'): string {
     return `${prefix}-${globalThis.crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 function isInMindStatus(value: unknown): value is InMindStatus {
@@ -688,6 +697,108 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     [apiClient, commitItems, commitItemsForUser, enqueueInMindMutation, userId],
   );
 
+  const updateItem = useCallback(
+    async (itemId: string, patch: UpdateWorkspaceInMindPatch): Promise<void> => {
+      const now = new Date().toISOString();
+      const targetUserId = userId;
+      let updatedItem: WorkspaceInMindItem | null = null;
+
+      mutationEpochRef.current += 1;
+      commitItems((previous) =>
+        previous.map((entry) => {
+          if (entry.id !== itemId) {
+            return entry;
+          }
+          const nextTitle =
+            patch.title !== undefined ? patch.title.trim() || entry.title : entry.title;
+          const nextContext =
+            patch.context !== undefined
+              ? patch.context?.trim()
+                ? patch.context.trim()
+                : null
+              : entry.context;
+          const nextInterval =
+            patch.nudgeIntervalDays !== undefined
+              ? clampNudgeIntervalDays(patch.nudgeIntervalDays)
+              : entry.nudgeIntervalDays;
+          const nextItem: WorkspaceInMindItem = {
+            ...entry,
+            title: nextTitle,
+            context: nextContext,
+            nudgeIntervalDays: nextInterval,
+            updatedAt: now,
+          };
+          updatedItem = nextItem;
+          return nextItem;
+        }),
+      );
+
+      if (!apiClient || updatedItem === null) {
+        return;
+      }
+
+      const resolved: WorkspaceInMindItem = updatedItem;
+      const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      if (pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueInMindMutation(targetUserId, {
+          domain: 'in_mind',
+          op: 'create',
+          entityId: remoteId,
+          payload: {
+            id: remoteId,
+            title: resolved.title,
+            context: resolved.context,
+            nudgeIntervalDays: resolved.nudgeIntervalDays,
+            sourceNoteId: resolved.sourceNoteId,
+            sourceQuote: resolved.sourceQuote,
+          },
+          clientUpdatedAt: now,
+        });
+        return;
+      }
+
+      if (isBrowserOffline()) {
+        return;
+      }
+
+      const apiPatch: UpdateInMindInput = {
+        ...(patch.title !== undefined ? { title: resolved.title } : {}),
+        ...(patch.context !== undefined ? { context: resolved.context } : {}),
+        ...(patch.nudgeIntervalDays !== undefined
+          ? { nudgeIntervalDays: resolved.nudgeIntervalDays }
+          : {}),
+      };
+      if (Object.keys(apiPatch).length === 0) {
+        return;
+      }
+
+      try {
+        const updated = await apiClient.inMind.update(remoteId, apiPatch);
+        if (
+          !mountedRef.current ||
+          activeUserIdRef.current !== targetUserId ||
+          !isRemoteEnabledRef.current
+        ) {
+          return;
+        }
+        commitItemsForUser(targetUserId, (previous) =>
+          previous.map((entry) => {
+            if (entry.id !== itemId && entry.id !== updated.id) {
+              return entry;
+            }
+            if (entry.updatedAt !== now) {
+              return entry;
+            }
+            return mapApiInMindToWorkspace(updated);
+          }),
+        );
+      } catch {
+        // Keep optimistic local edit intact when offline or unreachable.
+      }
+    },
+    [apiClient, commitItems, commitItemsForUser, enqueueInMindMutation, userId],
+  );
+
   const scheduleToday = useCallback(
     async (itemId: string, dueAt?: string): Promise<string | null> => {
       const targetUserId = userId;
@@ -901,6 +1012,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     isLoading,
     refresh,
     addItem,
+    updateItem,
     scheduleToday,
     snoozeItem,
     completeItem,

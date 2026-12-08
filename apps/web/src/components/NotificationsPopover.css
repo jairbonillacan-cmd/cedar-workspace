@@ -1,62 +1,4 @@
 @layer components {
-  /* ── Quiet bell trigger + subtle accent unread dot ────────────── */
-  .cedar-notifications-trigger {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.875rem;
-    height: 1.875rem;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background-color: transparent;
-    color: var(--text-primary);
-    cursor: pointer;
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
-    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
-      var(--ease-out);
-  }
-
-  .cedar-notifications-trigger__icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-secondary);
-    opacity: 1;
-    transition: color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
-  }
-
-  .cedar-notifications-trigger[data-state="open"] .cedar-notifications-trigger__icon,
-  .cedar-notifications-trigger[aria-expanded="true"] .cedar-notifications-trigger__icon,
-  .cedar-notifications-trigger:focus-visible .cedar-notifications-trigger__icon {
-    color: var(--text-primary);
-    opacity: 1;
-  }
-
-  .cedar-notifications-trigger[data-state="open"],
-  .cedar-notifications-trigger[aria-expanded="true"] {
-    background-color: var(--bg-surface-subtle);
-  }
-
-  .cedar-notifications-trigger:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: var(--focus-ring-offset);
-  }
-
-  .cedar-notifications-trigger__dot {
-    position: absolute;
-    inset-block-start: 0.3125rem;
-    inset-inline-end: 0.3125rem;
-    width: 0.375rem;
-    height: 0.375rem;
-    border-radius: var(--radius-full);
-    background-color: var(--accent);
-    box-shadow: 0 0 0 1.5px var(--bg-canvas);
-    pointer-events: none;
-  }
-
   /* ── Popover editorial surface ────────────────────────────────── */
   .cedar-notifications-popover {
     width: min(22.5rem, calc(100vw - var(--space-6)));
@@ -399,6 +341,92 @@
     color: var(--text-muted);
   }
 
+  /* ── Rollback & load error/offline notices ────────────────────── */
+  .cedar-notifications__error {
+    margin: 0 0 var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .cedar-notifications__load-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-control);
+    background-color: var(--bg-surface-low);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+  }
+
+  .cedar-notifications__load-banner[data-tone="error"] {
+    background-color: var(--status-danger-soft);
+    border-color: color-mix(in srgb, var(--status-danger) 20%, transparent);
+    color: var(--status-danger);
+  }
+
+  .cedar-notifications__load-banner-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .cedar-notifications__load-banner-copy > svg {
+    flex-shrink: 0;
+  }
+
+  .cedar-notifications__retry-inline {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: 1rem;
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-notifications__retry-inline:disabled {
+    opacity: 0.52;
+    cursor: default;
+  }
+
+  .cedar-notifications__retry-inline:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notifications__state-notice[data-tone="error"] .cedar-notifications__empty-icon {
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+  }
+
+  .cedar-notifications__retry-btn {
+    margin-block-start: var(--space-2);
+    gap: 0.375rem;
+  }
+
   /* ── Loading skeleton & quiet empty state ─────────────────────── */
   .cedar-notifications__loading {
     display: flex;
@@ -454,15 +482,6 @@
 
   /* ── Pointer-scoped hover states ──────────────────────────────── */
   @media (hover: hover) and (pointer: fine) {
-    .cedar-notifications-trigger:hover {
-      background-color: var(--bg-surface-subtle);
-    }
-
-    .cedar-notifications-trigger:hover .cedar-notifications-trigger__icon {
-      color: var(--text-primary);
-      opacity: 1;
-    }
-
     .cedar-notifications__mark-all:hover:not(:disabled) {
       background-color: var(--bg-surface-subtle);
       color: var(--text-primary);
@@ -486,15 +505,15 @@
     .cedar-notifications__pill--primary:hover:not(:disabled) {
       background-color: var(--bg-surface-highest);
     }
+
+    .cedar-notifications__retry-inline:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background-color: var(--bg-surface-hover);
+    }
   }
 
   /* ── Coarse pointer touch targets (44px min) ──────────────────── */
   @media (pointer: coarse) {
-    .cedar-notifications-trigger {
-      min-width: var(--tap-target-min);
-      min-height: var(--tap-target-min);
-    }
-
     .cedar-notifications__mark-all {
       min-height: var(--tap-target-min);
       padding-inline: var(--space-3);
@@ -505,7 +524,8 @@
       min-height: var(--tap-target-min);
     }
 
-    .cedar-notifications__pill {
+    .cedar-notifications__pill,
+    .cedar-notifications__retry-inline {
       min-height: var(--tap-target-min);
       padding-inline: var(--space-3);
     }
@@ -513,12 +533,11 @@
 
   /* ── Reduced motion (full parity: OS media + in-app preference) ─ */
   @media (prefers-reduced-motion: reduce) {
-    .cedar-notifications-trigger,
-    .cedar-notifications-trigger__icon,
     .cedar-notifications__mark-all,
     .cedar-notifications__item,
     .cedar-notifications__dismiss,
-    .cedar-notifications__pill {
+    .cedar-notifications__pill,
+    .cedar-notifications__retry-inline {
       transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease, background-color
         var(--dur-micro) ease;
     }
@@ -538,12 +557,11 @@
     }
   }
 
-  [data-reduce-motion="true"] .cedar-notifications-trigger,
-  [data-reduce-motion="true"] .cedar-notifications-trigger__icon,
   [data-reduce-motion="true"] .cedar-notifications__mark-all,
   [data-reduce-motion="true"] .cedar-notifications__item,
   [data-reduce-motion="true"] .cedar-notifications__dismiss,
-  [data-reduce-motion="true"] .cedar-notifications__pill {
+  [data-reduce-motion="true"] .cedar-notifications__pill,
+  [data-reduce-motion="true"] .cedar-notifications__retry-inline {
     transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease, background-color
       var(--dur-micro) ease;
   }
@@ -564,29 +582,26 @@
 
   /* ── Forced colors / Windows High Contrast ────────────────────── */
   @media (forced-colors: active) {
-    .cedar-notifications-trigger__icon {
-      opacity: 1;
-    }
-
-    .cedar-notifications-trigger__dot,
     .cedar-notifications__unread-dot {
       background-color: Highlight;
       box-shadow: 0 0 0 1px Canvas;
     }
 
-    .cedar-notifications-popover {
+    .cedar-notifications-popover,
+    .cedar-notifications__load-banner {
       border-color: CanvasText;
     }
 
-    .cedar-notifications__pill {
+    .cedar-notifications__pill,
+    .cedar-notifications__retry-inline {
       border-color: CanvasText;
     }
 
-    .cedar-notifications-trigger:focus-visible,
     .cedar-notifications__mark-all:focus-visible,
     .cedar-notifications__item-main:focus-visible,
     .cedar-notifications__dismiss:focus-visible,
-    .cedar-notifications__pill:focus-visible {
+    .cedar-notifications__pill:focus-visible,
+    .cedar-notifications__retry-inline:focus-visible {
       outline-color: Highlight;
     }
   }

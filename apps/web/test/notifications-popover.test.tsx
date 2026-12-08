@@ -889,4 +889,151 @@ describe('NotificationsPopover', () => {
       expect(within(dialog).getByRole('alert')).toBeInTheDocument();
     });
   });
+
+  it('shows a calm error notice with Retry instead of Todo al día when initial fetch fails, and recovers on Retry', async () => {
+    let shouldFail = true;
+    let listAttempts = 0;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-fetch-err',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/notifications')) {
+        listAttempts += 1;
+        if (shouldFail) {
+          return jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Unavailable' } }, 503);
+        }
+        return jsonResponse({
+          items: [
+            makeNotification({
+              id: 'notif-recovered-1',
+              title: 'Aviso recuperado',
+              body: 'Cargado tras reintentar',
+            }),
+          ],
+          unreadCount: 1,
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      children: <NotificationsPopover />,
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Notificaciones' });
+    fireEvent.click(trigger);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Notificaciones' });
+    const errorNotice = await within(dialog).findByTestId('notifications-load-error');
+    expect(errorNotice).toHaveAttribute('role', 'alert');
+    expect(within(dialog).getByText('No pudimos cargar tus notificaciones')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Todo al día')).not.toBeInTheDocument();
+
+    // Recover network and click Reintentar
+    shouldFail = false;
+    const attemptsBeforeRetry = listAttempts;
+    fireEvent.click(within(errorNotice).getByRole('button', { name: 'Reintentar' }));
+
+    await waitFor(() => {
+      expect(listAttempts).toBeGreaterThan(attemptsBeforeRetry);
+      expect(within(dialog).getByText('Aviso recuperado')).toBeInTheDocument();
+      expect(within(dialog).queryByTestId('notifications-load-error')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows offline notice with Retry in English when offline and preserves cached items with inline banner if refresh fails', async () => {
+    const onLineSpy = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    let failRefresh = false;
+    let listCalls = 0;
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-offline-notif',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/notifications')) {
+        listCalls += 1;
+        if (failRefresh) {
+          return jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Server down' } }, 500);
+        }
+        return jsonResponse({
+          items: [
+            makeNotification({
+              id: 'notif-cached-1',
+              title: 'Morning check-in',
+              body: 'Cached item stays visible',
+            }),
+          ],
+          unreadCount: 1,
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      locale: 'en',
+      children: <NotificationsPopover />,
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Notifications' });
+    fireEvent.click(trigger);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Notifications' });
+    const offlineState = await within(dialog).findByTestId('notifications-load-error');
+    expect(offlineState).toHaveAttribute('data-tone', 'offline');
+    expect(within(offlineState).getByText('You are offline')).toBeInTheDocument();
+    expect(within(dialog).queryByText('All caught up')).not.toBeInTheDocument();
+    expect(listCalls).toBe(0);
+
+    // Reconnect and Retry -> loads cached notification
+    onLineSpy.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    fireEvent.click(within(offlineState).getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Morning check-in')).toBeInTheDocument();
+    });
+
+    // Close and reopen while refresh fails -> cached item stays visible with inline banner + Retry
+    failRefresh = true;
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+
+    const reopened = await screen.findByRole('dialog', { name: 'Notifications' });
+    const banner = await within(reopened).findByTestId('notifications-load-banner');
+    expect(within(banner).getByText('Could not refresh notifications.')).toBeInTheDocument();
+    expect(within(reopened).getByText('Morning check-in')).toBeInTheDocument();
+
+    failRefresh = false;
+    fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(within(reopened).queryByTestId('notifications-load-banner')).not.toBeInTheDocument();
+    });
+  });
 });

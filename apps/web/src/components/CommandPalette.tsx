@@ -1,7 +1,7 @@
 import type { SearchResultItem } from '@cedar/api-client';
 import type { Note, NoteCaptureType } from '@cedar/domain';
 import type { SupportedLocale } from '@cedar/i18n';
-import { Kbd, cn } from '@cedar/ui';
+import { Badge, Kbd, cn } from '@cedar/ui';
 import {
   Calendar,
   CheckCircle2,
@@ -19,6 +19,7 @@ import {
   Search,
   Settings,
   Sun,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -53,8 +54,11 @@ import { useApiClient, useSyncEngine } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
 import { useInertBackground } from '../lib/modal-inert';
 import { useRouter } from '../lib/router';
+import { normalizeSearchText } from '../lib/runtime-utils';
 import { useResolvedTheme, useThemeActions } from '../lib/theme';
 import './CommandPalette.css';
+
+export { normalizeSearchText };
 
 const MAX_IDLE_NOTES = 6;
 const MAX_SEARCH_NOTES = 12;
@@ -101,6 +105,7 @@ interface CommandPaletteCopy {
   readonly emptyHint: string;
   readonly hintNavigate: string;
   readonly hintSelect: string;
+  readonly offlineCacheCue: string;
   readonly resultsCount: (count: number) => string;
 }
 
@@ -135,6 +140,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     emptyHint: 'Prueba con otro término o limpia la búsqueda',
     hintNavigate: 'Navegar',
     hintSelect: 'Abrir',
+    offlineCacheCue: 'Sin conexión · buscando en caché local',
     resultsCount: (count) =>
       count === 0 ? 'Sin resultados' : count === 1 ? '1 resultado' : `${count} resultados`,
   },
@@ -168,6 +174,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     emptyHint: 'Try a different term or clear the search',
     hintNavigate: 'Navigate',
     hintSelect: 'Open',
+    offlineCacheCue: 'Offline · searching local device cache',
     resultsCount: (count) =>
       count === 0 ? 'No results' : count === 1 ? '1 result' : `${count} results`,
   },
@@ -205,14 +212,6 @@ interface QuickActionDefinition {
   readonly icon: ReactNode;
   readonly shortcutHint?: string;
   readonly onSelect: () => void;
-}
-
-/**
- * Strips combining diacritical marks and normalizes case/whitespace for
- * instant Spanish/English matching (e.g. "reunion" matches "Reunión semanal").
- */
-export function normalizeSearchText(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 }
 
 function tokenizeSearchQuery(query: string): readonly string[] {
@@ -1562,18 +1561,30 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="cedar-cmdk__footer" aria-hidden="true">
+        <div className="cedar-cmdk__footer">
           <div className="cedar-cmdk__hints">
-            <span className="cedar-cmdk__hint">
+            <span className="cedar-cmdk__hint" aria-hidden="true">
               <Kbd keys={['↑', '↓']} size="sm" />
               <span>{copy.hintNavigate}</span>
             </span>
-            <span className="cedar-cmdk__hint">
+            <span className="cedar-cmdk__hint" aria-hidden="true">
               <Kbd size="sm">↵</Kbd>
               <span>{copy.hintSelect}</span>
             </span>
+            {!isOnline ? (
+              <Badge
+                tone="neutral"
+                size="sm"
+                icon={<WifiOff size={12} strokeWidth={1.5} aria-hidden="true" />}
+                data-testid="command-palette-offline-cue"
+              >
+                {copy.offlineCacheCue}
+              </Badge>
+            ) : null}
           </div>
-          <span className="cedar-cmdk__count">{copy.resultsCount(flatItems.length)}</span>
+          <span className="cedar-cmdk__count" aria-hidden="true">
+            {copy.resultsCount(flatItems.length)}
+          </span>
         </div>
       </dialog>
     </div>,

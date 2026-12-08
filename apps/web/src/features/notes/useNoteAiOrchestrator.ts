@@ -1,6 +1,7 @@
 import type { CreateCalendarEventInput, CreateInMindInput } from '@cedar/api-client/lite';
 import type {
   AgentAction,
+  AiActivityEntry,
   AiExtractionOutput,
   ApiErrorCode,
   Note,
@@ -22,6 +23,7 @@ import {
   isBrowserOffline,
   isRetryableEntityError,
 } from '../../lib/offline-entity-queue';
+import { resolveLocalTimezone } from '../../lib/runtime-utils';
 import {
   ALL_DAY_DURATION_THRESHOLD_MINUTES,
   type CreateWorkspaceEventInput,
@@ -69,7 +71,11 @@ import {
   readStoredInMindItems,
   writeStoredInMindItems,
 } from './useInMindItems';
-import { type NoteUpdatePatch, normalizeNoteTagSlugs } from './useNotesWorkspace';
+import {
+  type NoteUpdatePatch,
+  type WorkspaceAttachment,
+  normalizeNoteTagSlugs,
+} from './useNotesWorkspace';
 import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
 import {
   type CreateWorkspaceTaskInput,
@@ -112,6 +118,7 @@ export interface AgentActivityMeta {
 export interface UseNoteAiOrchestratorOptions {
   readonly enabled?: boolean;
   readonly activeNote: Note | null;
+  readonly attachments?: readonly WorkspaceAttachment[];
   readonly isOnline?: boolean;
   readonly aiSyncMode?: AiSyncMode;
   readonly blurFlushSignal?: number;
@@ -168,6 +175,7 @@ export interface NoteAiOrchestrator {
   readonly reanalyzeNote: (
     overrides?: Partial<Pick<Note, 'title' | 'body' | 'transcript'>>,
   ) => void;
+  readonly refreshAiActivity: () => Promise<void>;
   readonly handleClearAiActivity: () => void;
   readonly handleAcceptProposedTask: (proposal: ProposedTask, index?: number) => void;
   readonly handleAcceptProposedEvent: (proposal: ProposedEvent, index?: number) => void;
@@ -177,7 +185,10 @@ export interface NoteAiOrchestrator {
   readonly handleDismissAllProposals: () => void;
 }
 
-type ExtractableNoteSnapshot = Pick<Note, 'id' | 'title' | 'body' | 'transcript' | 'aiEnabled'>;
+type ExtractableNoteSnapshot = Pick<Note, 'id' | 'title' | 'body' | 'transcript' | 'aiEnabled'> & {
+  readonly attachments?: Note['attachments'];
+  readonly workspaceAttachments?: readonly WorkspaceAttachment[];
+};
 
 const shortDateFormatters: Partial<Record<'es' | 'en', Intl.DateTimeFormat>> = {};
 
@@ -191,20 +202,6 @@ function getShortDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
     shortDateFormatters[locale] = formatter;
   }
   return formatter;
-}
-
-function resolveLocalTimezone(): string {
-  try {
-    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (typeof tz === 'string' && tz.trim().length > 0) {
-        return tz.trim().slice(0, 64);
-      }
-    }
-  } catch {
-    // Fall back to UTC if environment Intl lacks timezone support.
-  }
-  return 'UTC';
 }
 
 const EVENTS_STORAGE_PREFIX = 'cedar-workspace-events-v1';
@@ -372,18 +369,64 @@ export function buildCalendarEventInputFromProposal(
   };
 }
 
+function collectConfirmedAttachments(
+  note: Partial<Pick<Note, 'attachments'>>,
+  attachments?: readonly WorkspaceAttachment[],
+): readonly { readonly id: string; readonly status: 'uploaded' | 'processed' }[] {
+  const byId = new Map<string, 'uploaded' | 'processed'>();
+  for (const att of note.attachments ?? []) {
+    if (att.uploadStatus === 'uploaded' || att.uploadStatus === 'processed') {
+      byId.set(att.id, att.uploadStatus);
+    }
+  }
+  for (const att of attachments ?? []) {
+    if (att.source === 'uploaded' && (att.status === 'uploaded' || att.status === 'processed')) {
+      byId.set(att.id, att.status);
+    }
+  }
+  return Array.from(byId.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, status]) => ({ id, status }));
+}
+
 export function hasNoteExtractableContent(
-  note: Pick<Note, 'title' | 'body' | 'transcript'>,
+  note: Pick<Note, 'title' | 'body' | 'transcript'> & Partial<Pick<Note, 'attachments'>>,
+  attachments?: readonly WorkspaceAttachment[],
 ): boolean {
   return (
     (note.title?.trim().length ?? 0) > 0 ||
     note.body.trim().length > 0 ||
-    (note.transcript?.trim().length ?? 0) > 0
+    (note.transcript?.trim().length ?? 0) > 0 ||
+    collectConfirmedAttachments(note, attachments).length > 0
   );
 }
 
-function buildNoteContentFingerprint(note: Pick<Note, 'title' | 'body' | 'transcript'>): string {
-  return `${note.title?.trim() ?? ''}|${note.body.trim()}|${note.transcript?.trim() ?? ''}`;
+export function buildNoteContentFingerprint(
+  note: Pick<Note, 'title' | 'body' | 'transcript'> & Partial<Pick<Note, 'attachments'>>,
+  attachments?: readonly WorkspaceAttachment[],
+): string {
+  const attachmentKey = collectConfirmedAttachments(note, attachments)
+    .map((item) => `${item.id}:${item.status}`)
+    .join(',');
+  return `${note.title?.trim() ?? ''}|${note.body.trim()}|${note.transcript?.trim() ?? ''}|${attachmentKey}`;
+}
+
+export function mergeAiActivityEntries(
+  remoteEntries: readonly AiActivityEntry[],
+  localEntries: readonly LocalAiActivityEntry[],
+): LocalAiActivityEntry[] {
+  const byId = new Map<string, LocalAiActivityEntry>();
+  for (const entry of remoteEntries) {
+    byId.set(entry.id, { ...entry, mode: 'remote' });
+  }
+  for (const entry of localEntries) {
+    if (!byId.has(entry.id)) {
+      byId.set(entry.id, entry);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 50);
 }
 
 function countActionableProposals(output: AiExtractionOutput | null): number {
@@ -400,6 +443,7 @@ function countActionableProposals(output: AiExtractionOutput | null): number {
 export function useNoteAiOrchestrator({
   enabled = true,
   activeNote,
+  attachments,
   isOnline,
   aiSyncMode = 'review',
   blurFlushSignal = 0,
@@ -829,16 +873,28 @@ export function useNoteAiOrchestrator({
   const [quotaError, setQuotaError] = useState<ApiErrorCode | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [trayResolvedAll, setTrayResolvedAll] = useState(false);
-  const [aiActivityEntries, setAiActivityEntries] = useState<LocalAiActivityEntry[]>(() =>
+  const [localAiActivityEntries, setLocalAiActivityEntries] = useState<LocalAiActivityEntry[]>(() =>
     readLocalAiActivity(userId),
+  );
+  const [remoteAiActivityEntries, setRemoteAiActivityEntries] = useState<AiActivityEntry[]>([]);
+  const aiActivityEntries = useMemo(
+    () => mergeAiActivityEntries(remoteAiActivityEntries, localAiActivityEntries),
+    [localAiActivityEntries, remoteAiActivityEntries],
   );
 
   const mountedRef = useRef(true);
   const extractionSeqRef = useRef(0);
+  const activitySeqRef = useRef(0);
   const extractionAbortRef = useRef<AbortController | null>(null);
   const feedbackAbortRef = useRef<AbortController | null>(null);
   const lastAnalyzedFingerprintByNoteRef = useRef<Map<string, string>>(new Map());
   const cachedExtractionByNoteRef = useRef<Map<string, AiExtractionOutput>>(new Map());
+  const justHydratedMultimodalRef = useRef<{
+    readonly noteId: string;
+    readonly title: string;
+    readonly body: string;
+    readonly attachmentIds: ReadonlySet<string>;
+  } | null>(null);
   const prevTriggerRef = useRef<{ readonly noteId: string | null; readonly aiEnabled: boolean }>({
     noteId: null,
     aiEnabled: false,
@@ -846,6 +902,8 @@ export function useNoteAiOrchestrator({
 
   const activeNoteRef = useRef<Note | null>(activeNote);
   activeNoteRef.current = activeNote;
+  const activeAttachmentsRef = useRef<readonly WorkspaceAttachment[] | undefined>(attachments);
+  activeAttachmentsRef.current = attachments;
   const activeNoteIdRef = useRef<string | null>(activeNote?.id ?? null);
   activeNoteIdRef.current = activeNote?.id ?? null;
   const onUpdateNoteRef = useRef(onUpdateNote);
@@ -907,20 +965,20 @@ export function useNoteAiOrchestrator({
     if (!enabled) {
       return undefined;
     }
-    setAiActivityEntries(readLocalAiActivity(userId));
+    setLocalAiActivityEntries(readLocalAiActivity(userId));
     if (typeof window === 'undefined') {
       return undefined;
     }
     const storageKey = buildAiActivityStorageKey(userId);
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
-        setAiActivityEntries(readLocalAiActivity(userId));
+        setLocalAiActivityEntries(readLocalAiActivity(userId));
       }
     };
     const handleSyncEvent = (event: Event) => {
       const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
       if (!detail?.key || detail.key === storageKey) {
-        setAiActivityEntries(readLocalAiActivity(userId));
+        setLocalAiActivityEntries(readLocalAiActivity(userId));
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -930,6 +988,54 @@ export function useNoteAiOrchestrator({
       window.removeEventListener(AI_ACTIVITY_EVENTS.SYNC_EVENT, handleSyncEvent);
     };
   }, [enabled, userId]);
+
+  const refreshAiActivity = useCallback(async (): Promise<void> => {
+    if (
+      !isAuthenticated ||
+      !resolvedIsOnline ||
+      typeof apiClient?.ai?.listActivity !== 'function'
+    ) {
+      return;
+    }
+    const seq = ++activitySeqRef.current;
+    try {
+      const response = await apiClient.ai.listActivity({ limit: 50 });
+      if (!mountedRef.current || activitySeqRef.current !== seq) {
+        return;
+      }
+      if (Array.isArray(response?.items)) {
+        setRemoteAiActivityEntries(response.items);
+      }
+    } catch {
+      // Quietly fall back to local AI activity history when offline or unavailable.
+    }
+  }, [apiClient, isAuthenticated, resolvedIsOnline]);
+
+  const refreshAiActivityRef = useRef(refreshAiActivity);
+  refreshAiActivityRef.current = refreshAiActivity;
+
+  const hydratedActivityUserRef = useRef<string | null>(null);
+
+  // Hydrate server AI activity history once authenticated & online
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    if (!isAuthenticated) {
+      activitySeqRef.current += 1;
+      hydratedActivityUserRef.current = null;
+      setRemoteAiActivityEntries([]);
+      return;
+    }
+    if (hydratedActivityUserRef.current !== userId) {
+      hydratedActivityUserRef.current = userId;
+      setRemoteAiActivityEntries([]);
+    }
+    if (!resolvedIsOnline) {
+      return;
+    }
+    void refreshAiActivity();
+  }, [enabled, isAuthenticated, refreshAiActivity, resolvedIsOnline, userId]);
 
   const mergeAcceptedTagsIntoNote = useCallback(
     (
@@ -989,7 +1095,7 @@ export function useNoteAiOrchestrator({
       extractionAbortRef.current?.abort();
       extractionAbortRef.current = null;
 
-      if (!note.aiEnabled || !hasNoteExtractableContent(note)) {
+      if (!note.aiEnabled || !hasNoteExtractableContent(note, note.workspaceAttachments)) {
         if (mountedRef.current && extractionSeqRef.current === seq) {
           setExtraction(null);
           setIsAnalyzing(false);
@@ -1053,7 +1159,8 @@ export function useNoteAiOrchestrator({
           return;
         }
 
-        const analyzedFingerprint = buildNoteContentFingerprint(note);
+        const confirmedAttachments = collectConfirmedAttachments(note, note.workspaceAttachments);
+        const analyzedFingerprint = buildNoteContentFingerprint(note, note.workspaceAttachments);
         lastAnalyzedFingerprintByNoteRef.current.set(note.id, analyzedFingerprint);
         cachedExtractionByNoteRef.current.set(note.id, result.output);
 
@@ -1063,6 +1170,21 @@ export function useNoteAiOrchestrator({
         setIsAnalyzing(false);
         dirtySnapshotRef.current = null;
         firstDirtyAtRef.current = null;
+
+        // Re-hydrate server-generated Whisper transcripts & processed attachment statuses
+        if (result.source === 'remote' && confirmedAttachments.length > 0 && onSyncNowRef.current) {
+          justHydratedMultimodalRef.current = {
+            noteId: note.id,
+            title: note.title?.trim() ?? '',
+            body: note.body.trim(),
+            attachmentIds: new Set(confirmedAttachments.map((item) => item.id)),
+          };
+          void onSyncNowRef.current().catch(() => undefined);
+        }
+
+        if (result.source === 'remote') {
+          void refreshAiActivityRef.current();
+        }
 
         let createdCount = 0;
         let updatedCount = 0;
@@ -1317,6 +1439,11 @@ export function useNoteAiOrchestrator({
   const activeNoteTitle = activeNote?.title ?? null;
   const activeNoteBody = activeNote?.body ?? '';
   const activeNoteTranscript = activeNote?.transcript ?? null;
+  const activeNoteEmbeddedAttachments = activeNote?.attachments;
+  const activeConfirmedAttachments = useMemo(
+    () => collectConfirmedAttachments({ attachments: activeNoteEmbeddedAttachments }, attachments),
+    [activeNoteEmbeddedAttachments, attachments],
+  );
 
   useEffect(() => {
     if (!enabled) {
@@ -1331,6 +1458,7 @@ export function useNoteAiOrchestrator({
       extractionAbortRef.current = null;
       feedbackAbortRef.current?.abort();
       feedbackAbortRef.current = null;
+      justHydratedMultimodalRef.current = null;
     }
 
     if (!activeNoteId || !activeNoteAiEnabled) {
@@ -1366,9 +1494,11 @@ export function useNoteAiOrchestrator({
       body: activeNoteBody,
       transcript: activeNoteTranscript,
       aiEnabled: activeNoteAiEnabled,
+      attachments: activeNoteEmbeddedAttachments,
+      workspaceAttachments: activeAttachmentsRef.current,
     };
 
-    if (!hasNoteExtractableContent(snapshot)) {
+    if (!hasNoteExtractableContent(snapshot, snapshot.workspaceAttachments)) {
       extractionSeqRef.current += 1;
       extractionAbortRef.current?.abort();
       extractionAbortRef.current = null;
@@ -1381,11 +1511,12 @@ export function useNoteAiOrchestrator({
       return undefined;
     }
 
-    const fingerprint = buildNoteContentFingerprint(snapshot);
+    const fingerprint = buildNoteContentFingerprint(snapshot, snapshot.workspaceAttachments);
     const switchedNote = prev.noteId !== activeNoteId;
     const toggledAiOnSameNote = prev.noteId === activeNoteId && !prev.aiEnabled;
 
     if (toggledAiOnSameNote) {
+      justHydratedMultimodalRef.current = null;
       dirtySnapshotRef.current = null;
       firstDirtyAtRef.current = null;
       void runExtractionForNote(snapshot);
@@ -1425,6 +1556,22 @@ export function useNoteAiOrchestrator({
       return undefined;
     }
 
+    // Avoid triggering a second paid extraction right after post-extraction sync pulls
+    // Whisper transcript & `processed` status for the same attachments we just extracted.
+    const postExtractHydration = justHydratedMultimodalRef.current;
+    if (
+      postExtractHydration !== null &&
+      postExtractHydration.noteId === activeNoteId &&
+      postExtractHydration.title === (activeNoteTitle?.trim() ?? '') &&
+      postExtractHydration.body === activeNoteBody.trim() &&
+      activeConfirmedAttachments.length > 0 &&
+      activeConfirmedAttachments.every((item) => postExtractHydration.attachmentIds.has(item.id))
+    ) {
+      justHydratedMultimodalRef.current = null;
+      lastAnalyzedFingerprintByNoteRef.current.set(activeNoteId, fingerprint);
+      return undefined;
+    }
+
     dirtySnapshotRef.current = snapshot;
     const nowMs = Date.now();
     if (firstDirtyAtRef.current === null) {
@@ -1445,9 +1592,11 @@ export function useNoteAiOrchestrator({
       window.clearTimeout(timer);
     };
   }, [
+    activeConfirmedAttachments,
     activeNoteAiEnabled,
     activeNoteAiStatus,
     activeNoteBody,
+    activeNoteEmbeddedAttachments,
     activeNoteId,
     activeNoteTitle,
     activeNoteTranscript,
@@ -1467,7 +1616,10 @@ export function useNoteAiOrchestrator({
     }
     lastBlurSignalRef.current = blurFlushSignal;
     const pendingSnapshot = dirtySnapshotRef.current;
-    if (pendingSnapshot?.aiEnabled && hasNoteExtractableContent(pendingSnapshot)) {
+    if (
+      pendingSnapshot?.aiEnabled &&
+      hasNoteExtractableContent(pendingSnapshot, pendingSnapshot.workspaceAttachments)
+    ) {
       dirtySnapshotRef.current = null;
       firstDirtyAtRef.current = null;
       void runExtractionForNote(pendingSnapshot);
@@ -1858,9 +2010,17 @@ export function useNoteAiOrchestrator({
       if (!activeNote) {
         return;
       }
-      void runExtractionForNote(overrides ? { ...activeNote, ...overrides } : activeNote, {
-        forceReanalyze: true,
-      });
+      justHydratedMultimodalRef.current = null;
+      const baseNote = overrides ? { ...activeNote, ...overrides } : activeNote;
+      void runExtractionForNote(
+        {
+          ...baseNote,
+          workspaceAttachments: activeAttachmentsRef.current,
+        },
+        {
+          forceReanalyze: true,
+        },
+      );
     },
     [activeNote, runExtractionForNote],
   );
@@ -1881,7 +2041,8 @@ export function useNoteAiOrchestrator({
     } catch {
       // Ignore restricted storage mode errors.
     }
-    setAiActivityEntries([]);
+    setLocalAiActivityEntries([]);
+    setRemoteAiActivityEntries([]);
   }, [userId]);
 
   const handleAcceptProposedTask = useCallback(
@@ -2396,6 +2557,7 @@ export function useNoteAiOrchestrator({
       handleRecordAgentActivity,
       handleReanalyze,
       reanalyzeNote,
+      refreshAiActivity,
       handleClearAiActivity,
       handleAcceptProposedTask,
       handleAcceptProposedEvent,
@@ -2438,6 +2600,7 @@ export function useNoteAiOrchestrator({
       pendingProposalCount,
       quotaError,
       reanalyzeNote,
+      refreshAiActivity,
       resolvedIsOnline,
       restoreTask,
       tasks,

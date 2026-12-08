@@ -5,35 +5,16 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* Crisp hairline dividers and borders */
+  /* Crisp hairline border */
   .cedar-hairline {
     border: 1px solid var(--border-subtle);
   }
 
-  .cedar-hairline-t {
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .cedar-hairline-b {
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  /* Elevated surface containers */
+  /* Elevated surface container */
   .cedar-surface {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-outer);
-  }
-
-  .cedar-surface-low {
-    background-color: var(--bg-surface-low);
-    border-radius: var(--radius-surface);
-  }
-
-  .cedar-surface-subtle {
-    background-color: var(--bg-surface-subtle);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
   }
 
   /* Translucent frosted inverted popover surface */
@@ -130,19 +111,6 @@
   /* Tabular numbers for times, voice durations, dates, and credit meters */
   .tabular-nums {
     font-variant-numeric: tabular-nums;
-  }
-
-  /* Mobile-native minimum tap target and touch responsiveness */
-  .cedar-tap-target {
-    min-width: var(--tap-target-min);
-    min-height: var(--tap-target-min);
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .cedar-touch-action {
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
   }
 }
 

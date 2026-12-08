@@ -2,6 +2,7 @@ import type { WorkspaceTaskItem } from '../notes/useWorkspaceTasks';
 import {
   type CalendarEventMinute,
   type CalendarEventTone,
+  type MaterializedCalendarEvent,
   type WorkspaceCalendarEvent,
   addDaysToDateIso,
   formatEventTime24,
@@ -84,6 +85,7 @@ export interface PositionedGridItem {
   readonly key: string;
   readonly kind: 'event' | 'task';
   readonly event?: WorkspaceCalendarEvent;
+  readonly occurrence?: MaterializedCalendarEvent;
   readonly taskEntry?: CalendarTaskEntry;
   readonly startMinutes: number;
   readonly durationMinutes: number;
@@ -98,6 +100,7 @@ export type DockState =
       readonly dateIso: string;
       readonly startHour: number;
       readonly startMinute: CalendarEventMinute;
+      readonly durationMinutes?: number;
     }
   | {
       readonly mode: 'edit';
@@ -115,6 +118,7 @@ export interface EventDraft {
   readonly startMinute: CalendarEventMinute;
   readonly durationMinutes: number;
   readonly allDay: boolean;
+  readonly spanDays: number;
   readonly location: string;
   readonly notes: string;
   readonly colorTone: CalendarEventTone;
@@ -259,8 +263,13 @@ export function formatDurationChip(minutes: number): string {
   if (minutes < 60) {
     return `${minutes}m`;
   }
-  const hours = minutes / 60;
-  return `${hours}h`;
+  const remainder = minutes % 60;
+  if (remainder === 0 || remainder === 30) {
+    const hours = minutes / 60;
+    return `${hours}h`;
+  }
+  const wholeHours = Math.floor(minutes / 60);
+  return `${wholeHours}h ${remainder}m`;
 }
 
 export function formatMinutesTime24(totalMinutes: number): string {
@@ -383,23 +392,26 @@ export function parseTaskTime(
 }
 
 export function layoutDayItems(
-  dayEvents: readonly WorkspaceCalendarEvent[],
+  dayOccurrences: readonly MaterializedCalendarEvent[],
   dayTasks: readonly CalendarTaskEntry[],
 ): readonly PositionedGridItem[] {
   const raw: Array<{
     readonly key: string;
     readonly kind: 'event' | 'task';
     readonly event?: WorkspaceCalendarEvent;
+    readonly occurrence?: MaterializedCalendarEvent;
     readonly taskEntry?: CalendarTaskEntry;
     readonly startMinutes: number;
     readonly durationMinutes: number;
   }> = [];
 
-  for (const event of dayEvents) {
+  for (const occurrence of dayOccurrences) {
+    const event = occurrence.masterEvent;
     raw.push({
-      key: `event:${event.id}`,
+      key: `event:${occurrence.occurrenceKey}`,
       kind: 'event',
       event,
+      occurrence,
       startMinutes: event.startHour * 60 + event.startMinute,
       durationMinutes: event.durationMinutes,
     });
