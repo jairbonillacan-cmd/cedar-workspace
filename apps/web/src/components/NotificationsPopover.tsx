@@ -4,7 +4,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger, Skeleton, cn } f
 import { Bell, Calendar, Check, Clock, Sun, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInMindItems } from '../features/notes/useInMindItems';
-import { useOptionalAuth } from '../lib/auth-context';
+import { useOptionalAuthState } from '../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
 import { type RouteTarget, type RouterContextValue, matchAppRoute, useRouter } from '../lib/router';
@@ -33,6 +33,7 @@ interface NotificationsCopy {
   readonly snoozedBadge: string;
   readonly scheduledFeedback: string;
   readonly completedFeedback: string;
+  readonly actionError: string;
   readonly justNow: string;
 }
 
@@ -57,6 +58,7 @@ const NOTIFICATIONS_COPY: Readonly<Record<SupportedLocale, NotificationsCopy>> =
     snoozedBadge: 'Pospuesto',
     scheduledFeedback: 'Agendado para hoy',
     completedFeedback: 'Marcado como listo',
+    actionError: 'No se pudo actualizar la notificación. Inténtalo de nuevo.',
     justNow: 'Ahora',
   },
   en: {
@@ -79,6 +81,7 @@ const NOTIFICATIONS_COPY: Readonly<Record<SupportedLocale, NotificationsCopy>> =
     snoozedBadge: 'Snoozed',
     scheduledFeedback: 'Scheduled for today',
     completedFeedback: 'Marked as done',
+    actionError: 'Could not update notification. Please try again.',
     justNow: 'Just now',
   },
 };
@@ -275,12 +278,21 @@ export interface NotificationsInboxItem {
   readonly resolvedAction: ResolvedInMindAction | null;
 }
 
+export type NotificationsActionError = 'mark_read' | 'mark_all_read' | 'dismiss' | 'in_mind';
+
+export interface NotificationsRemoteSnapshot {
+  readonly items: readonly NotificationItem[];
+  readonly unreadCount: number;
+}
+
 export interface NotificationsInboxController {
   readonly items: readonly NotificationsInboxItem[];
   readonly unreadCount: number;
   readonly isLoading: boolean;
   readonly isMarkingAllRead: boolean;
+  readonly actionError: NotificationsActionError | null;
   readonly busyIds: ReadonlySet<string>;
+  readonly clearActionError: () => void;
   readonly refresh: () => Promise<void>;
   readonly markRead: (item: NotificationsInboxItem) => Promise<void>;
   readonly markAllRead: () => Promise<void>;
@@ -292,12 +304,14 @@ export interface NotificationsInboxController {
 
 export interface UseNotificationsInboxOptions {
   readonly guestUserId?: string;
+  readonly initialRemoteSnapshot?: NotificationsRemoteSnapshot | null;
+  readonly onUnreadCountChange?: (count: number) => void;
 }
 
 export function useNotificationsInbox(
   options: UseNotificationsInboxOptions = {},
 ): NotificationsInboxController {
-  const auth = useOptionalAuth();
+  const auth = useOptionalAuthState();
   const clients = useOptionalClients();
 
   const isAuthLoading = auth?.status === 'loading';
@@ -308,10 +322,15 @@ export function useNotificationsInbox(
   const guestInMindUserId = isRemoteMode ? 'local' : (options.guestUserId ?? 'local');
   const guestInMind = useInMindItems(guestInMindUserId);
 
-  const [remoteItems, setRemoteItems] = useState<readonly NotificationItem[]>([]);
-  const [remoteUnreadCount, setRemoteUnreadCount] = useState<number>(0);
+  const initialSnapshot = options.initialRemoteSnapshot ?? null;
+  const [remoteItems, setRemoteItems] = useState<readonly NotificationItem[]>(
+    () => initialSnapshot?.items ?? [],
+  );
+  const [remoteUnreadCount, setRemoteUnreadCount] = useState<number>(
+    () => initialSnapshot?.unreadCount ?? 0,
+  );
   const [isRemoteLoading, setIsRemoteLoading] = useState<boolean>(false);
-  const [hasLoadedRemote, setHasLoadedRemote] = useState<boolean>(false);
+  const [hasLoadedRemote, setHasLoadedRemote] = useState<boolean>(() => initialSnapshot !== null);
 
   const [guestReadIds, setGuestReadIds] = useState<ReadonlySet<string>>(() => new Set());
   const [guestDismissedIds, setGuestDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -320,15 +339,27 @@ export function useNotificationsInbox(
   >({});
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [isMarkingAllRead, setIsMarkingAllRead] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<NotificationsActionError | null>(null);
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
+  const remoteItemsRef = useRef(remoteItems);
+  remoteItemsRef.current = remoteItems;
+  const remoteUnreadCountRef = useRef(remoteUnreadCount);
+  remoteUnreadCountRef.current = remoteUnreadCount;
+  const onUnreadCountChangeRef = useRef(options.onUnreadCountChange);
+  onUnreadCountChangeRef.current = options.onUnreadCountChange;
+  const skipInitialFetchRef = useRef(initialSnapshot !== null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const clearActionError = useCallback(() => {
+    setActionError(null);
   }, []);
 
   const setItemBusy = useCallback((id: string, busy: boolean) => {
@@ -361,6 +392,7 @@ export function useNotificationsInbox(
       const visible = response.items.filter((entry) => entry.dismissedAt === null);
       setRemoteItems(visible);
       setRemoteUnreadCount(response.unreadCount);
+      setActionError(null);
       setHasLoadedRemote(true);
     } catch {
       // Quietly degrade when offline or when notifications endpoint is unavailable.
@@ -383,6 +415,12 @@ export function useNotificationsInbox(
       setIsRemoteLoading(false);
       setHasLoadedRemote(false);
       setResolvedActions({});
+      setActionError(null);
+      return;
+    }
+
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
       return;
     }
 
@@ -466,24 +504,27 @@ export function useNotificationsInbox(
     return items.reduce((count, entry) => (entry.isUnread ? count + 1 : count), 0);
   }, [isAuthLoading, isRemoteMode, items, remoteUnreadCount]);
 
-  const markRemoteItemReadOptimistic = useCallback((notificationId: string) => {
-    const nowIso = new Date().toISOString();
-    let decremented = false;
-    setRemoteItems((previous) =>
-      previous.map((entry) => {
-        if (entry.id !== notificationId) {
-          return entry;
-        }
-        if (entry.readAt === null) {
-          decremented = true;
-          return { ...entry, readAt: nowIso };
-        }
-        return entry;
-      }),
-    );
-    if (decremented) {
-      setRemoteUnreadCount((count) => Math.max(0, count - 1));
+  useEffect(() => {
+    if (!isAuthLoading) {
+      onUnreadCountChangeRef.current?.(unreadCount);
     }
+  }, [isAuthLoading, unreadCount]);
+
+  const markRemoteItemReadOptimistic = useCallback((notificationId: string): boolean => {
+    const nowIso = new Date().toISOString();
+    const wasUnread = remoteItemsRef.current.some(
+      (entry) => entry.id === notificationId && entry.readAt === null,
+    );
+    if (!wasUnread) {
+      return false;
+    }
+    setRemoteItems((previous) =>
+      previous.map((entry) =>
+        entry.id === notificationId && entry.readAt === null ? { ...entry, readAt: nowIso } : entry,
+      ),
+    );
+    setRemoteUnreadCount((count) => Math.max(0, count - 1));
+    return true;
   }, []);
 
   const markRead = useCallback(
@@ -504,11 +545,20 @@ export function useNotificationsInbox(
         return;
       }
 
-      markRemoteItemReadOptimistic(item.id);
+      setActionError(null);
+      const didMarkOptimistically = markRemoteItemReadOptimistic(item.id);
       try {
         await apiClient.notifications.markRead(item.id);
       } catch {
-        // Keep optimistic read state when offline.
+        if (mountedRef.current) {
+          if (didMarkOptimistically) {
+            setRemoteItems((previous) =>
+              previous.map((entry) => (entry.id === item.id ? { ...entry, readAt: null } : entry)),
+            );
+            setRemoteUnreadCount((count) => count + 1);
+          }
+          setActionError('mark_read');
+        }
       }
     },
     [apiClient, markRemoteItemReadOptimistic],
@@ -530,7 +580,10 @@ export function useNotificationsInbox(
       return;
     }
 
+    setActionError(null);
     setIsMarkingAllRead(true);
+    const previousItems = remoteItemsRef.current;
+    const previousUnreadCount = remoteUnreadCountRef.current;
     const nowIso = new Date().toISOString();
     setRemoteItems((previous) =>
       previous.map((entry) => (entry.readAt === null ? { ...entry, readAt: nowIso } : entry)),
@@ -541,7 +594,11 @@ export function useNotificationsInbox(
       await apiClient.notifications.markAllRead();
       await refresh();
     } catch {
-      // Keep optimistic read-all state when offline.
+      if (mountedRef.current) {
+        setRemoteItems(previousItems);
+        setRemoteUnreadCount(previousUnreadCount);
+        setActionError('mark_all_read');
+      }
     } finally {
       if (mountedRef.current) {
         setIsMarkingAllRead(false);
@@ -569,7 +626,10 @@ export function useNotificationsInbox(
         return;
       }
 
+      setActionError(null);
       setItemBusy(item.id, true);
+      const previousItems = remoteItemsRef.current;
+      const previousUnreadCount = remoteUnreadCountRef.current;
       setRemoteItems((previous) => previous.filter((entry) => entry.id !== item.id));
       if (item.isUnread) {
         setRemoteUnreadCount((count) => Math.max(0, count - 1));
@@ -579,7 +639,11 @@ export function useNotificationsInbox(
         await apiClient.notifications.dismiss(item.id);
         await refresh();
       } catch {
-        // Keep optimistic dismissal when offline.
+        if (mountedRef.current) {
+          setRemoteItems(previousItems);
+          setRemoteUnreadCount(previousUnreadCount);
+          setActionError('dismiss');
+        }
       } finally {
         if (mountedRef.current) {
           setItemBusy(item.id, false);
@@ -612,6 +676,7 @@ export function useNotificationsInbox(
         return;
       }
 
+      setActionError(null);
       setItemBusy(item.id, true);
       try {
         const result = await apiClient.inMind.scheduleToday(item.entityId);
@@ -628,7 +693,9 @@ export function useNotificationsInbox(
         }
         await refresh();
       } catch {
-        // Silently degrade if offline or endpoint failed.
+        if (mountedRef.current) {
+          setActionError('in_mind');
+        }
       } finally {
         if (mountedRef.current) {
           setItemBusy(item.id, false);
@@ -661,6 +728,7 @@ export function useNotificationsInbox(
         return;
       }
 
+      setActionError(null);
       setItemBusy(item.id, true);
       try {
         const updated = await apiClient.inMind.snooze(item.entityId, { days });
@@ -675,7 +743,9 @@ export function useNotificationsInbox(
         }
         await refresh();
       } catch {
-        // Silently degrade if offline or endpoint failed.
+        if (mountedRef.current) {
+          setActionError('in_mind');
+        }
       } finally {
         if (mountedRef.current) {
           setItemBusy(item.id, false);
@@ -708,6 +778,7 @@ export function useNotificationsInbox(
         return;
       }
 
+      setActionError(null);
       setItemBusy(item.id, true);
       try {
         const completed = await apiClient.inMind.complete(item.entityId);
@@ -723,7 +794,9 @@ export function useNotificationsInbox(
         }
         await refresh();
       } catch {
-        // Silently degrade if offline or endpoint failed.
+        if (mountedRef.current) {
+          setActionError('in_mind');
+        }
       } finally {
         if (mountedRef.current) {
           setItemBusy(item.id, false);
@@ -740,7 +813,9 @@ export function useNotificationsInbox(
     unreadCount,
     isLoading,
     isMarkingAllRead,
+    actionError,
     busyIds,
+    clearActionError,
     refresh,
     markRead,
     markAllRead,
@@ -763,6 +838,10 @@ export interface NotificationsPopoverProps {
   readonly guestUserId?: string;
   /** Optional shared inbox controller (used by AppShell to share state across desktop & mobile triggers). */
   readonly inbox?: NotificationsInboxController;
+  /** Optional pre-fetched remote snapshot handed off from a lightweight badge hook. */
+  readonly initialRemoteSnapshot?: NotificationsRemoteSnapshot | null;
+  /** Callback notified when unread count changes so external trigger badges stay synced. */
+  readonly onUnreadCountChange?: (count: number) => void;
 }
 
 interface NotificationsPopoverInnerProps extends NotificationsPopoverProps {
@@ -805,6 +884,8 @@ function NotificationsPopoverInner({
     prevOpenRef.current = isOpen;
     if (isOpen && !wasOpen) {
       void inbox.refresh();
+    } else if (!isOpen && wasOpen) {
+      inbox.clearActionError();
     }
   }, [inbox, isOpen]);
 
@@ -885,6 +966,12 @@ function NotificationsPopoverInner({
         </header>
 
         <div className="cedar-notifications__body">
+          {inbox.actionError !== null ? (
+            <p role="alert" className="cedar-notifications__error">
+              {copy.actionError}
+            </p>
+          ) : null}
+
           {inbox.isLoading && inbox.items.length === 0 ? (
             <output className="cedar-notifications__loading" aria-label={copy.loadingLabel}>
               <div className="cedar-notifications__skeleton-row">
@@ -1061,7 +1148,11 @@ function NotificationsPopoverInner({
 }
 
 function StandaloneNotificationsPopover(props: NotificationsPopoverProps): ReactNode {
-  const inbox = useNotificationsInbox({ guestUserId: props.guestUserId });
+  const inbox = useNotificationsInbox({
+    guestUserId: props.guestUserId,
+    initialRemoteSnapshot: props.initialRemoteSnapshot,
+    onUnreadCountChange: props.onUnreadCountChange,
+  });
   return <NotificationsPopoverInner {...props} inbox={inbox} />;
 }
 

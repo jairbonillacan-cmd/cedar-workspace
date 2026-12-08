@@ -597,6 +597,38 @@
     color: var(--text-primary);
   }
 
+  @media (pointer: coarse) {
+    .cedar-popover-content.cedar-date-popover,
+    .cedar-date-popover {
+      width: min(22rem, calc(100vw - 1.5rem));
+      padding: 0.5rem;
+    }
+
+    .cedar-date-popover__surface {
+      padding: 0.25rem;
+    }
+
+    .cedar-date-popover__weekdays,
+    .cedar-date-popover__grid {
+      gap: 0.125rem;
+    }
+
+    .cedar-picker-trigger,
+    .cedar-date-popover__link,
+    .cedar-date-popover__clear-pill,
+    .cedar-time-popover__period-btn,
+    .cedar-time-popover__clear-btn,
+    .cedar-time-popover__done-btn {
+      min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-date-popover__nav,
+    .cedar-date-popover__day {
+      min-inline-size: var(--tap-target-min);
+      min-block-size: var(--tap-target-min);
+    }
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .cedar-picker-trigger:hover,
     .cedar-date-popover__link:hover,

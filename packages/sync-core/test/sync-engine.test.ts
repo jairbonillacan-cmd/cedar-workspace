@@ -14,6 +14,7 @@ import {
   InMemorySyncStorage,
   IndexedDbSyncStorage,
   OfflineAttachmentLimitError,
+  type SyncCompletedBroadcastMessage,
   type SyncSnapshot,
   type SyncTransport,
   createSyncEngine,
@@ -29,6 +30,7 @@ interface MockTransportOverrides {
     headers: Record<string, string>,
   ) => Promise<void>;
   confirmAttachment?: (id: string, input: ConfirmAttachmentInput) => Promise<NoteAttachment>;
+  deleteAttachment?: (id: string) => Promise<unknown>;
 }
 
 function createMockTransport(overrides: MockTransportOverrides = {}) {
@@ -97,12 +99,17 @@ function createMockTransport(overrides: MockTransportOverrides = {}) {
       })),
   );
 
+  const deleteAttachment = vi.fn(
+    overrides.deleteAttachment ?? (async (id: string): Promise<unknown> => ({ id, deleted: true })),
+  );
+
   const transport: SyncTransport = {
     push,
     pull,
     presignAttachment,
     uploadAttachment,
     confirmAttachment,
+    deleteAttachment,
   };
 
   return {
@@ -113,6 +120,7 @@ function createMockTransport(overrides: MockTransportOverrides = {}) {
       presignAttachment,
       uploadAttachment,
       confirmAttachment,
+      deleteAttachment,
     },
   };
 }
@@ -141,8 +149,31 @@ function makeServerNote(overrides: Partial<Note> = {}): Note {
   };
 }
 
+function makeServerAttachment(overrides: Partial<NoteAttachment> = {}): NoteAttachment {
+  return {
+    id: 'att-1',
+    noteId: 'note-1',
+    userId: 'user-1',
+    kind: 'audio',
+    mimeType: 'audio/webm',
+    fileName: 'memo.webm',
+    sizeBytes: 256,
+    r2Key: 'users/user-1/att-1.webm',
+    uploadStatus: 'uploaded',
+    durationSeconds: 12,
+    widthPx: null,
+    heightPx: null,
+    pageCount: null,
+    extractedText: null,
+    createdAt: '2026-12-06T10:00:00.000Z',
+    updatedAt: '2026-12-06T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('createSyncEngine', () => {
@@ -1575,5 +1606,613 @@ describe('createSyncEngine', () => {
     expect(recoveredSnap.state).toBe('idle');
     expect(recoveredSnap.cursor).toBe(7);
     expect((await storage.getNote('note-from-pull'))?.body).toBe('Large synced note');
+  });
+
+  it('serializes concurrent cross-tab syncNow() calls via navigator.locks to prevent duplicate pushes and uploads', async () => {
+    const dbName = `cedar-lock-test-${crypto.randomUUID()}`;
+    const lockChains = new Map<string, Promise<void>>();
+    const activeByName = new Map<string, number>();
+    const requestedLockNames: string[] = [];
+    let maxConcurrentHolders = 0;
+
+    const mockLocks = {
+      request: vi.fn(
+        async <T>(name: string, callback: (lock: Lock | null) => Promise<T> | T): Promise<T> => {
+          requestedLockNames.push(name);
+          const previous = lockChains.get(name) ?? Promise.resolve();
+          let releaseCurrent!: () => void;
+          const current = new Promise<void>((resolve) => {
+            releaseCurrent = resolve;
+          });
+          lockChains.set(
+            name,
+            previous.then(() => current),
+          );
+
+          await previous;
+          const active = (activeByName.get(name) ?? 0) + 1;
+          activeByName.set(name, active);
+          maxConcurrentHolders = Math.max(maxConcurrentHolders, active);
+
+          try {
+            return await callback({ name, mode: 'exclusive' } as Lock);
+          } finally {
+            activeByName.set(name, Math.max(0, (activeByName.get(name) ?? 1) - 1));
+            releaseCurrent();
+          }
+        },
+      ),
+    };
+
+    vi.stubGlobal('navigator', { onLine: true, locks: mockLocks });
+
+    const tabAStorage = new IndexedDbSyncStorage({ dbName });
+    const tabBStorage = new IndexedDbSyncStorage({ dbName });
+
+    let resolveFirstPush!: (value: SyncPushResponse) => void;
+    const firstPushDeferred = new Promise<SyncPushResponse>((resolve) => {
+      resolveFirstPush = resolve;
+    });
+
+    const pushedMutationIds: string[] = [];
+    const uploadedFileNames: string[] = [];
+
+    const makeTabTransport = (delayFirstPush: boolean) =>
+      createMockTransport({
+        push: async (req) => {
+          for (const m of req.mutations) {
+            pushedMutationIds.push(m.mutationId);
+          }
+          if (delayFirstPush) {
+            return firstPushDeferred;
+          }
+          return {
+            serverSeq: 4,
+            serverTime: '2026-12-06T19:00:00.000Z',
+            results: req.mutations.map((m) => ({
+              mutationId: m.mutationId,
+              entityType: m.entityType,
+              entityId: m.entityId,
+              status: 'applied',
+              serverVersion: 1,
+              syncSeq: 4,
+            })),
+          };
+        },
+        presignAttachment: async (input) => {
+          uploadedFileNames.push(input.fileName);
+          return {
+            attachmentId: `srv-${input.fileName}`,
+            r2Key: `users/u1/${input.fileName}`,
+            uploadUrl: `https://r2.cedar.local/${input.fileName}`,
+            method: 'PUT',
+            headers: { 'content-type': input.mimeType },
+            expiresAt: '2026-12-06T19:15:00.000Z',
+          };
+        },
+        pull: async (cursor) => ({
+          cursor,
+          nextCursor: Math.max(cursor, 4),
+          hasMore: false,
+          serverTime: '2026-12-06T19:00:00.000Z',
+          changes: [],
+        }),
+      });
+
+    const tabATransport = makeTabTransport(true);
+    const tabBTransport = makeTabTransport(false);
+
+    const tabA = createSyncEngine({
+      storage: tabAStorage,
+      transport: tabATransport.transport,
+      isOnline: () => true,
+      now: () => '2026-12-06T19:00:00.000Z',
+    });
+    const tabB = createSyncEngine({
+      storage: tabBStorage,
+      transport: tabBTransport.transport,
+      isOnline: () => true,
+      now: () => '2026-12-06T19:00:01.000Z',
+    });
+
+    const saved = await tabA.saveNoteLocal({ id: 'shared-note', body: 'Written once' });
+    await tabA.enqueueAttachment({
+      id: 'shared-att',
+      noteId: 'shared-note',
+      kind: 'audio',
+      fileName: 'shared-clip.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 12,
+      durationSeconds: 4,
+      blob: new Uint8Array([1, 2, 3]).buffer,
+    });
+
+    // Both tabs trigger syncNow() at the same time against the same IndexedDB outbox
+    const syncAPromise = tabA.syncNow();
+    const syncBPromise = tabB.syncNow();
+
+    await vi.waitFor(() => {
+      expect(tabATransport.spies.push).toHaveBeenCalledTimes(1);
+    });
+    // Tab B must still be waiting on the cross-tab lock
+    expect(tabBTransport.spies.push).not.toHaveBeenCalled();
+    expect(tabBTransport.spies.presignAttachment).not.toHaveBeenCalled();
+
+    resolveFirstPush({
+      serverSeq: 4,
+      serverTime: '2026-12-06T19:00:00.000Z',
+      results: [
+        {
+          mutationId: saved.mutation.mutationId,
+          entityType: 'note',
+          entityId: 'shared-note',
+          status: 'applied',
+          serverVersion: 1,
+          syncSeq: 4,
+        },
+      ],
+    });
+
+    const [snapA, snapB] = await Promise.all([syncAPromise, syncBPromise]);
+
+    expect(requestedLockNames).toEqual([`cedar-sync:${dbName}`, `cedar-sync:${dbName}`]);
+    expect(maxConcurrentHolders).toBe(1);
+    // Outbox mutation & attachment were pushed/uploaded EXACTLY ONCE across both tabs
+    expect(pushedMutationIds).toEqual([saved.mutation.mutationId]);
+    expect(uploadedFileNames).toEqual(['shared-clip.webm']);
+    expect(tabBTransport.spies.push).not.toHaveBeenCalled();
+    expect(tabBTransport.spies.presignAttachment).not.toHaveBeenCalled();
+    expect(snapA.state).toBe('idle');
+    expect(snapA.cursor).toBe(4);
+    expect(snapB.state).toBe('idle');
+    expect(snapB.cursor).toBe(4);
+    expect(snapB.pendingMutationsCount).toBe(0);
+    expect(snapB.pendingAttachmentsCount).toBe(0);
+
+    tabA.dispose();
+    tabB.dispose();
+    await tabAStorage.clearAll();
+    await tabAStorage.close();
+    await tabBStorage.close();
+  });
+
+  it('coordinates peer tabs via BroadcastChannel on SYNC_COMPLETED, ignores own messages, and closes channel on dispose()', async () => {
+    const dbName = `cedar-bc-test-${crypto.randomUUID()}`;
+    const channelsByName = new Map<string, Set<MockBroadcastChannel>>();
+    const allChannels: MockBroadcastChannel[] = [];
+    const postedMessages: Array<{ name: string; data: unknown }> = [];
+
+    class MockBroadcastChannel {
+      readonly name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+      private readonly listeners = new Set<(event: MessageEvent) => void>();
+
+      constructor(name: string) {
+        this.name = name;
+        let peers = channelsByName.get(name);
+        if (peers === undefined) {
+          peers = new Set();
+          channelsByName.set(name, peers);
+        }
+        peers.add(this);
+        allChannels.push(this);
+      }
+
+      addEventListener(type: string, listener: (event: MessageEvent) => void): void {
+        if (type === 'message') {
+          this.listeners.add(listener);
+        }
+      }
+
+      removeEventListener(type: string, listener: (event: MessageEvent) => void): void {
+        if (type === 'message') {
+          this.listeners.delete(listener);
+        }
+      }
+
+      postMessage(data: unknown): void {
+        if (this.closed) {
+          throw new Error('Channel is closed');
+        }
+        postedMessages.push({ name: this.name, data });
+        const peers = channelsByName.get(this.name);
+        if (peers === undefined) {
+          return;
+        }
+        for (const peer of peers) {
+          if (peer === this || peer.closed) {
+            continue;
+          }
+          peer.deliver(structuredClone(data));
+        }
+      }
+
+      deliver(data: unknown): void {
+        const event = { data } as MessageEvent;
+        for (const listener of this.listeners) {
+          listener(event);
+        }
+        this.onmessage?.(event);
+      }
+
+      close(): void {
+        this.closed = true;
+        channelsByName.get(this.name)?.delete(this);
+      }
+    }
+
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+
+    const storageA = new IndexedDbSyncStorage({ dbName });
+    const storageB = new IndexedDbSyncStorage({ dbName });
+    const { transport: transportA } = createMockTransport({
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: 9,
+        hasMore: false,
+        serverTime: '2026-12-06T20:00:00.000Z',
+        changes: [
+          {
+            syncSeq: 9,
+            entityType: 'note',
+            entityId: 'note-synced-by-a',
+            op: 'upsert',
+            version: 1,
+            data: {
+              ...makeServerNote({
+                id: 'note-synced-by-a',
+                body: 'Synced in Tab A',
+                version: 1,
+                syncSeq: 9,
+              }),
+            },
+            updatedAt: '2026-12-06T20:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      }),
+    });
+    const { transport: transportB, spies: spiesB } = createMockTransport();
+
+    const tabA = createSyncEngine({
+      storage: storageA,
+      transport: transportA,
+      isOnline: () => true,
+      now: () => '2026-12-06T20:00:00.000Z',
+    });
+    const tabB = createSyncEngine({
+      storage: storageB,
+      transport: transportB,
+      isOnline: () => true,
+      now: () => '2026-12-06T20:00:00.000Z',
+    });
+
+    expect(allChannels.map((ch) => ch.name)).toEqual([
+      `cedar-sync:${dbName}`,
+      `cedar-sync:${dbName}`,
+    ]);
+
+    await tabA.saveNoteLocal({ id: 'note-synced-by-a', body: 'Synced in Tab A' });
+    await tabB.initialize();
+    expect(tabB.getSnapshot().pendingMutationsCount).toBe(1);
+    expect(tabB.getSnapshot().cursor).toBe(0);
+
+    const tabBSnapshots: SyncSnapshot[] = [];
+    tabB.subscribe((snap) => tabBSnapshots.push(snap));
+
+    // Tab A syncs -> drains mutation, updates cursor to 9, broadcasts SYNC_COMPLETED
+    await tabA.syncNow();
+
+    expect(postedMessages).toHaveLength(1);
+    const broadcast = postedMessages[0]?.data as SyncCompletedBroadcastMessage;
+    expect(postedMessages[0]?.name).toBe(`cedar-sync:${dbName}`);
+    expect(broadcast.type).toBe('SYNC_COMPLETED');
+    expect(broadcast.cursor).toBe(9);
+    expect(broadcast.syncedAt).toBe('2026-12-06T20:00:00.000Z');
+    expect(broadcast.sourceId.length).toBeGreaterThan(0);
+
+    // Tab B refreshes immediately from IndexedDB and notifies subscribers without double-pushing/pulling
+    await vi.waitFor(() => {
+      expect(tabB.getSnapshot().cursor).toBe(9);
+      expect(tabB.getSnapshot().pendingMutationsCount).toBe(0);
+      expect(tabB.getSnapshot().lastSyncedAt).toBe('2026-12-06T20:00:00.000Z');
+    });
+    expect(tabBSnapshots.some((s) => s.cursor === 9 && s.pendingMutationsCount === 0)).toBe(true);
+    expect(spiesB.push).not.toHaveBeenCalled();
+    expect(spiesB.pull).not.toHaveBeenCalled();
+
+    // Echoing Tab A's own sourceId back to Tab A must be ignored
+    const tabASnaps: SyncSnapshot[] = [];
+    tabA.subscribe((snap) => tabASnaps.push(snap));
+    allChannels[0]?.deliver({
+      type: 'SYNC_COMPLETED',
+      sourceId: broadcast.sourceId,
+      cursor: 99,
+      syncedAt: '2026-12-06T21:00:00.000Z',
+    });
+    await Promise.resolve();
+    expect(tabASnaps).toHaveLength(0);
+
+    // Peer reporting a cursor ahead of Tab B's storage schedules a lightweight pull
+    const isolatedStorage = new InMemorySyncStorage();
+    const { transport: isolatedTransport, spies: isolatedSpies } = createMockTransport({
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: 25,
+        hasMore: false,
+        serverTime: '2026-12-06T20:05:00.000Z',
+        changes: [],
+      }),
+    });
+    const tabC = createSyncEngine({
+      storage: isolatedStorage,
+      transport: isolatedTransport,
+      lockName: 'isolated-peer-pull',
+      syncHintDebounceMs: 0,
+      isOnline: () => true,
+    });
+    const tabCChannel = allChannels[allChannels.length - 1];
+    tabCChannel?.deliver({
+      type: 'SYNC_COMPLETED',
+      sourceId: 'remote-peer-id',
+      cursor: 25,
+      syncedAt: '2026-12-06T20:05:00.000Z',
+    });
+    await vi.waitFor(() => {
+      expect(isolatedSpies.pull).toHaveBeenCalledTimes(1);
+      expect(tabC.getSnapshot().cursor).toBe(25);
+    });
+
+    // dispose() cleanly closes all BroadcastChannels
+    tabA.dispose();
+    tabB.dispose();
+    tabC.dispose();
+    expect(allChannels.every((ch) => ch.closed)).toBe(true);
+
+    await storageA.clearAll();
+    await storageA.close();
+    await storageB.close();
+  });
+
+  it('queues offline attachment deletes durably, updates UI optimistically, prevents pull resurrection, and replays via deleteAttachment', async () => {
+    const dbName = `cedar-att-del-engine-${crypto.randomUUID()}`;
+    const storage = new IndexedDbSyncStorage({ dbName });
+    const attToDelete = makeServerAttachment({
+      id: 'att-delete-me',
+      noteId: 'note-1',
+      fileName: 'old-photo.png',
+    });
+    const attToKeep = makeServerAttachment({
+      id: 'att-keep-me',
+      noteId: 'note-1',
+      fileName: 'keep-photo.png',
+    });
+    const baseNote = makeServerNote({
+      id: 'note-1',
+      body: 'Note with attachments',
+      attachments: [attToDelete, attToKeep],
+      version: 1,
+      syncSeq: 2,
+    });
+
+    await storage.putNote(baseNote);
+    await storage.putAttachment(attToDelete);
+    await storage.putAttachment(attToKeep);
+    await storage.setCursor(2);
+
+    let online = false;
+    let failRemoteDelete = true;
+    const remoteChangeAttachments: string[][] = [];
+
+    const { transport, spies } = createMockTransport({
+      deleteAttachment: async (id) => {
+        if (failRemoteDelete) {
+          throw { status: 500, code: 'INTERNAL_ERROR', message: 'Temporary R2 delete outage' };
+        }
+        return { id, deleted: true };
+      },
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: Math.max(cursor, 5),
+        hasMore: false,
+        serverTime: '2026-12-06T22:00:00.000Z',
+        changes: [
+          {
+            syncSeq: 5,
+            entityType: 'note',
+            entityId: 'note-1',
+            op: 'upsert',
+            version: 2,
+            data: {
+              ...makeServerNote({
+                id: 'note-1',
+                body: 'Note updated on another device',
+                // Server pull still includes att-delete-me; sync engine must NOT resurrect it!
+                attachments: [attToDelete, attToKeep],
+                version: 2,
+                syncSeq: 5,
+              }),
+            },
+            updatedAt: '2026-12-06T22:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      }),
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => online,
+      now: () => '2026-12-06T21:55:00.000Z',
+      onRemoteChange: (change) => {
+        const atts = Array.isArray(change.data?.attachments)
+          ? (change.data.attachments as Array<{ id: string }>).map((a) => a.id)
+          : [];
+        remoteChangeAttachments.push(atts);
+      },
+    });
+
+    await engine.initialize();
+    await engine.enqueueAttachmentDelete('note-1', 'att-delete-me');
+
+    // Optimistic local removal + durable outbox entry
+    expect(await storage.getAttachment('att-delete-me')).toBeNull();
+    expect(await storage.getAttachment('att-keep-me')).not.toBeNull();
+    expect((await storage.getNote('note-1'))?.attachments?.map((a) => a.id)).toEqual([
+      'att-keep-me',
+    ]);
+    expect(await storage.listOutboxAttachmentDeletes()).toEqual([
+      {
+        attachmentId: 'att-delete-me',
+        noteId: 'note-1',
+        createdAt: '2026-12-06T21:55:00.000Z',
+        attempts: 0,
+      },
+    ]);
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(1);
+    expect(spies.deleteAttachment).not.toHaveBeenCalled();
+
+    // Calling enqueueAttachmentDelete twice is idempotent
+    await engine.enqueueAttachmentDelete('note-1', 'att-delete-me');
+    expect(await storage.listOutboxAttachmentDeletes()).toHaveLength(1);
+
+    // Reconnect: remote delete fails once (500) -> entry stays queued with attempts=1,
+    // AND pull MUST NOT resurrect att-delete-me on the note or in onRemoteChange!
+    online = true;
+    const failedSnap = await engine.syncNow();
+    expect(failedSnap.state).toBe('error');
+    expect(failedSnap.pendingAttachmentsCount).toBe(1);
+    expect(spies.deleteAttachment).toHaveBeenCalledTimes(1);
+    expect(spies.deleteAttachment).toHaveBeenCalledWith('att-delete-me');
+
+    const queuedAfterFailure = await storage.getOutboxAttachmentDelete('att-delete-me');
+    expect(queuedAfterFailure?.attempts).toBe(1);
+    expect(queuedAfterFailure?.lastError).toContain('Temporary R2 delete outage');
+    expect((await storage.getNote('note-1'))?.body).toBe('Note updated on another device');
+    expect((await storage.getNote('note-1'))?.attachments?.map((a) => a.id)).toEqual([
+      'att-keep-me',
+    ]);
+    expect(await storage.getAttachment('att-delete-me')).toBeNull();
+    expect(remoteChangeAttachments).toEqual([['att-keep-me']]);
+
+    // Next sync: remote delete succeeds -> entry removed, pendingAttachmentsCount=0, still not resurrected
+    failRemoteDelete = false;
+    const recoveredSnap = await engine.syncNow();
+    expect(recoveredSnap.state).toBe('idle');
+    expect(recoveredSnap.pendingAttachmentsCount).toBe(0);
+    expect(await storage.listOutboxAttachmentDeletes()).toEqual([]);
+    expect(spies.deleteAttachment).toHaveBeenCalledTimes(2);
+    expect((await storage.getNote('note-1'))?.attachments?.map((a) => a.id)).toEqual([
+      'att-keep-me',
+    ]);
+
+    engine.dispose();
+    await storage.clearAll();
+    await storage.close();
+  });
+
+  it('treats 404 NOT_FOUND on attachment delete replay as already-deleted idempotent success', async () => {
+    const storage = new InMemorySyncStorage();
+    let online = false;
+
+    const { transport, spies } = createMockTransport({
+      deleteAttachment: async (id) => {
+        if (id === 'att-404-code') {
+          throw { code: 'NOT_FOUND', status: 404, message: 'Attachment not found' };
+        }
+        throw { status: 404, message: 'Not Found' };
+      },
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => online,
+    });
+
+    await engine.enqueueAttachmentDelete('note-1', 'att-404-code');
+    await engine.enqueueAttachmentDelete('note-1', 'att-404-status');
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(2);
+
+    online = true;
+    const snap = await engine.syncNow();
+    expect(snap.state).toBe('idle');
+    expect(snap.pendingAttachmentsCount).toBe(0);
+    expect(snap.lastErrorCode).toBeNull();
+    expect(await storage.listOutboxAttachmentDeletes()).toEqual([]);
+    expect(spies.deleteAttachment).toHaveBeenCalledTimes(2);
+    expect(spies.deleteAttachment).toHaveBeenNthCalledWith(1, 'att-404-code');
+    expect(spies.deleteAttachment).toHaveBeenNthCalledWith(2, 'att-404-status');
+
+    engine.dispose();
+  });
+
+  it('cancels a pending offline attachment upload without queueing or calling remote deleteAttachment', async () => {
+    const storage = new InMemorySyncStorage();
+    let online = false;
+
+    const { transport, spies } = createMockTransport();
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => online,
+    });
+
+    await engine.enqueueAttachment({
+      id: 'local-pending-att',
+      noteId: 'note-1',
+      kind: 'audio',
+      fileName: 'cancel-me.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 16,
+      durationSeconds: 3,
+      blob: new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(1);
+
+    await engine.enqueueAttachmentDelete('note-1', 'local-pending-att');
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(0);
+    expect(await storage.listOutboxAttachments()).toEqual([]);
+    expect(await storage.listOutboxAttachmentDeletes()).toEqual([]);
+
+    online = true;
+    const snap = await engine.syncNow();
+    expect(snap.state).toBe('idle');
+    expect(spies.presignAttachment).not.toHaveBeenCalled();
+    expect(spies.uploadAttachment).not.toHaveBeenCalled();
+    expect(spies.confirmAttachment).not.toHaveBeenCalled();
+    expect(spies.deleteAttachment).not.toHaveBeenCalled();
+
+    engine.dispose();
+  });
+
+  it('schedules a debounced sync automatically when enqueueAttachmentDelete is called while online', async () => {
+    vi.useFakeTimers();
+    const storage = new InMemorySyncStorage();
+    const { transport, spies } = createMockTransport();
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => true,
+      syncHintDebounceMs: 100,
+    });
+
+    await engine.enqueueAttachmentDelete('note-1', 'att-online-delete');
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(1);
+    expect(spies.deleteAttachment).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(spies.deleteAttachment).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spies.deleteAttachment).toHaveBeenCalledTimes(1);
+    expect(spies.deleteAttachment).toHaveBeenCalledWith('att-online-delete');
+    expect(engine.getSnapshot().pendingAttachmentsCount).toBe(0);
+    expect(engine.getSnapshot().state).toBe('idle');
+
+    engine.dispose();
   });
 });

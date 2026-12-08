@@ -18,8 +18,9 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type CedarDb, createDb } from '../../db/client';
 import { notifications, pushSubscriptions, user } from '../../db/schema';
 import type { AppEnv } from '../../env';
+import { chunkArray } from '../../lib/d1-utils';
 import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
-import { sendWebPushNotification } from './web-push';
+import { isAllowedProductionPushHost, sendWebPushNotification } from './web-push';
 
 const MS_PER_DAY = 86_400_000;
 const MS_PER_MINUTE = 60_000;
@@ -32,24 +33,11 @@ const DEFAULT_MORNING_HOUR = 9;
 const DEFAULT_MORNING_MINUTE = 0;
 const DEFAULT_VAPID_SUBJECT = 'mailto:notifications@cedar.local';
 const RECONCILE_USER_BATCH_LIMIT = 50;
+const RECONCILE_USER_CONCURRENCY = 5;
+const MAX_NOTIFICATION_JOB_ATTEMPTS = 5;
+const NOTIFICATION_RETRY_BACKOFF_MS = 30 * MS_PER_MINUTE;
 const DUE_JOBS_BATCH_LIMIT = 50;
 export const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 15;
-
-const PRODUCTION_WEB_PUSH_HOST_EXACT = new Set(['fcm.googleapis.com', 'android.googleapis.com']);
-const PRODUCTION_WEB_PUSH_HOST_SUFFIXES = [
-  '.push.services.mozilla.com',
-  '.notify.windows.com',
-  '.push.apple.com',
-  '.push.opera.com',
-] as const;
-
-function isAllowedProductionPushHost(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/\.+$/, '');
-  if (PRODUCTION_WEB_PUSH_HOST_EXACT.has(normalized)) {
-    return true;
-  }
-  return PRODUCTION_WEB_PUSH_HOST_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
-}
 
 function collectOwnOrigins(
   apiUrl: string | undefined,
@@ -89,8 +77,7 @@ function assertAllowedPushEndpoint(
     );
   }
   if (
-    options.appEnv !== undefined &&
-    resolveAppEnv(options.appEnv) === 'production' &&
+    resolveAppEnv(options.appEnv) !== 'development' &&
     !isAllowedProductionPushHost(parsed.hostname)
   ) {
     throw new NotificationsError(
@@ -163,7 +150,12 @@ export interface DeletePushSubscriptionResult {
 }
 
 export type NotificationEngineEnv = Pick<AppEnv, 'DB'> &
-  Partial<Pick<AppEnv, 'USER_HUB' | 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'VAPID_SUBJECT'>>;
+  Partial<
+    Pick<
+      AppEnv,
+      'APP_ENV' | 'USER_HUB' | 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'VAPID_SUBJECT'
+    >
+  >;
 
 export interface ProcessDueJobsDeps {
   fetch?: typeof fetch;
@@ -1052,6 +1044,7 @@ export async function processDueJobsForUser(
             vapidPublicKey,
             vapidPrivateKey,
             vapidSubject,
+            appEnv: env.APP_ENV,
             now,
             fetch: deps.fetch,
           });
@@ -1136,42 +1129,74 @@ export async function reconcileDueNotificationJobs(
 
   let processed = 0;
   let deferred = 0;
+  const nextRetryIso = new Date(now.getTime() + NOTIFICATION_RETRY_BACKOFF_MS).toISOString();
 
-  for (const row of userRows.results) {
-    try {
-      const result = await processDueJobsForUser(env, row.user_id, now, deps);
-      processed += result.processed;
-      deferred += result.deferred;
-
-      if (
-        result.nextFireAtMs !== null &&
-        env.USER_HUB &&
-        typeof env.USER_HUB.getByName === 'function'
-      ) {
+  for (const chunk of chunkArray(userRows.results, RECONCILE_USER_CONCURRENCY)) {
+    await Promise.allSettled(
+      chunk.map(async (row) => {
         try {
-          const stub = env.USER_HUB.getByName(row.user_id);
-          if (typeof stub.scheduleAlarm === 'function') {
-            await stub.scheduleAlarm({
-              id: `reconcile:${row.user_id}`,
-              userId: row.user_id,
-              kind: 'reconcile',
-              fireAtMs: result.nextFireAtMs,
-            });
+          const result = await processDueJobsForUser(env, row.user_id, now, deps);
+          processed += result.processed;
+          deferred += result.deferred;
+
+          if (
+            result.nextFireAtMs !== null &&
+            env.USER_HUB &&
+            typeof env.USER_HUB.getByName === 'function'
+          ) {
+            try {
+              const stub = env.USER_HUB.getByName(row.user_id);
+              if (typeof stub.scheduleAlarm === 'function') {
+                await stub.scheduleAlarm({
+                  id: `reconcile:${row.user_id}`,
+                  userId: row.user_id,
+                  kind: 'reconcile',
+                  fireAtMs: result.nextFireAtMs,
+                });
+              }
+            } catch {
+              // Best-effort alarm sync during cron reconciliation.
+            }
           }
-        } catch {
-          // Best-effort alarm sync during cron reconciliation.
+        } catch (error) {
+          const errorName = error instanceof Error ? error.name : 'Error';
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'notifications.reconcile_user_failed',
+              userId: row.user_id,
+              errorName,
+            }),
+          );
+
+          // Apply failure backoff (and terminal `failed` status after max attempts) so broken
+          // rows cannot repeatedly fill the 50-user batch and starve healthy users.
+          try {
+            await env.DB.prepare(
+              `UPDATE notification_jobs
+               SET attempt_count = attempt_count + 1,
+                   status = CASE WHEN attempt_count + 1 >= ? THEN 'failed' ELSE 'pending' END,
+                   scheduled_for_utc = CASE WHEN attempt_count + 1 >= ? THEN scheduled_for_utc ELSE ? END,
+                   last_error = ?,
+                   updated_at = ?
+               WHERE user_id = ? AND status = 'pending' AND scheduled_for_utc <= ?`,
+            )
+              .bind(
+                MAX_NOTIFICATION_JOB_ATTEMPTS,
+                MAX_NOTIFICATION_JOB_ATTEMPTS,
+                nextRetryIso,
+                errorName.slice(0, 200),
+                nowIso,
+                row.user_id,
+                nowIso,
+              )
+              .run();
+          } catch {
+            // Best-effort backoff persistence.
+          }
         }
-      }
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: 'error',
-          event: 'notifications.reconcile_user_failed',
-          userId: row.user_id,
-          errorName: error instanceof Error ? error.name : 'Error',
-        }),
-      );
-    }
+      }),
+    );
   }
 
   return {

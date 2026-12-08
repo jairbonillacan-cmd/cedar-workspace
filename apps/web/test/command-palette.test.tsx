@@ -18,6 +18,10 @@ import {
   useCommandPaletteShortcut,
 } from '../src/components/CommandPalette';
 import {
+  type WorkspaceCalendarEvent,
+  writeStoredWorkspaceEvents,
+} from '../src/features/calendar/useWorkspaceEvents';
+import {
   type WorkspaceTaskItem,
   writeStoredWorkspaceTasks,
 } from '../src/features/notes/useWorkspaceTasks';
@@ -233,6 +237,7 @@ interface RenderPaletteOptions {
   readonly searchHandler?: SearchFetchHandler;
   readonly notes?: readonly Note[];
   readonly tasks?: readonly WorkspaceTaskItem[];
+  readonly events?: readonly WorkspaceCalendarEvent[];
   readonly shortcutEnabled?: boolean;
   readonly userId?: string;
   readonly onSelectNote?: (noteId: string) => void;
@@ -248,6 +253,9 @@ async function renderPalette(options: RenderPaletteOptions = {}) {
   }
   if (options.tasks) {
     writeStoredWorkspaceTasks(options.userId ?? TEST_USER.id, options.tasks);
+  }
+  if (options.events) {
+    writeStoredWorkspaceEvents(options.userId ?? TEST_USER.id, options.events);
   }
 
   const apiClient = createCedarApiClient({
@@ -467,7 +475,7 @@ describe('CommandPalette & useCommandPaletteShortcut', () => {
 
     const combobox = screen.getByRole('combobox');
     const options = screen.getAllByRole('option');
-    expect(options.length).toBe(8); // 6 quick actions + 1 note + 1 task
+    expect(options.length).toBe(10); // 8 quick actions + 1 note + 1 task
 
     // Starts at index 0 ("Nueva nota")
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
@@ -1026,5 +1034,132 @@ describe('CommandPalette & useCommandPaletteShortcut', () => {
     expect(
       within(eventsGroup).getByRole('option', { name: /Planning review/i }),
     ).toBeInTheDocument();
+  });
+
+  it('indexes local/offline calendar events immediately, deduplicates remote hits, and navigates to /calendar?event=<id>', async () => {
+    const localEvent: WorkspaceCalendarEvent = {
+      id: 'evt-local-1',
+      title: 'Demo con equipo móvil',
+      dateIso: '2026-12-10',
+      startHour: 11,
+      startMinute: 30,
+      durationMinutes: 60,
+      location: 'Sala sur',
+      notes: 'Revisar gesto de arrastre',
+      colorTone: 'accent',
+      createdAt: '2026-12-06T09:00:00.000Z',
+      updatedAt: '2026-12-06T09:00:00.000Z',
+    };
+
+    const guestView = await renderPalette({
+      initialOpen: true,
+      authenticated: false,
+      userId: 'local',
+      initialUrl: '/notes',
+      events: [localEvent],
+    });
+
+    const guestCombobox = screen.getByRole('combobox');
+    fireEvent.change(guestCombobox, { target: { value: 'equipo movil' } });
+
+    const listbox = screen.getByRole('listbox');
+    const eventsGroup = within(listbox).getByRole('group', { name: 'Eventos' });
+    const eventOption = within(eventsGroup).getByRole('option', {
+      name: /Demo con equipo móvil/i,
+    });
+    expect(eventOption).toHaveAttribute('data-kind', 'event');
+    expect(eventOption).toHaveTextContent('Sala sur');
+    expect(eventOption).toHaveTextContent('11:30');
+
+    fireEvent.click(eventOption);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/calendar');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?event=evt-local-1');
+
+    guestView.unmount();
+
+    // Authenticated remote hit with same ID deduplicates against local event
+    await renderPalette({
+      initialOpen: true,
+      authenticated: true,
+      events: [localEvent],
+      searchHandler: (q) =>
+        new Response(
+          JSON.stringify({
+            query: q,
+            results: [
+              {
+                entityId: 'evt-local-1',
+                entityType: 'event',
+                title: 'Demo con equipo móvil',
+                snippet: 'Sala sur · 11:30',
+                updatedAt: '2026-12-06T09:00:00.000Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+    });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'equipo' } });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(screen.getAllByRole('option', { name: /Demo con equipo móvil/i })).toHaveLength(1);
+  });
+
+  it('provides Quick Create actions for New task (/tasks?new=1) and New event (/calendar?new=1) plus remote loading cue', async () => {
+    const deferred: { resolve: ((response: Response) => void) | null } = { resolve: null };
+
+    const esView = await renderPalette({
+      initialOpen: true,
+      initialUrl: '/notes',
+      searchHandler: () =>
+        new Promise<Response>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    });
+
+    // Quick action: Nueva tarea -> /tasks?new=1
+    fireEvent.click(screen.getByRole('option', { name: 'Nueva tarea' }));
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/tasks');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?new=1');
+
+    // Quick action: Nuevo evento -> /calendar?new=1
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.click(screen.getByRole('option', { name: 'Nuevo evento' }));
+    expect(screen.getByTestId('probe-route')).toHaveTextContent('/calendar');
+    expect(screen.getByTestId('probe-search')).toHaveTextContent('?new=1');
+
+    // Remote loading indicator appears while /v1/search is in flight and clears on resolve
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-auth-status')).toHaveTextContent('authenticated');
+    });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'remoto' } });
+    const loadingCue = await screen.findByTestId('command-palette-remote-loading');
+    expect(loadingCue).toHaveAttribute('aria-live', 'polite');
+
+    deferred.resolve?.(
+      new Response(JSON.stringify({ query: 'remoto', results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('command-palette-remote-loading')).not.toBeInTheDocument();
+    });
+
+    esView.unmount();
+
+    // Verify English quick action labels
+    await renderPalette({ initialOpen: true, initialLocale: 'en' });
+    expect(screen.getByRole('option', { name: 'New task' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'New event' })).toBeInTheDocument();
   });
 });

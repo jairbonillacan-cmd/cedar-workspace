@@ -153,6 +153,7 @@ describe('createWebSyncTransport and createWebSyncEngine', () => {
           },
         ),
         confirm: vi.fn(async () => confirmedAttachment),
+        remove: vi.fn(async (id: string) => ({ id, deleted: true })),
       },
       sync: {
         push: vi.fn(async (req: SyncPushRequest): Promise<SyncPushResponse> => {
@@ -208,6 +209,10 @@ describe('createWebSyncTransport and createWebSyncEngine', () => {
     const transport = createWebSyncTransport(mockApiClient);
     expect(typeof transport.push).toBe('function');
     expect(typeof transport.pull).toBe('function');
+    expect(typeof transport.deleteAttachment).toBe('function');
+
+    await transport.deleteAttachment?.('att-delete-check');
+    expect(mockApiClient.attachments.remove).toHaveBeenCalledWith('att-delete-check');
 
     const engine = createWebSyncEngine(mockApiClient, storage, {
       isOnline: () => true,

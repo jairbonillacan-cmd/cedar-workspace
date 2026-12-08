@@ -3,6 +3,7 @@ import { CreateNoteInputSchema, UpdateNoteInputSchema } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { scheduleSyncHint } from '../../lib/sync-hint';
 import { NotesError, createNotesService } from './service';
 
 export interface CreateNotesRoutesOptions {
@@ -183,6 +184,7 @@ export function createNotesRoutes(options: CreateNotesRoutesOptions = {}): Hono<
         now: options.now,
       });
       const note = await service.createNote(userId, parsed.data);
+      scheduleSyncHint(c, userId, note.syncSeq, 'note');
       return c.json(note, 201);
     } catch (error) {
       return handleNotesError(c, error);
@@ -219,6 +221,7 @@ export function createNotesRoutes(options: CreateNotesRoutesOptions = {}): Hono<
         now: options.now,
       });
       const updated = await service.updateNote(userId, noteId, parsed.data);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'note');
       return c.json(updated, 200);
     } catch (error) {
       return handleNotesError(c, error);
@@ -243,6 +246,7 @@ export function createNotesRoutes(options: CreateNotesRoutesOptions = {}): Hono<
         now: options.now,
       });
       const deleted = await service.deleteNote(userId, noteId);
+      scheduleSyncHint(c, userId, deleted.syncSeq, 'note');
       return c.json(deleted, 200);
     } catch (error) {
       return handleNotesError(c, error);

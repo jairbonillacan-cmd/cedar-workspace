@@ -9,8 +9,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@cedar/ui';
-import { Calendar as CalendarIcon, Check, Clock, MapPin, Trash2, X } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
+import { ArrowUpRight, Calendar as CalendarIcon, Check, MapPin, Trash2, X } from 'lucide-react';
+import { AnimatePresence, LayoutGroup, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type FormEvent,
   type ReactNode,
@@ -25,7 +26,12 @@ import {
 } from 'react';
 import { RadialReveal, SelectionPill } from '../../components/morph';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
-import { CalendarPickerSurface, TimePickerPopover } from '../notes/DateTimePickers';
+import { type RouterContextValue, useRouter } from '../../lib/router';
+import {
+  CalendarPickerSurface,
+  DatePickerPopover,
+  TimePickerPopover,
+} from '../notes/DateTimePickers';
 import {
   type CalendarTaskEntry,
   DURATION_OPTIONS,
@@ -47,6 +53,21 @@ import {
   snapMinuteToQuarter,
   toLocalDateIso,
 } from './useWorkspaceEvents';
+
+function isCoarsePointerDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+function useOptionalRouter(): RouterContextValue | null {
+  try {
+    return useRouter();
+  } catch {
+    return null;
+  }
+}
 
 interface IsoDatePickerPopoverProps {
   readonly value: string;
@@ -134,6 +155,7 @@ interface DockCopy {
   readonly deleteAction: string;
   readonly deleteEvent: string;
   readonly taskBadge: string;
+  readonly openTaskAction: string;
   readonly markDone: string;
   readonly markPending: string;
   readonly toneLabels: Record<CalendarEventTone, string>;
@@ -159,6 +181,7 @@ function buildDockCopy(locale: 'es' | 'en'): DockCopy {
       deleteAction: 'Delete',
       deleteEvent: 'Delete event',
       taskBadge: 'Task',
+      openTaskAction: 'Open task',
       markDone: 'Mark as done',
       markPending: 'Mark as pending',
       toneLabels: {
@@ -188,6 +211,7 @@ function buildDockCopy(locale: 'es' | 'en'): DockCopy {
     deleteAction: 'Eliminar',
     deleteEvent: 'Eliminar evento',
     taskBadge: 'Tarea',
+    openTaskAction: 'Abrir tarea',
     markDone: 'Marcar como hecha',
     markPending: 'Marcar como pendiente',
     toneLabels: {
@@ -282,6 +306,9 @@ function CalendarEventFormBody({
   const durationGroupId = useId();
 
   useEffect(() => {
+    if (isCoarsePointerDevice()) {
+      return undefined;
+    }
     const frameId = window.requestAnimationFrame(() => {
       titleInputRef.current?.focus();
     });
@@ -508,21 +535,39 @@ function CalendarEventFormBody({
   );
 }
 
+export interface TaskReschedulePatch {
+  readonly dueLabel?: string | null;
+  readonly dueTime?: string | null;
+}
+
 interface CalendarTaskDockBodyProps {
   readonly activeTask: CalendarTaskEntry;
-  readonly todayIso: string;
   readonly locale: 'es' | 'en';
   readonly copy: DockCopy;
   readonly onToggleTaskDone: (taskId: string) => void;
+  readonly onRescheduleTask: (taskId: string, patch: TaskReschedulePatch) => void;
+  readonly onClose: () => void;
 }
 
 function CalendarTaskDockBody({
   activeTask,
-  todayIso,
   locale,
   copy,
   onToggleTaskDone,
+  onRescheduleTask,
+  onClose,
 }: CalendarTaskDockBodyProps): ReactNode {
+  const router = useOptionalRouter();
+
+  const handleOpenTask = useCallback(() => {
+    onClose();
+    if (router) {
+      router.push('/tasks', { query: { task: activeTask.id } });
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(`/tasks?task=${encodeURIComponent(activeTask.id)}`);
+    }
+  }, [activeTask.id, onClose, router]);
+
   return (
     <div className="cedar-cal-dock__body cedar-scroll-contain">
       <p className="cedar-cal-dock__task-title">{activeTask.task.title}</p>
@@ -530,22 +575,50 @@ function CalendarTaskDockBody({
         <p className="cedar-cal-dock__task-desc">{activeTask.task.description}</p>
       ) : null}
 
-      <div className="cedar-cal-dock__task-meta cedar-tabular">
-        <span className="cedar-cal-dock__meta-chip">
-          <CalendarIcon size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>{formatCompactDateLabel(activeTask.dateIso, todayIso, locale)}</span>
-        </span>
-        <span className="cedar-cal-dock__meta-chip">
-          <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>
-            {activeTask.hasTime
-              ? formatEventTime24(activeTask.startHour, activeTask.startMinute)
-              : copy.anytimeLabel}
-          </span>
-        </span>
+      <div className="cedar-cal-dock__section">
+        <span className="cedar-cal-dock__caption">{copy.scheduleCaption}</span>
+        <div className="cedar-cal-dock__tile-grid">
+          <DatePickerPopover
+            value={activeTask.task.dueLabel ?? ''}
+            onChange={(nextLabel) => {
+              const cleaned = nextLabel.trim() || null;
+              onRescheduleTask(activeTask.id, { dueLabel: cleaned });
+              if (cleaned === null) {
+                onClose();
+              }
+            }}
+            locale={locale}
+            align="end"
+            className="cedar-cal-dock__tile"
+          />
+          <TimePickerPopover
+            value={activeTask.task.dueTime ?? ''}
+            onChange={(nextTime) => {
+              onRescheduleTask(activeTask.id, { dueTime: nextTime.trim() || null });
+            }}
+            locale={locale}
+            placeholder={copy.anytimeLabel}
+            ariaLabel={
+              activeTask.task.dueTime
+                ? `${locale === 'en' ? 'Time' : 'Hora'}: ${activeTask.task.dueTime}`
+                : copy.anytimeLabel
+            }
+            align="end"
+            className="cedar-cal-dock__tile"
+          />
+        </div>
       </div>
 
       <div className="cedar-cal-dock__footer">
+        <button
+          type="button"
+          className="cedar-cal-dock__secondary cedar-pressable"
+          onClick={handleOpenTask}
+        >
+          <span>{copy.openTaskAction}</span>
+          <ArrowUpRight size={14} strokeWidth={1.6} aria-hidden="true" />
+        </button>
+
         <button
           type="button"
           className="cedar-cal-dock__submit cedar-pressable"
@@ -570,6 +643,7 @@ export interface CalendarEventDockProps {
   readonly onUpdateEvent: (eventId: string, patch: UpdateWorkspaceEventPatch) => void;
   readonly onDeleteEvent: (eventId: string) => void;
   readonly onToggleTaskDone: (taskId: string) => void;
+  readonly onRescheduleTask: (taskId: string, patch: TaskReschedulePatch) => void;
 }
 
 export const CalendarEventDock = memo(function CalendarEventDock({
@@ -584,6 +658,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
   onUpdateEvent,
   onDeleteEvent,
   onToggleTaskDone,
+  onRescheduleTask,
 }: CalendarEventDockProps): ReactNode {
   const copy = useMemo(() => buildDockCopy(locale), [locale]);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -647,10 +722,11 @@ export const CalendarEventDock = memo(function CalendarEventDock({
     dock === null ? null : isTaskMode && activeTask ? (
       <CalendarTaskDockBody
         activeTask={activeTask}
-        todayIso={todayIso}
         locale={locale}
         copy={copy}
         onToggleTaskDone={onToggleTaskDone}
+        onRescheduleTask={onRescheduleTask}
+        onClose={onClose}
       />
     ) : initialDraft ? (
       <CalendarEventFormBody
@@ -689,7 +765,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             window.requestAnimationFrame(() => {
-              if (dock?.mode === 'task') {
+              if (dock?.mode === 'task' || isCoarsePointerDevice()) {
                 taskHeadingRef.current?.focus();
               } else {
                 titleInputRef.current?.focus();
@@ -708,7 +784,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
               ) : null}
               <BottomSheetTitle
                 ref={taskHeadingRef}
-                tabIndex={isTaskMode ? -1 : undefined}
+                tabIndex={-1}
                 className="cedar-cal-dock__title"
               >
                 {dockHeading}
@@ -730,7 +806,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
   return (
     <AnimatePresence initial={false}>
       {dock !== null ? (
-        <motion.aside
+        <m.aside
           key="calendar-desktop-dock"
           aria-label={dockHeading}
           className="cedar-cal-layout__dock"
@@ -784,7 +860,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
               {dockContentBody}
             </section>
           </div>
-        </motion.aside>
+        </m.aside>
       ) : null}
     </AnimatePresence>
   );

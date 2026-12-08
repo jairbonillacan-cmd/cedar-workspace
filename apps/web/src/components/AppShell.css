@@ -136,6 +136,153 @@
     color: var(--text-secondary);
   }
 
+  /* ── Failed sync mutations recovery popover ──────────────────── */
+  .cedar-shell__sync-recovery {
+    position: fixed;
+    inset-block-start: auto;
+    inset-inline-start: auto;
+    inset-inline-end: var(--space-5);
+    inset-block-end: calc(7.75rem + env(safe-area-inset-bottom, 0px));
+    z-index: var(--z-popover);
+    margin: 0;
+    width: min(19.5rem, calc(100vw - var(--space-6)));
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-4);
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border-pane, var(--border-strong));
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-modal);
+  }
+
+  .cedar-shell__sync-recovery-title {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .cedar-shell__sync-recovery-detail {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .cedar-shell__sync-recovery-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-1);
+  }
+
+  .cedar-shell__sync-recovery-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-control);
+    border: 1px solid transparent;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-shell__sync-recovery-btn--primary {
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+  }
+
+  .cedar-shell__sync-recovery-btn--danger {
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+    border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
+  }
+
+  .cedar-shell__sync-recovery-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .cedar-shell__sync-recovery-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  /* ── Quiet bell trigger base styles (loaded before lazy NotificationsPopover.css) ── */
+  .cedar-notifications-trigger {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.875rem;
+    height: 1.875rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background-color: transparent;
+    color: var(--text-primary);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-notifications-trigger__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.44;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-notifications-trigger[data-state="open"] .cedar-notifications-trigger__icon,
+  .cedar-notifications-trigger[aria-expanded="true"] .cedar-notifications-trigger__icon,
+  .cedar-notifications-trigger:focus-visible .cedar-notifications-trigger__icon {
+    opacity: 1;
+  }
+
+  .cedar-notifications-trigger[data-state="open"],
+  .cedar-notifications-trigger[aria-expanded="true"] {
+    background-color: var(--bg-surface-subtle);
+  }
+
+  .cedar-notifications-trigger:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notifications-trigger__dot {
+    position: absolute;
+    inset-block-start: 0.3125rem;
+    inset-inline-end: 0.3125rem;
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: var(--radius-full);
+    background-color: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-canvas);
+    pointer-events: none;
+  }
+
+  /* Invisible footprint of morph triggers (loaded before lazy morph.css) */
+  .cedar-morph-ghost {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+
   /* ── Mobile floating frosted pill dock + solid options orb (< 768px) ── */
   .cedar-shell__mobile-dock-wrap {
     position: fixed;
@@ -274,7 +421,7 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  @media (max-width: 374px) {
+  @media (max-width: 24.5rem) {
     .cedar-shell__mobile-dock {
       height: 3.25rem;
       padding: var(--space-1);
@@ -315,6 +462,11 @@
     .cedar-shell__sync-pill {
       inset-inline-end: var(--space-5);
       inset-block-end: 0.75rem;
+    }
+
+    .cedar-shell__sync-recovery {
+      inset-inline-end: var(--space-5);
+      inset-block-end: 2.75rem;
     }
 
     .cedar-shell__main {
@@ -501,11 +653,16 @@
       outline-offset: var(--focus-ring-offset);
     }
 
-    /* Calm tooltips for icon-only Floating Orb Rail buttons */
+    /* Calm tooltips for icon-only Floating Orb Rail & collapsed Editorial Rail buttons */
     .cedar-shell__orb-brand[data-tooltip]::after,
     .cedar-shell__orb-link[data-tooltip]::after,
     .cedar-shell__orb-utility[data-tooltip]::after,
-    .cedar-shell__orb-options[data-tooltip]::after {
+    .cedar-shell__orb-options[data-tooltip]::after,
+    .cedar-shell__collapse-btn[data-tooltip]::after,
+    .cedar-shell__brand[data-tooltip]::after,
+    .cedar-shell__search-btn[data-tooltip]::after,
+    .cedar-shell__nav-link[data-tooltip]::after,
+    .cedar-shell__options-btn[data-tooltip]::after {
       content: attr(data-tooltip);
       position: absolute;
       inset-inline-start: calc(100% + 0.625rem);
@@ -521,6 +678,7 @@
       font-size: var(--text-xs);
       line-height: 1.2;
       font-weight: var(--font-weight-medium);
+      letter-spacing: normal;
       white-space: nowrap;
       pointer-events: none;
       opacity: 0;
@@ -531,7 +689,12 @@
     .cedar-shell__orb-brand[data-tooltip]:focus-visible::after,
     .cedar-shell__orb-link[data-tooltip]:focus-visible::after,
     .cedar-shell__orb-utility[data-tooltip]:focus-visible::after,
-    .cedar-shell__orb-options[data-tooltip]:focus-visible::after {
+    .cedar-shell__orb-options[data-tooltip]:focus-visible::after,
+    .cedar-shell__collapse-btn[data-tooltip]:focus-visible::after,
+    .cedar-shell__brand[data-tooltip]:focus-visible::after,
+    .cedar-shell__search-btn[data-tooltip]:focus-visible::after,
+    .cedar-shell__nav-link[data-tooltip]:focus-visible::after,
+    .cedar-shell__options-btn[data-tooltip]:focus-visible::after {
       opacity: 1;
       transform: translate3d(0, -50%, 0);
     }
@@ -540,13 +703,19 @@
       .cedar-shell__orb-brand[data-tooltip]:hover::after,
       .cedar-shell__orb-link[data-tooltip]:hover::after,
       .cedar-shell__orb-utility[data-tooltip]:hover::after,
-      .cedar-shell__orb-options[data-tooltip]:hover::after {
+      .cedar-shell__orb-options[data-tooltip]:hover::after,
+      .cedar-shell__collapse-btn[data-tooltip]:hover::after,
+      .cedar-shell__brand[data-tooltip]:hover::after,
+      .cedar-shell__search-btn[data-tooltip]:hover::after,
+      .cedar-shell__nav-link[data-tooltip]:hover::after,
+      .cedar-shell__options-btn[data-tooltip]:hover::after {
         opacity: 1;
         transform: translate3d(0, -50%, 0);
       }
     }
 
-    .cedar-shell__orb-options[data-active="true"]::after {
+    .cedar-shell__orb-options[data-active="true"]::after,
+    .cedar-shell__options-btn[data-active="true"]::after {
       opacity: 0;
     }
 
@@ -563,12 +732,12 @@
       padding: var(--space-4) var(--space-3) var(--space-5) var(--space-5);
       background-color: transparent;
       border-inline-end: 0;
-      overflow: hidden;
-      transition: width 260ms var(--ease-smooth-out), padding 260ms var(--ease-smooth-out);
+      overflow: visible;
+      z-index: var(--z-sticky);
     }
 
     .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__rail {
-      width: 3.5rem;
+      width: 3.75rem;
       padding-inline: var(--space-2);
       align-items: center;
     }
@@ -582,6 +751,11 @@
       width: 100%;
     }
 
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__rail-top {
+      align-items: center;
+      gap: 1.5rem;
+    }
+
     .cedar-shell__rail-utility {
       display: flex;
       align-items: center;
@@ -589,9 +763,16 @@
       min-height: 2rem;
     }
 
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__rail-utility {
+      flex-direction: column;
+      gap: var(--space-1);
+    }
+
     .cedar-shell__collapse-btn,
     .cedar-shell__search-btn,
     .cedar-shell__brand {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -609,12 +790,30 @@
         var(--ease-out);
     }
 
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__collapse-btn,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__search-btn,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__brand,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__notifications-btn {
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: var(--radius-control);
+    }
+
     .cedar-shell__utility-actions {
       display: inline-flex;
       align-items: center;
       gap: var(--space-1);
       margin-inline-start: auto;
       flex-shrink: 0;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__utility-actions {
+      flex-direction: column;
+      margin-inline-start: 0;
     }
 
     .cedar-shell__collapse-btn:focus-visible,
@@ -677,12 +876,70 @@
       transform: scale(1.06);
     }
 
+    .cedar-shell__nav-icon {
+      position: absolute;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transform: scale(0.86);
+      pointer-events: none;
+      transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+    }
+
     .cedar-shell__nav-label {
       position: relative;
       display: block;
       white-space: nowrap;
       overflow: visible;
-      transition: color 260ms var(--ease-out);
+      opacity: 1;
+      transform: translateX(0);
+      transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out),
+        color 260ms var(--ease-out);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__nav {
+      align-items: center;
+      gap: 0.25rem;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__nav-link {
+      justify-content: center;
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: var(--radius-control);
+      color: var(--text-muted);
+      opacity: 0.72;
+      transform: none;
+      transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+        var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__nav-link[aria-current="page"] {
+      opacity: 1;
+      background-color: var(--bg-surface-active-orb, var(--bg-surface-highest));
+      color: var(--action-primary);
+      transform: none;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__nav-icon {
+      position: static;
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__nav-label {
+      position: absolute;
+      inset-inline-start: 0;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      opacity: 0;
+      transform: translateX(-0.375rem);
+      pointer-events: none;
+      visibility: hidden;
     }
 
     .cedar-shell__nav-label::after {
@@ -726,6 +983,11 @@
       padding-top: var(--space-4);
     }
 
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__rail-footer {
+      align-items: center;
+    }
+
     .cedar-shell__options-anchor {
       display: inline-flex;
       align-items: center;
@@ -749,11 +1011,28 @@
       line-height: 1.25rem;
       font-weight: var(--font-weight-medium);
       cursor: pointer;
-      transition: opacity var(--dur-fast) var(--ease-out);
+      transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+        var(--ease-out), color var(--dur-fast) var(--ease-out);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-btn {
+      justify-content: center;
+      width: 2.25rem;
+      height: 2.25rem;
+      padding: 0;
+      border-radius: var(--radius-control);
+      opacity: 0.72;
     }
 
     .cedar-shell__options-btn[data-active="true"] {
       opacity: 1;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-btn[data-active="true"] {
+      background-color: var(--bg-surface-active-orb, var(--bg-surface-highest));
+      color: var(--action-primary);
     }
 
     .cedar-shell__options-btn:focus-visible {
@@ -762,8 +1041,42 @@
       outline-offset: 4px;
     }
 
+    .cedar-shell__options-icon {
+      position: absolute;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transform: scale(0.86);
+      pointer-events: none;
+      transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-icon {
+      position: static;
+      opacity: 1;
+      transform: scale(1);
+    }
+
     .cedar-shell__options-label {
       display: inline;
+      opacity: 1;
+      transform: translateX(0);
+      transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-label {
+      position: absolute;
+      inset-inline-start: 0;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      opacity: 0;
+      transform: translateX(-0.375rem);
+      pointer-events: none;
+      visibility: hidden;
     }
   }
 
@@ -806,8 +1119,31 @@
       transform: scale(0.95) translateX(1px);
     }
 
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__nav-link:hover {
+      opacity: 1;
+      background-color: var(--bg-surface-subtle);
+      color: var(--text-primary);
+      transform: none;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__nav-link:not([aria-current="page"]):has(+ .cedar-shell__nav-link:hover),
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__nav-link:hover
+      + .cedar-shell__nav-link:not([aria-current="page"]) {
+      opacity: 0.72;
+      transform: none;
+    }
+
     .cedar-shell__options-btn:hover {
       opacity: 0.95;
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-btn:hover {
+      opacity: 1;
+      background-color: var(--bg-surface-subtle);
     }
 
     .cedar-shell__sync-pill:hover {
@@ -828,6 +1164,43 @@
     .cedar-shell__mobile-options-btn:hover {
       background-color: var(--action-primary-hover);
     }
+
+    .cedar-notifications-trigger:hover {
+      background-color: var(--bg-surface-subtle);
+    }
+
+    .cedar-notifications-trigger:hover .cedar-notifications-trigger__icon {
+      opacity: 0.92;
+    }
+
+    .cedar-shell__sync-recovery-btn--primary:hover:not(:disabled) {
+      background-color: var(--action-primary-hover);
+    }
+
+    .cedar-shell__sync-recovery-btn--danger:hover:not(:disabled) {
+      background-color: color-mix(in srgb, var(--status-danger) 18%, transparent);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .cedar-shell__sync-recovery-btn {
+      min-block-size: var(--tap-target-min);
+      padding-inline: var(--space-3);
+    }
+
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__collapse-btn,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__search-btn,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__brand,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__notifications-btn,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"] .cedar-shell__nav-link,
+    .cedar-shell[data-nav-style="editorial"][data-sidebar-collapsed="true"]
+      .cedar-shell__options-btn {
+      min-inline-size: var(--tap-target-min);
+      min-block-size: var(--tap-target-min);
+    }
   }
 
   /* ── Reduced motion (system + in-app preference) ─────────────── */
@@ -842,7 +1215,11 @@
     .cedar-shell__search-btn,
     .cedar-shell__brand,
     .cedar-shell__nav-link,
+    .cedar-shell__nav-icon,
+    .cedar-shell__nav-label,
     .cedar-shell__options-btn,
+    .cedar-shell__options-icon,
+    .cedar-shell__options-label,
     .cedar-shell__sync-pill,
     .cedar-shell__dock-link,
     .cedar-shell__mobile-notifications-btn,
@@ -891,7 +1268,11 @@
   [data-reduce-motion="true"] .cedar-shell__search-btn,
   [data-reduce-motion="true"] .cedar-shell__brand,
   [data-reduce-motion="true"] .cedar-shell__nav-link,
+  [data-reduce-motion="true"] .cedar-shell__nav-icon,
+  [data-reduce-motion="true"] .cedar-shell__nav-label,
   [data-reduce-motion="true"] .cedar-shell__options-btn,
+  [data-reduce-motion="true"] .cedar-shell__options-icon,
+  [data-reduce-motion="true"] .cedar-shell__options-label,
   [data-reduce-motion="true"] .cedar-shell__sync-pill,
   [data-reduce-motion="true"] .cedar-shell__dock-link,
   [data-reduce-motion="true"] .cedar-shell__mobile-notifications-btn,

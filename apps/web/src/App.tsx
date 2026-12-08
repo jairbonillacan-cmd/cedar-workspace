@@ -1,14 +1,26 @@
-import { MotionConfig } from 'motion/react';
+import { LazyMotion, MotionConfig } from 'motion/react';
 import { type ReactNode, Suspense, lazy, useEffect, useRef } from 'react';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { readAiSyncMode } from './features/notes/aiNoteScheduler';
-import { AuthProvider, useAuth } from './lib/auth-context';
+import { AuthProvider, useAuthState } from './lib/auth-context';
 import { ClientsProvider } from './lib/clients';
 import { readDefaultAiPreference } from './lib/default-ai';
 import { I18nProvider, useI18n } from './lib/i18n';
 import { RouterProvider, useRouter } from './lib/router';
 import { ThemeProvider, useTheme } from './lib/theme';
+import { useVisualViewportCssVars } from './lib/visual-viewport';
+
+const loadMotionFeatures = () => import('./lib/motion-features').then((mod) => mod.domMax);
+
+function readStoredAiSyncMode(): 'auto' | 'review' {
+  try {
+    const raw =
+      typeof window !== 'undefined' ? window.localStorage?.getItem('cedar-ai-sync-mode') : null;
+    return raw === 'review' ? 'review' : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 /**
  * Motion follows the OS reduced-motion setting, and the in-app
@@ -16,7 +28,11 @@ import { ThemeProvider, useTheme } from './lib/theme';
  */
 function MotionPreferences({ children }: { readonly children: ReactNode }): ReactNode {
   const { reduceMotion } = useTheme();
-  return <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>{children}</MotionConfig>;
+  return (
+    <LazyMotion features={loadMotionFeatures} strict>
+      <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>{children}</MotionConfig>
+    </LazyMotion>
+  );
 }
 
 const AuthScreen = lazy(() =>
@@ -38,10 +54,7 @@ const WorkspacePlaceholderRoute = lazy(() => import('./routes/WorkspacePlacehold
 function RouteFallback(): ReactNode {
   const { t } = useI18n();
   return (
-    <output
-      aria-live="polite"
-      className="mx-auto flex w-full max-w-3xl items-center justify-center py-12 text-[0.8125rem] text-ink-secondary"
-    >
+    <output aria-live="polite" className="cedar-route-fallback">
       {t('common.loading')}
     </output>
   );
@@ -49,7 +62,7 @@ function RouteFallback(): ReactNode {
 
 function ActiveRouteView(): ReactNode {
   const { route, replace } = useRouter();
-  const { status } = useAuth();
+  const { status } = useAuthState();
   const isAuthRoute = route === '/login' || route === '/register';
   const initialRouteRef = useRef(route);
   const hasNavigatedRef = useRef(false);
@@ -65,7 +78,7 @@ function ActiveRouteView(): ReactNode {
 
   if (route === '/login') {
     return (
-      <div className="cedar-app-viewport bg-canvas">
+      <div className="cedar-app-viewport">
         <ErrorBoundary resetKey={route} variant="route">
           <Suspense fallback={<RouteFallback />}>
             <AuthScreen mode="login" />
@@ -77,7 +90,7 @@ function ActiveRouteView(): ReactNode {
 
   if (route === '/register') {
     return (
-      <div className="cedar-app-viewport bg-canvas">
+      <div className="cedar-app-viewport">
         <ErrorBoundary resetKey={route} variant="route">
           <Suspense fallback={<RouteFallback />}>
             <AuthScreen mode="register" />
@@ -102,7 +115,7 @@ function ActiveRouteView(): ReactNode {
       content = (
         <NotesWorkspace
           defaultAiEnabled={readDefaultAiPreference()}
-          defaultAiSyncMode={readAiSyncMode()}
+          defaultAiSyncMode={readStoredAiSyncMode()}
         />
       );
       break;
@@ -126,6 +139,8 @@ export interface AppProps {
 }
 
 export function App({ initialUrl }: AppProps): ReactNode {
+  useVisualViewportCssVars();
+
   return (
     <ErrorBoundary variant="app">
       <ThemeProvider>

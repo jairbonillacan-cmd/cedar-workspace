@@ -39,9 +39,13 @@ export interface CalendarServiceDeps {
   now?: () => Date;
 }
 
+export const DEFAULT_LIST_EVENTS_LIMIT = 500;
+export const MAX_LIST_EVENTS_LIMIT = 1000;
+
 export interface ListEventsOptions {
   from?: string;
   to?: string;
+  limit?: number;
 }
 
 export interface ListEventsResult {
@@ -283,6 +287,15 @@ export class CalendarService {
   }
 
   async listEvents(userId: string, options: ListEventsOptions = {}): Promise<ListEventsResult> {
+    const rawLimit = options.limit ?? DEFAULT_LIST_EVENTS_LIMIT;
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_LIST_EVENTS_LIMIT) {
+      throw new CalendarError(
+        'VALIDATION_ERROR',
+        400,
+        `limit must be an integer between 1 and ${MAX_LIST_EVENTS_LIMIT}`,
+      );
+    }
+
     const fromUtc =
       options.from !== undefined && options.from.trim().length > 0
         ? normalizeIsoDateTime(options.from.trim(), 'from')
@@ -310,7 +323,8 @@ export class CalendarService {
       .select()
       .from(calendarEvents)
       .where(and(...conditions))
-      .orderBy(asc(calendarEvents.startAt), asc(calendarEvents.endAt), asc(calendarEvents.id));
+      .orderBy(asc(calendarEvents.startAt), asc(calendarEvents.endAt), asc(calendarEvents.id))
+      .limit(rawLimit);
 
     return {
       events: rows.map(mapDrizzleEventRow),
@@ -349,13 +363,18 @@ export class CalendarService {
     }
 
     const eventId = input.id ?? crypto.randomUUID();
+    let restoringSoftDeleted = false;
     if (input.id !== undefined) {
       const existing = await this.d1
-        .prepare('SELECT id FROM calendar_events WHERE id = ? LIMIT 1')
+        .prepare('SELECT id, user_id, deleted_at FROM calendar_events WHERE id = ? LIMIT 1')
         .bind(eventId)
-        .first<{ id: string }>();
+        .first<{ id: string; user_id: string; deleted_at: string | null }>();
       if (existing) {
-        throw new CalendarError('CONFLICT', 409, 'A calendar event with this id already exists');
+        if (existing.user_id === userId && existing.deleted_at !== null) {
+          restoringSoftDeleted = true;
+        } else {
+          throw new CalendarError('CONFLICT', 409, 'A calendar event with this id already exists');
+        }
       }
     }
 
@@ -373,6 +392,87 @@ export class CalendarService {
     const recurrenceRule = input.recurrenceRule ?? null;
     const sourceQuote = input.sourceQuote ?? null;
     const reminderMinutesBefore = input.reminderMinutesBefore ?? null;
+
+    if (restoringSoftDeleted) {
+      const restoreStatements: D1PreparedStatement[] = [
+        this.d1
+          .prepare(
+            `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+             SELECT ?, 1, ?
+             WHERE EXISTS (
+               SELECT 1 FROM calendar_events
+               WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL
+             )
+             ON CONFLICT(user_id) DO UPDATE SET
+               current_seq = user_sync_cursors.current_seq + 1,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(userId, nowIso, eventId, userId),
+        this.d1
+          .prepare(
+            `UPDATE calendar_events
+             SET title = ?,
+                 description = ?,
+                 start_at = ?,
+                 end_at = ?,
+                 all_day = ?,
+                 timezone = ?,
+                 location = ?,
+                 status = ?,
+                 recurrence_rule = ?,
+                 source_note_id = ?,
+                 source_quote = ?,
+                 reminder_minutes_before = ?,
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL
+             RETURNING
+               id, user_id, connection_id, title, description, start_at, end_at,
+               all_day, timezone, location, status, sync_status,
+               provider_id, external_calendar_id, external_event_id, external_etag,
+               recurrence_rule, source_note_id, source_quote, reminder_minutes_before,
+               version, sync_seq, created_at, updated_at, deleted_at`,
+          )
+          .bind(
+            input.title,
+            description,
+            startAt,
+            endAt,
+            allDay ? 1 : 0,
+            timezone,
+            location,
+            status,
+            recurrenceRule,
+            sourceNoteId,
+            sourceQuote,
+            reminderMinutesBefore,
+            userId,
+            nowIso,
+            eventId,
+            userId,
+          ),
+      ];
+
+      const restoreResults = await this.d1.batch(restoreStatements);
+      const restoredRow = restoreResults[1]?.results[0] as RawCalendarEventRow | undefined;
+      if (!restoredRow) {
+        throw new CalendarError('CONFLICT', 409, 'A calendar event with this id already exists');
+      }
+
+      const ftsStatements: D1PreparedStatement[] = [];
+      this.appendEventFtsUpsert(
+        ftsStatements,
+        userId,
+        eventId,
+        restoredRow.title,
+        buildEventFtsBody(restoredRow.description, restoredRow.location, restoredRow.source_quote),
+      );
+      await this.d1.batch(ftsStatements);
+
+      return mapRawEventRow(restoredRow);
+    }
 
     const statements: D1PreparedStatement[] = [
       this.prepareBumpSyncCursor(userId, nowIso),
@@ -508,7 +608,27 @@ export class CalendarService {
         ? input.reminderMinutesBefore
         : existing.reminderMinutesBefore;
 
-    const statements: D1PreparedStatement[] = [this.prepareBumpSyncCursor(userId, nowIso)];
+    const eventGuardSql =
+      input.expectedVersion !== undefined
+        ? 'EXISTS (SELECT 1 FROM calendar_events WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?)'
+        : 'EXISTS (SELECT 1 FROM calendar_events WHERE id = ? AND user_id = ? AND deleted_at IS NULL)';
+    const eventGuardParams: unknown[] =
+      input.expectedVersion !== undefined
+        ? [eventId, userId, input.expectedVersion]
+        : [eventId, userId];
+
+    const statements: D1PreparedStatement[] = [
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE ${eventGuardSql}
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, ...eventGuardParams),
+    ];
 
     if (input.expectedVersion !== undefined) {
       statements.push(

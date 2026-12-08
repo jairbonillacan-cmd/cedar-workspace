@@ -6,11 +6,12 @@ import {
   createCedarApiClient,
 } from '@cedar/api-client';
 import type { CreditLedgerEntry, CreditSummary } from '@cedar/domain';
-import { InMemorySyncStorage } from '@cedar/sync-core';
+import { InMemorySyncStorage, type SyncListener, type SyncSnapshot } from '@cedar/sync-core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../src/components/AppShell';
+import { LiquidMorphOverlay } from '../src/components/morph';
 import { AuthScreen, CLOUDFLARE_TEST_SITE_KEY, TURNSTILE_TEST_TOKEN } from '../src/features/auth';
 import { DEFAULT_AI_STORAGE_KEY, SettingsView } from '../src/features/settings';
 import { AuthProvider } from '../src/lib/auth-context';
@@ -773,6 +774,185 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     fireEvent.click(signInItem);
     expect(screen.getByTestId('current-route')).toHaveTextContent('/login');
   });
+
+  it('formats desktop orb search tooltip once without duplicate shortcut and uses radiogroup in AppearancePopover', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { container } = renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      children: <AppShell />,
+    });
+
+    const searchBtn = container.querySelector<HTMLButtonElement>('.cedar-shell__orb-utility');
+    expect(searchBtn).not.toBeNull();
+    const tooltip = searchBtn?.getAttribute('data-tooltip') ?? '';
+    expect(tooltip).toMatch(/^Buscar · (Ctrl\+K|⌘K)$/);
+    expect(tooltip).not.toContain('(Ctrl+K)');
+    expect(tooltip).not.toContain('(Cmd+K)');
+
+    const optionsButtons = screen.getAllByRole('button', { name: 'Opciones' });
+    fireEvent.click(optionsButtons[0] as HTMLElement);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Apariencia' }));
+
+    const themeGroup = await screen.findByRole('radiogroup', { name: 'Modo de color' });
+    expect(within(themeGroup).getAllByRole('radio')).toHaveLength(3);
+    expect(document.querySelectorAll('.cedar-appearance__section--desktop-only')).toHaveLength(2);
+  });
+
+  it('surfaces failed sync mutations recovery popover with Retry and Discard actions', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const storage = new InMemorySyncStorage();
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl,
+    });
+    const baseEngine = createWebSyncEngine(apiClient, storage);
+    let snapshot: SyncSnapshot = {
+      ...baseEngine.getSnapshot(),
+      state: 'error',
+      failedMutationsCount: 2,
+      lastErrorMessage: 'Validation rejected note payload',
+    };
+    const listeners = new Set<SyncListener>();
+    const notify = () => {
+      for (const listener of listeners) {
+        listener(snapshot);
+      }
+    };
+    const retryFailedMutations = vi.fn(async () => {
+      snapshot = {
+        ...snapshot,
+        state: 'idle',
+        failedMutationsCount: 0,
+        lastErrorMessage: null,
+      };
+      notify();
+      return snapshot;
+    });
+    const discardFailedMutations = vi.fn(async () => {
+      snapshot = {
+        ...snapshot,
+        state: 'idle',
+        failedMutationsCount: 0,
+        lastErrorMessage: null,
+      };
+      notify();
+      return snapshot;
+    });
+
+    const mockSyncEngine = {
+      ...baseEngine,
+      initialize: vi.fn(async () => snapshot),
+      getSnapshot: () => snapshot,
+      subscribe: (listener: SyncListener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      retryFailedMutations,
+      discardFailedMutations,
+    };
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={mockSyncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <RouterProvider initialUrl="/notes">
+                <AppShell />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const syncPill = screen.getByRole('button', { name: /Error al sincronizar \(2\)/ });
+    expect(syncPill).toHaveAttribute('data-failed-count', '2');
+    fireEvent.click(syncPill);
+
+    const recoveryDialog = screen.getByRole('dialog', { name: '2 cambios sin sincronizar' });
+    expect(
+      within(recoveryDialog).getByText('Validation rejected note payload'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(recoveryDialog).getByRole('button', { name: 'Reintentar' }));
+    await waitFor(() => {
+      expect(retryFailedMutations).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate failed mutations returning and test Discard changes action
+    act(() => {
+      snapshot = {
+        ...snapshot,
+        state: 'error',
+        failedMutationsCount: 1,
+        lastErrorMessage: 'Conflict on note-9',
+      };
+      notify();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Error al sincronizar \(1\)/ }));
+    const secondDialog = screen.getByRole('dialog', { name: '1 cambio sin sincronizar' });
+    fireEvent.click(within(secondDialog).getByRole('button', { name: 'Descartar cambios' }));
+
+    await waitFor(() => {
+      expect(discardFailedMutations).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('closes LiquidMorphOverlay on nested Escape without dismissing an enclosing dialog and exposes dialog role', () => {
+    const onOverlayClose = vi.fn();
+    const onParentEscape = vi.fn();
+
+    function NestedHarness() {
+      const hostRef = useRef<HTMLDialogElement | null>(null);
+      return (
+        <dialog open aria-label="Hoja padre" ref={hostRef}>
+          <LiquidMorphOverlay
+            open
+            morphKey="filters"
+            ariaLabel="Filtros"
+            onClose={onOverlayClose}
+            triggerEl={null}
+            hostRef={hostRef}
+          >
+            <button type="button">Aplicar</button>
+          </LiquidMorphOverlay>
+        </dialog>
+      );
+    }
+
+    document.addEventListener('keydown', onParentEscape);
+    try {
+      render(<NestedHarness />);
+      const innerDialog = screen.getByRole('dialog', { name: 'Filtros' });
+      expect(innerDialog).toHaveAttribute('aria-modal', 'true');
+      const applyBtn = within(innerDialog).getByRole('button', { name: 'Aplicar' });
+      applyBtn.focus();
+
+      fireEvent.keyDown(applyBtn, { key: 'Escape' });
+      expect(onOverlayClose).toHaveBeenCalledTimes(1);
+      expect(onParentEscape).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', onParentEscape);
+    }
+  });
 });
 
 describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and Preferences & AI', () => {
@@ -895,12 +1075,12 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     expect(defaultAiToggle).toHaveAttribute('aria-checked', 'true');
     expect(window.localStorage.getItem(DEFAULT_AI_STORAGE_KEY)).toBe('true');
 
-    // Theme SegmentedTabs switches Claro -> Oscuro OLED -> Sistema
-    const themeTablist = screen.getByRole('tablist', { name: 'Apariencia' });
-    fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Oscuro OLED' }));
+    // Theme SegmentedTabs (radiogroup mode) switches Claro -> Oscuro OLED -> Sistema
+    const themeGroup = screen.getByRole('radiogroup', { name: 'Apariencia' });
+    fireEvent.click(within(themeGroup).getByRole('radio', { name: 'Oscuro OLED' }));
     expect(document.documentElement.dataset.theme).toBe('dark');
 
-    fireEvent.click(within(themeTablist).getByRole('tab', { name: 'Sistema' }));
+    fireEvent.click(within(themeGroup).getByRole('radio', { name: 'Sistema' }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
     // Direct shortcut opens AppearancePopover and updates functional text scale preference
@@ -908,9 +1088,9 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     fireEvent.click(await screen.findByRole('button', { name: 'Amplio' }));
     expect(document.documentElement.dataset.textScale).toBe('large');
 
-    // Language SegmentedTabs switches Español -> English and updates headings
-    const langTablist = screen.getByRole('tablist', { name: 'Idioma' });
-    fireEvent.click(within(langTablist).getByRole('tab', { name: 'English' }));
+    // Language SegmentedTabs (radiogroup mode) switches Español -> English and updates headings
+    const langGroup = screen.getByRole('radiogroup', { name: 'Idioma' });
+    fireEvent.click(within(langGroup).getByRole('radio', { name: 'English' }));
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'Preferences & AI' })).toBeInTheDocument();
 

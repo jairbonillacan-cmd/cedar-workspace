@@ -31,7 +31,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, LayoutGroup, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type FormEvent,
   type ReactNode,
@@ -57,6 +58,7 @@ import {
   getPriorityPresentation,
   getTaskStatusPresentation,
 } from './useWorkspaceTasks';
+import './TaskSideDock.css';
 
 export type TaskDockMode = null | 'create' | 'filters' | 'archived';
 
@@ -325,13 +327,20 @@ export function TaskSideDock({
   }, []);
 
   useEffect(() => {
-    if (mode === 'create') {
-      const id = window.requestAnimationFrame(() => {
-        titleInputRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(id);
+    if (mode !== 'create') {
+      return undefined;
     }
-    return undefined;
+    const shouldAutofocus =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: fine)').matches
+        : true;
+    if (!shouldAutofocus) {
+      return undefined;
+    }
+    const id = window.requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
   }, [mode]);
 
   useEffect(() => {
@@ -662,7 +671,9 @@ export function TaskSideDock({
                   />
                 </div>
               ) : null}
+            </div>
 
+            <footer className="cedar-dock-panel__footer">
               <div className="cedar-dock-submit-row">
                 <button
                   type="button"
@@ -680,7 +691,7 @@ export function TaskSideDock({
                   {copy.createAction}
                 </button>
               </div>
-            </div>
+            </footer>
           </form>
         </section>
       ) : mode === 'archived' ? (
@@ -733,7 +744,7 @@ export function TaskSideDock({
               <ul className="cedar-tasks-panel__list">
                 <AnimatePresence initial={false}>
                   {archivedTasks.map((item) => (
-                    <motion.li
+                    <m.li
                       key={item.id}
                       className="cedar-archived-card"
                       {...(isReducedMotion ? {} : morphListItemMotion)}
@@ -756,7 +767,7 @@ export function TaskSideDock({
                           onClick={() => onDeleteTask(item.id)}
                         />
                       </div>
-                    </motion.li>
+                    </m.li>
                   ))}
                 </AnimatePresence>
               </ul>

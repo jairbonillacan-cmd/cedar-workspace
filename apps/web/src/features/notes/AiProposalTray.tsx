@@ -22,7 +22,8 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type FocusEvent,
   type MouseEvent,
@@ -664,7 +665,7 @@ export function AiProposalTray({
                     const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
                     return (
-                      <motion.li
+                      <m.li
                         key={entry.key}
                         {...proposalRowMotion}
                         data-testid={`proposal-task-${entry.index}`}
@@ -761,7 +762,7 @@ export function AiProposalTray({
                             </span>
                           ) : null}
                         </div>
-                      </motion.li>
+                      </m.li>
                     );
                   })}
                 </AnimatePresence>
@@ -783,7 +784,7 @@ export function AiProposalTray({
                     const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
                     return (
-                      <motion.li
+                      <m.li
                         key={entry.key}
                         {...proposalRowMotion}
                         data-testid={`proposal-event-${entry.index}`}
@@ -865,7 +866,7 @@ export function AiProposalTray({
                             </span>
                           ) : null}
                         </div>
-                      </motion.li>
+                      </m.li>
                     );
                   })}
                 </AnimatePresence>
@@ -886,7 +887,7 @@ export function AiProposalTray({
                     const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
                     return (
-                      <motion.li
+                      <m.li
                         key={entry.key}
                         {...proposalRowMotion}
                         data-testid={`proposal-in-mind-${entry.index}`}
@@ -952,7 +953,7 @@ export function AiProposalTray({
                             <span>{copy.nudgeDays(entry.item.suggestedNudgeDays)}</span>
                           </span>
                         </div>
-                      </motion.li>
+                      </m.li>
                     );
                   })}
                 </AnimatePresence>

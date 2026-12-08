@@ -1,7 +1,8 @@
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@cedar/ui';
 import './DateTimePickers.css';
 import { Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, LayoutGroup, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -35,7 +36,7 @@ function RollingDigits({ value }: { readonly value: string }): ReactNode {
   return (
     <span className="cedar-rolling-digits">
       <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span
+        <m.span
           key={value}
           className="cedar-rolling-digits__value"
           initial={{ y: '55%', opacity: 0, filter: 'blur(3px)' }}
@@ -44,7 +45,7 @@ function RollingDigits({ value }: { readonly value: string }): ReactNode {
           transition={{ type: 'spring', stiffness: 520, damping: 38 }}
         >
           {value}
-        </motion.span>
+        </m.span>
       </AnimatePresence>
     </span>
   );
@@ -569,7 +570,7 @@ export function CalendarPickerSurface({
       <div className="cedar-date-popover__grid-viewport">
         <AnimatePresence mode="popLayout" initial={false} custom={direction}>
           {scale === 'months' ? (
-            <motion.div
+            <m.div
               key={stageKey}
               className="cedar-date-popover__picker-grid"
               data-testid="calendar-months-grid"
@@ -605,9 +606,9 @@ export function CalendarPickerSurface({
                   </button>
                 );
               })}
-            </motion.div>
+            </m.div>
           ) : scale === 'years' ? (
-            <motion.div
+            <m.div
               key={stageKey}
               className="cedar-date-popover__picker-grid"
               data-testid="calendar-years-grid"
@@ -639,9 +640,9 @@ export function CalendarPickerSurface({
                   </button>
                 );
               })}
-            </motion.div>
+            </m.div>
           ) : (
-            <motion.div
+            <m.div
               key={stageKey}
               className="cedar-date-popover__days-stage"
               data-testid="calendar-days-grid"
@@ -687,7 +688,7 @@ export function CalendarPickerSurface({
                   );
                 })}
               </div>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
       </div>

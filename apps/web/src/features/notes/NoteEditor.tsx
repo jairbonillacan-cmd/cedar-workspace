@@ -15,9 +15,6 @@ import {
   ModalDialog,
   Skeleton,
   ThinkingStatus,
-  VoiceCapsule,
-  type VoiceCapsuleLabels,
-  type VoiceCapsuleState,
   cn,
 } from '@cedar/ui';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -56,9 +53,12 @@ import {
 import {
   type ChangeEvent,
   type ClipboardEvent,
+  type ComponentType,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
+  Suspense,
+  lazy,
   memo,
   useCallback,
   useEffect,
@@ -68,12 +68,13 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useAuth } from '../../lib/auth-context';
+import { useAuthState } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import { addDaysToDateIso, toLocalDateIso } from '../calendar/useWorkspaceEvents';
-import { AiSelectionBar, type SelectionAnchorRect } from './AiSelectionBar';
-import { NoteCaretFeedback } from './NoteCaretFeedback';
+import type { AiSelectionBarProps, SelectionAnchorRect } from './AiSelectionBar';
+import type { NoteCaretFeedbackProps } from './NoteCaretFeedback';
+import type { NoteVoiceDockProps, VoicePlayRequest } from './NoteVoiceDock';
 import {
   type SelectionQuickActionType,
   appendLocalAiActivity,
@@ -94,18 +95,59 @@ import {
   hasInlineQuoteMatch,
 } from './sourceQuotesExtension';
 import type { CreateNoteOptions, NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
-import {
-  type UseVoiceRecorderOptions,
-  type VoiceRecordingResult,
-  getVoiceRecorderErrorMessage,
-  useVoiceRecorder,
-} from './useVoiceRecorder';
+import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRecorder';
 import {
   type CreateWorkspaceTaskInput,
   type WorkspaceTaskItem,
   readStoredWorkspaceTasks,
   writeStoredWorkspaceTasks,
 } from './useWorkspaceTasks';
+
+let noteVoiceDockPromise: Promise<{ default: ComponentType<NoteVoiceDockProps> }> | null = null;
+const loadNoteVoiceDock = () => {
+  if (!noteVoiceDockPromise) {
+    noteVoiceDockPromise = import('./NoteVoiceDock').then((module) => ({
+      default: module.NoteVoiceDock,
+    }));
+  }
+  return noteVoiceDockPromise;
+};
+const LazyNoteVoiceDock = lazy(loadNoteVoiceDock);
+
+const LazyAiSelectionBar = lazy(() =>
+  import('./AiSelectionBar').then((module) => ({
+    default: module.AiSelectionBar as ComponentType<AiSelectionBarProps>,
+  })),
+);
+
+let noteCaretFeedbackPromise: Promise<{ default: ComponentType<NoteCaretFeedbackProps> }> | null =
+  null;
+const loadNoteCaretFeedback = () => {
+  if (!noteCaretFeedbackPromise) {
+    noteCaretFeedbackPromise = Promise.all([
+      import('./NoteCaretFeedback'),
+      import('./AiFeatures.css'),
+    ]).then(([module]) => ({
+      default: module.NoteCaretFeedback as ComponentType<NoteCaretFeedbackProps>,
+    }));
+  }
+  return noteCaretFeedbackPromise;
+};
+const LazyNoteCaretFeedback = lazy(loadNoteCaretFeedback);
+
+function CaretFeedbackMountSignal({
+  onMounted,
+  onUnmounted,
+}: {
+  readonly onMounted: () => void;
+  readonly onUnmounted: () => void;
+}): null {
+  useEffect(() => {
+    onMounted();
+    return onUnmounted;
+  }, [onMounted, onUnmounted]);
+  return null;
+}
 
 export interface NoteEditorNotice {
   readonly title: string;
@@ -204,53 +246,6 @@ const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
   orderedList: false,
   canUndo: false,
   canRedo: false,
-};
-
-const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>> = {
-  es: {
-    regionLabel: 'Cápsula de voz',
-    startRecording: 'Grabar nota de voz',
-    pauseRecording: 'Pausar grabación',
-    resumeRecording: 'Reanudar grabación',
-    stopRecording: 'Detener grabación',
-    playRecording: 'Reproducir grabación',
-    pausePlayback: 'Pausar reproducción',
-    discardRecording: 'Descartar grabación',
-    retryRecording: 'Reintentar grabación',
-    seekLabel: 'Posición de reproducción',
-    playbackRateLabel: (rate) => `Velocidad ${rate}x`,
-    idleLabel: 'Nota de voz',
-    recordingStatus: 'Grabando',
-    pausedStatus: 'En pausa',
-    recordedStatus: 'Grabación lista',
-    playingStatus: 'Reproduciendo',
-    uploadingStatus: 'Subiendo…',
-    errorStatus: 'No se pudo procesar el audio',
-    warningRemaining: (remainingSeconds) => `Quedan ${remainingSeconds} s`,
-    limitReached: 'Límite de 5 minutos alcanzado',
-  },
-  en: {
-    regionLabel: 'Voice capsule',
-    startRecording: 'Record voice note',
-    pauseRecording: 'Pause recording',
-    resumeRecording: 'Resume recording',
-    stopRecording: 'Stop recording',
-    playRecording: 'Play recording',
-    pausePlayback: 'Pause playback',
-    discardRecording: 'Discard recording',
-    retryRecording: 'Retry recording',
-    seekLabel: 'Playback position',
-    playbackRateLabel: (rate) => `Playback speed ${rate}x`,
-    idleLabel: 'Voice note',
-    recordingStatus: 'Recording',
-    pausedStatus: 'Paused',
-    recordedStatus: 'Recording ready',
-    playingStatus: 'Playing',
-    uploadingStatus: 'Uploading…',
-    errorStatus: 'Could not process audio',
-    warningRemaining: (remainingSeconds) => `${remainingSeconds} s remaining`,
-    limitReached: '5-minute limit reached',
-  },
 };
 
 const ATTACHMENT_CARD_LABELS: Readonly<Record<SupportedLocale, AttachmentCardLabels>> = {
@@ -353,22 +348,6 @@ function getSyncBadge(
     tone: 'success',
     state: 'saved',
   };
-}
-
-function safePauseAudio(audioEl: HTMLAudioElement | null, resetTime = false): void {
-  if (!audioEl) {
-    return;
-  }
-  try {
-    if (!audioEl.paused) {
-      audioEl.pause();
-    }
-    if (resetTime && audioEl.currentTime !== 0) {
-      audioEl.currentTime = 0;
-    }
-  } catch {
-    // Ignore unsupported HTMLMediaElement methods in non-media test environments.
-  }
 }
 
 function formatQuickTaskDue(
@@ -478,7 +457,7 @@ export const NoteEditor = memo(function NoteEditor({
   onNotify,
 }: NoteEditorProps): ReactNode {
   const { t, locale } = useI18n();
-  const { user, isAuthenticated, refreshCredits } = useAuth();
+  const { user, isAuthenticated, refreshCredits } = useAuthState();
   const apiClient = useApiClient();
   const userId = user?.id ?? 'local';
   const addTask = useCallback(
@@ -527,7 +506,6 @@ export const NoteEditor = memo(function NoteEditor({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const noteIdRef = useRef<string | null>(note?.id ?? null);
   noteIdRef.current = note?.id ?? null;
 
@@ -546,8 +524,14 @@ export const NoteEditor = memo(function NoteEditor({
 
   const [voicePanelOpen, setVoicePanelOpen] = useState(false);
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
-  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
-  const [playbackSeconds, setPlaybackSeconds] = useState(0);
+  const [isRecordingOrPaused, setIsRecordingOrPaused] = useState(false);
+  const [voiceAutoStartSeq, setVoiceAutoStartSeq] = useState(0);
+  const [voiceStopSeq, setVoiceStopSeq] = useState(0);
+  const [voicePlayRequest, setVoicePlayRequest] = useState<VoicePlayRequest | null>(null);
+  const [voiceResetPlaybackSeq, setVoiceResetPlaybackSeq] = useState(0);
+  const [caretFeedbackActive, setCaretFeedbackActive] = useState(false);
+  const caretFeedbackMountedRef = useRef(false);
+  const pendingCaretHotkeyRef = useRef(false);
   const [previewAttachment, setPreviewAttachment] = useState<WorkspaceAttachment | null>(null);
   const [previewImageError, setPreviewImageError] = useState(false);
   const [conflictDialogOpen, setConflictDialogOpen] = useState(false);
@@ -577,8 +561,6 @@ export const NoteEditor = memo(function NoteEditor({
   const syncSelectionRef = useRef<() => void>(() => undefined);
 
   const lastHandledFocusRef = useRef(0);
-  const warningNotifiedRef = useRef(false);
-  const pendingAutoPlayIdRef = useRef<string | null>(null);
   const lastEmittedRef = useRef<{ readonly noteId: string | null; readonly markdown: string }>({
     noteId: note?.id ?? null,
     markdown: composeInitialNoteMarkdown(note),
@@ -1076,6 +1058,19 @@ export const NoteEditor = memo(function NoteEditor({
     editor.commands.setContent(markdownToEditorHtml(composedNoteMarkdown), {
       emitUpdate: false,
     });
+    if (!editor.isDestroyed) {
+      const { state, view } = editor;
+      isRefreshingDecorationsRef.current = true;
+      try {
+        view.dispatch(
+          state.tr.setMeta(SOURCE_QUOTES_META_KEY, true).setMeta('addToHistory', false),
+        );
+      } finally {
+        queueMicrotask(() => {
+          isRefreshingDecorationsRef.current = false;
+        });
+      }
+    }
   }, [composedNoteMarkdown, currentNoteId, editor]);
 
   const toolbarState =
@@ -1187,44 +1182,20 @@ export const NoteEditor = memo(function NoteEditor({
     [ensureNoteId, onAttachVoice],
   );
 
-  const voiceRecorder = useVoiceRecorder({
-    ...voiceRecorderOptions,
-    locale,
-    onComplete: (result) => {
-      voiceRecorderOptions?.onComplete?.(result);
-      handleRecordingComplete(result);
-    },
-  });
-  const {
-    status: voiceStatus,
-    isWarning: voiceIsWarning,
-    start: startVoice,
-    stop: stopVoice,
-    discard: discardVoice,
-  } = voiceRecorder;
+  const handleVoiceDockClose = useCallback(() => {
+    setVoicePanelOpen(false);
+  }, []);
 
-  // Notify caller once when recording crosses 4:30 warning threshold
-  useEffect(() => {
-    if (voiceIsWarning && !warningNotifiedRef.current) {
-      warningNotifiedRef.current = true;
-      onVoiceLimitWarning?.();
-    } else if (!voiceIsWarning && voiceStatus === 'idle') {
-      warningNotifiedRef.current = false;
-    }
-  }, [onVoiceLimitWarning, voiceIsWarning, voiceStatus]);
-
-  // Reset playback and recorder state only when switching away from an existing note
+  // Reset transient overlays and voice state only when switching away from an existing note
   const previousNoteIdRef = useRef<string | null>(currentNoteId);
   useEffect(() => {
     const prevId = previousNoteIdRef.current;
     if (prevId !== currentNoteId) {
       previousNoteIdRef.current = currentNoteId;
       if (prevId !== null) {
-        pendingAutoPlayIdRef.current = null;
-        safePauseAudio(audioRef.current, true);
-        setIsPlayingAudio(false);
-        setPlaybackSeconds(0);
         setActiveAudioId(null);
+        setVoicePlayRequest(null);
+        setIsRecordingOrPaused(false);
         setPreviewAttachment(null);
         setPreviewImageError(false);
         setConflictDialogOpen(false);
@@ -1232,13 +1203,82 @@ export const NoteEditor = memo(function NoteEditor({
         setSelectionStatusMessage(null);
         dragDepthRef.current = 0;
         setIsDragOver(false);
-        if (voiceStatus === 'recording' || voiceStatus === 'paused') {
-          discardVoice();
-        }
         setVoicePanelOpen(false);
       }
     }
-  }, [currentNoteId, discardVoice, voiceStatus]);
+  }, [currentNoteId]);
+
+  const hasCaretFeedbackContent = Boolean(
+    note && (note.body.trim().length > 0 || (note.title?.trim().length ?? 0) > 0),
+  );
+  const canUseCaretFeedback = Boolean(
+    onSubmitCaretFeedback && note?.aiEnabled && hasCaretFeedbackContent,
+  );
+
+  // Lazy-activate NoteCaretFeedback on focus or Alt+J when AI is enabled on a non-empty note
+  useEffect(() => {
+    if (!canUseCaretFeedback || !editor || editor.isDestroyed) {
+      pendingCaretHotkeyRef.current = false;
+      setCaretFeedbackActive(false);
+      return undefined;
+    }
+
+    const activateOnFocus = () => {
+      setCaretFeedbackActive(true);
+      void loadNoteCaretFeedback();
+    };
+
+    if (editor.isFocused) {
+      activateOnFocus();
+    }
+    editor.on('focus', activateOnFocus);
+
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        caretFeedbackMountedRef.current ||
+        event.isComposing ||
+        event.repeat ||
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.key.toLowerCase() !== 'j'
+      ) {
+        return;
+      }
+      if (!editor.isFocused) {
+        return;
+      }
+      event.preventDefault();
+      pendingCaretHotkeyRef.current = true;
+      setCaretFeedbackActive(true);
+      void loadNoteCaretFeedback();
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', handleKeyDown);
+    }
+
+    return () => {
+      editor.off('focus', activateOnFocus);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', handleKeyDown);
+      }
+    };
+  }, [canUseCaretFeedback, editor]);
+
+  const handleCaretFeedbackMounted = useCallback(() => {
+    caretFeedbackMountedRef.current = true;
+    if (pendingCaretHotkeyRef.current && typeof window !== 'undefined') {
+      pendingCaretHotkeyRef.current = false;
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'j', altKey: true, bubbles: true, cancelable: true }),
+      );
+    }
+  }, []);
+
+  const handleCaretFeedbackUnmounted = useCallback(() => {
+    caretFeedbackMountedRef.current = false;
+  }, []);
 
   // Progressive IntersectionObserver fallback for toolbar horizontal scroll-fade hints
   // when CSS scroll-driven animations (`animation-timeline: scroll()`) are unavailable.
@@ -1371,72 +1411,6 @@ export const NoteEditor = memo(function NoteEditor({
     };
   }, []);
 
-  // Wire audio playback events cleanly
-  useEffect(() => {
-    const audioEl = audioRef.current;
-    if (!audioEl) {
-      return;
-    }
-
-    const handleTimeUpdate = () => {
-      setPlaybackSeconds(Math.floor(audioEl.currentTime || 0));
-    };
-    const handleEnded = () => {
-      setIsPlayingAudio(false);
-      setPlaybackSeconds(0);
-    };
-    const handlePause = () => {
-      setIsPlayingAudio(false);
-    };
-    const handlePlay = () => {
-      setIsPlayingAudio(true);
-    };
-
-    audioEl.addEventListener('timeupdate', handleTimeUpdate);
-    audioEl.addEventListener('ended', handleEnded);
-    audioEl.addEventListener('pause', handlePause);
-    audioEl.addEventListener('play', handlePlay);
-
-    if (
-      activeAudioAttachment !== null &&
-      pendingAutoPlayIdRef.current === activeAudioAttachment.id &&
-      activeAudioAttachment.contentUrl
-    ) {
-      pendingAutoPlayIdRef.current = null;
-      void audioEl
-        .play()
-        .then(() => setIsPlayingAudio(true))
-        .catch(() => setIsPlayingAudio(false));
-    }
-
-    return () => {
-      audioEl.removeEventListener('timeupdate', handleTimeUpdate);
-      audioEl.removeEventListener('ended', handleEnded);
-      audioEl.removeEventListener('pause', handlePause);
-      audioEl.removeEventListener('play', handlePlay);
-    };
-  }, [activeAudioAttachment]);
-
-  const handleTogglePlayAudio = useCallback(async () => {
-    const audioEl = audioRef.current;
-    if (!audioEl || !activeAudioAttachment?.contentUrl) {
-      return;
-    }
-
-    if (isPlayingAudio) {
-      safePauseAudio(audioEl);
-      setIsPlayingAudio(false);
-      return;
-    }
-
-    try {
-      await audioEl.play();
-      setIsPlayingAudio(true);
-    } catch {
-      setIsPlayingAudio(false);
-    }
-  }, [activeAudioAttachment?.contentUrl, isPlayingAudio]);
-
   const handleApplyBlockFormat = useCallback(
     (kind: BlockFormatKind) => {
       if (!editor || editor.isDestroyed) {
@@ -1481,14 +1455,14 @@ export const NoteEditor = memo(function NoteEditor({
   );
 
   const handleOpenVoiceControl = useCallback(() => {
-    if (voiceStatus === 'recording' || voiceStatus === 'paused') {
-      void stopVoice();
+    if (isRecordingOrPaused) {
+      setVoiceStopSeq((count) => count + 1);
       return;
     }
     ensureNoteId();
     setVoicePanelOpen(true);
-    void startVoice();
-  }, [ensureNoteId, startVoice, stopVoice, voiceStatus]);
+    setVoiceAutoStartSeq((count) => count + 1);
+  }, [ensureNoteId, isRecordingOrPaused]);
 
   const handleImageFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -1611,9 +1585,7 @@ export const NoteEditor = memo(function NoteEditor({
       }
       const targetNoteId = note.id;
       if (activeAudioAttachment?.id === attachment.id) {
-        safePauseAudio(audioRef.current, true);
-        setIsPlayingAudio(false);
-        setPlaybackSeconds(0);
+        setVoiceResetPlaybackSeq((count) => count + 1);
       }
       void onRemoveAttachment(targetNoteId, attachment.id);
 
@@ -1860,22 +1832,39 @@ export const NoteEditor = memo(function NoteEditor({
           const summaryText = (result.summary ?? result.text ?? '').trim();
           if (summaryText.length > 0) {
             const prefix = locale === 'en' ? 'Summary' : 'Resumen';
-            const summaryBlockquote = `> ${prefix}: ${summaryText}`;
+            const summaryLines = summaryText
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+            const summaryBlockquote = summaryLines
+              .map((line, index) => (index === 0 ? `> ${prefix}: ${line}` : `> ${line}`))
+              .join('\n');
             const isSameActiveNote = noteIdRef.current === targetNoteId;
             const baseMarkdown =
               isSameActiveNote && editor && !editor.isDestroyed
                 ? editorJsonToMarkdown(editor.getJSON())
                 : targetNoteMarkdownSnapshot;
-            const nextMarkdown =
+            const previousMarkdown = baseMarkdown;
+            let nextMarkdown =
               baseMarkdown.trim().length > 0
                 ? `${baseMarkdown.trimEnd()}\n\n${summaryBlockquote}`
                 : summaryBlockquote;
 
             if (isSameActiveNote && editor && !editor.isDestroyed) {
+              const summaryHtml = markdownToEditorHtml(summaryBlockquote);
+              const insertTarget =
+                baseMarkdown.trim().length === 0
+                  ? { from: 0, to: editor.state.doc.content.size }
+                  : editor.state.doc.content.size;
+              editor.chain().insertContentAt(insertTarget, summaryHtml).run();
+              if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+                window.clearTimeout(pendingSerializeTimerRef.current);
+                pendingSerializeTimerRef.current = null;
+              }
+              hasPendingSerializeRef.current = false;
+              pendingSerializeNoteIdRef.current = null;
+              nextMarkdown = editorJsonToMarkdown(editor.getJSON());
               lastEmittedRef.current = { noteId: targetNoteId, markdown: nextMarkdown };
-              editor.commands.setContent(markdownToEditorHtml(nextMarkdown), {
-                emitUpdate: false,
-              });
             }
 
             onUpdateNote(
@@ -1901,9 +1890,58 @@ export const NoteEditor = memo(function NoteEditor({
               quickAction: 'summarize',
             });
 
+            const committedMarkdown = nextMarkdown;
+            const handleUndoSummary = () => {
+              const activeEditor = editorRef.current;
+              const stillActive = noteIdRef.current === targetNoteId;
+
+              if (stillActive && activeEditor && !activeEditor.isDestroyed) {
+                if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+                  window.clearTimeout(pendingSerializeTimerRef.current);
+                  pendingSerializeTimerRef.current = null;
+                }
+                hasPendingSerializeRef.current = false;
+                pendingSerializeNoteIdRef.current = null;
+
+                const currentMarkdown = editorJsonToMarkdown(activeEditor.getJSON());
+                if (currentMarkdown === committedMarkdown && activeEditor.can().undo()) {
+                  activeEditor.commands.undo();
+                }
+                if (editorJsonToMarkdown(activeEditor.getJSON()) !== previousMarkdown) {
+                  activeEditor.commands.setContent(markdownToEditorHtml(previousMarkdown), {
+                    emitUpdate: false,
+                  });
+                }
+
+                if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+                  window.clearTimeout(pendingSerializeTimerRef.current);
+                  pendingSerializeTimerRef.current = null;
+                }
+                hasPendingSerializeRef.current = false;
+                pendingSerializeNoteIdRef.current = null;
+                lastEmittedRef.current = { noteId: targetNoteId, markdown: previousMarkdown };
+              }
+
+              onUpdateNote(
+                targetNoteId,
+                {
+                  title: deriveNoteTitle(previousMarkdown),
+                  body: previousMarkdown,
+                },
+                { immediate: true },
+              );
+            };
+
             const message = locale === 'en' ? 'Summary added to note' : 'Resumen añadido a la nota';
             setSelectionStatusMessage(message);
-            onNotify?.({ tone: 'success', title: message });
+            onNotify?.({
+              tone: 'success',
+              title: message,
+              action: {
+                label: t('notes.undo'),
+                onClick: handleUndoSummary,
+              },
+            });
           }
         }
 
@@ -1976,6 +2014,7 @@ export const NoteEditor = memo(function NoteEditor({
       onNotify,
       onUpdateNote,
       refreshCredits,
+      t,
       userId,
     ],
   );
@@ -2015,37 +2054,20 @@ export const NoteEditor = memo(function NoteEditor({
     }
   }, [note, onToggleArchiveNote, onUpdateNote]);
 
-  const handleOpenAttachment = useCallback(
-    (attachment: WorkspaceAttachment) => {
-      if (attachment.kind === 'audio') {
-        const isSameAudio = activeAudioAttachment?.id === attachment.id;
-        setActiveAudioId(attachment.id);
-        setVoicePanelOpen(true);
-        if (voiceStatus === 'recorded') {
-          discardVoice();
-        }
-        const audioEl = audioRef.current;
-        if (audioEl && isSameAudio && attachment.contentUrl) {
-          if (isPlayingAudio) {
-            safePauseAudio(audioEl);
-            setIsPlayingAudio(false);
-          } else {
-            void audioEl
-              .play()
-              .then(() => setIsPlayingAudio(true))
-              .catch(() => setIsPlayingAudio(false));
-          }
-        } else {
-          pendingAutoPlayIdRef.current = attachment.id;
-        }
-        return;
-      }
+  const handleOpenAttachment = useCallback((attachment: WorkspaceAttachment) => {
+    if (attachment.kind === 'audio') {
+      setActiveAudioId(attachment.id);
+      setVoicePanelOpen(true);
+      setVoicePlayRequest((prev) => ({
+        attachmentId: attachment.id,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      return;
+    }
 
-      setPreviewImageError(false);
-      setPreviewAttachment(attachment);
-    },
-    [activeAudioAttachment?.id, discardVoice, isPlayingAudio, voiceStatus],
-  );
+    setPreviewImageError(false);
+    setPreviewAttachment(attachment);
+  }, []);
 
   const syncBadge = getSyncBadge(
     syncSnapshot,
@@ -2057,37 +2079,7 @@ export const NoteEditor = memo(function NoteEditor({
     locale,
   );
 
-  const isRecorderActive =
-    voiceRecorder.status === 'recording' ||
-    voiceRecorder.status === 'paused' ||
-    voiceRecorder.status === 'error';
-
-  const showVoiceCapsule = voicePanelOpen || isRecorderActive || activeAudioAttachment !== null;
-
-  let capsuleState: VoiceCapsuleState = 'idle';
-  let capsuleDuration = voiceRecorder.durationSeconds;
-  let capsuleAudioUrl: string | undefined;
-
-  if (voiceRecorder.status === 'recording') {
-    capsuleState = 'recording';
-  } else if (voiceRecorder.status === 'paused') {
-    capsuleState = 'paused';
-  } else if (voiceRecorder.status === 'error') {
-    capsuleState = 'error';
-  } else if (activeAudioAttachment !== null) {
-    capsuleAudioUrl = activeAudioAttachment.contentUrl;
-    capsuleDuration = activeAudioAttachment.durationSeconds ?? voiceRecorder.durationSeconds;
-    if (activeAudioAttachment.status === 'uploading') {
-      capsuleState = 'uploading';
-    } else {
-      capsuleState = isPlayingAudio ? 'playing' : 'recorded';
-    }
-  } else if (voiceRecorder.status === 'recorded') {
-    capsuleState = 'recorded';
-  }
-
-  const isRecordingOrPaused =
-    voiceRecorder.status === 'recording' || voiceRecorder.status === 'paused';
+  const showVoiceCapsule = voicePanelOpen || isRecordingOrPaused || activeAudioAttachment !== null;
   const aiEnabled = note?.aiEnabled ?? false;
   const focusgroupAttrs = { focusgroup: 'toolbar wrap' } as Record<string, string>;
 
@@ -2308,6 +2300,8 @@ export const NoteEditor = memo(function NoteEditor({
               title={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
               icon={<Mic size={15} strokeWidth={1.5} />}
               className={cn(isRecordingOrPaused && 'cedar-note-toolbar__voice-btn--active')}
+              onPointerEnter={() => void loadNoteVoiceDock()}
+              onFocus={() => void loadNoteVoiceDock()}
               onClick={handleOpenVoiceControl}
             />
           </fieldset>
@@ -2531,18 +2525,22 @@ export const NoteEditor = memo(function NoteEditor({
               <EditorContent editor={editor} />
             </div>
 
-            {onSubmitCaretFeedback ? (
-              <NoteCaretFeedback
-                editor={editor}
-                containerRef={canvasRef}
-                enabled={Boolean(note?.aiEnabled)}
-                hasContent={Boolean(
-                  note && (note.body.trim().length > 0 || (note.title?.trim().length ?? 0) > 0),
-                )}
-                isSubmitting={isSubmittingCaretFeedback}
-                locale={locale}
-                onSubmitInstruction={onSubmitCaretFeedback}
-              />
+            {onSubmitCaretFeedback && canUseCaretFeedback && caretFeedbackActive ? (
+              <Suspense fallback={null}>
+                <LazyNoteCaretFeedback
+                  editor={editor}
+                  containerRef={canvasRef}
+                  enabled={Boolean(note?.aiEnabled)}
+                  hasContent={hasCaretFeedbackContent}
+                  isSubmitting={isSubmittingCaretFeedback}
+                  locale={locale}
+                  onSubmitInstruction={onSubmitCaretFeedback}
+                />
+                <CaretFeedbackMountSignal
+                  onMounted={handleCaretFeedbackMounted}
+                  onUnmounted={handleCaretFeedbackUnmounted}
+                />
+              </Suspense>
             ) : null}
 
             {note?.transcript ? (
@@ -2553,63 +2551,27 @@ export const NoteEditor = memo(function NoteEditor({
             ) : null}
 
             {showVoiceCapsule ? (
-              <div className="cedar-notes-editor__voice-slot cedar-flow-in">
-                <VoiceCapsule
-                  state={capsuleState}
-                  durationSeconds={capsuleDuration}
-                  playbackSeconds={
-                    capsuleState === 'playing' || capsuleState === 'recorded'
-                      ? playbackSeconds
-                      : undefined
-                  }
-                  maxDurationSeconds={ATTACHMENT_LIMITS.MAX_VOICE_SECONDS}
-                  levels={voiceRecorder.levels}
-                  audioUrl={undefined}
-                  data-has-audio={capsuleAudioUrl ? 'true' : undefined}
-                  labels={VOICE_CAPSULE_LABELS[locale]}
-                  errorMessage={
-                    voiceRecorder.error
-                      ? getVoiceRecorderErrorMessage(voiceRecorder.error.code, locale)
-                      : undefined
-                  }
-                  onStart={() => {
-                    ensureNoteId();
-                    setVoicePanelOpen(true);
-                    void voiceRecorder.start();
-                  }}
-                  onPause={voiceRecorder.pause}
-                  onResume={voiceRecorder.resume}
-                  onStop={() => void voiceRecorder.stop()}
-                  onPlayToggle={() => void handleTogglePlayAudio()}
-                  onDiscard={() => {
-                    if (isRecorderActive) {
-                      const hadAudioDuration = voiceRecorder.durationSeconds > 0;
-                      voiceRecorder.discard();
-                      if (hadAudioDuration) {
-                        onNotify?.({
-                          tone: 'neutral',
-                          title: copy.recordingCancelledNotice,
-                        });
-                      }
-                      if (activeAudioAttachment === null) {
-                        setVoicePanelOpen(false);
-                      }
-                    } else if (activeAudioAttachment !== null && note) {
-                      handleRemoveAttachmentWithUndo(activeAudioAttachment);
-                      if (audioAttachments.length <= 1) {
-                        setVoicePanelOpen(false);
-                      }
-                    } else {
-                      setVoicePanelOpen(false);
-                    }
-                  }}
+              <Suspense fallback={null}>
+                <LazyNoteVoiceDock
+                  noteId={currentNoteId}
+                  locale={locale}
+                  activeAudioAttachment={activeAudioAttachment}
+                  audioAttachmentCount={audioAttachments.length}
+                  voiceRecorderOptions={voiceRecorderOptions}
+                  autoStartSeq={voiceAutoStartSeq}
+                  stopRequestSeq={voiceStopSeq}
+                  playRequest={voicePlayRequest}
+                  resetPlaybackSeq={voiceResetPlaybackSeq}
+                  recordingCancelledNotice={copy.recordingCancelledNotice}
+                  onEnsureNoteId={ensureNoteId}
+                  onRecordingComplete={handleRecordingComplete}
+                  onRecordingActiveChange={setIsRecordingOrPaused}
+                  onRemoveAudioAttachment={handleRemoveAttachmentWithUndo}
+                  onVoiceLimitWarning={onVoiceLimitWarning}
+                  onNotify={onNotify}
+                  onClose={handleVoiceDockClose}
                 />
-                {capsuleAudioUrl ? (
-                  <audio ref={audioRef} src={capsuleAudioUrl} preload="metadata" hidden>
-                    <track kind="captions" />
-                  </audio>
-                ) : null}
-              </div>
+              </Suspense>
             ) : null}
 
             {attachments.length > 0 ? (
@@ -2661,16 +2623,20 @@ export const NoteEditor = memo(function NoteEditor({
         )}
       </div>
 
-      <AiSelectionBar
-        selectedText={selectionState?.text ?? ''}
-        anchorRect={selectionState?.anchorRect ?? null}
-        visible={selectionState !== null}
-        locale={locale}
-        pendingAction={pendingQuickAction}
-        statusAnnouncement={selectionStatusMessage}
-        onSelectAction={(action, text) => void handleSelectionQuickAction(action, text)}
-        onDismiss={() => setSelectionState(null)}
-      />
+      {selectionState !== null ? (
+        <Suspense fallback={null}>
+          <LazyAiSelectionBar
+            selectedText={selectionState.text}
+            anchorRect={selectionState.anchorRect}
+            visible
+            locale={locale}
+            pendingAction={pendingQuickAction}
+            statusAnnouncement={selectionStatusMessage}
+            onSelectAction={(action, text) => void handleSelectionQuickAction(action, text)}
+            onDismiss={() => setSelectionState(null)}
+          />
+        </Suspense>
+      ) : null}
 
       <ModalDialog
         open={previewAttachment !== null}

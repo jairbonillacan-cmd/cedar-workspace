@@ -29,7 +29,8 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type CSSProperties,
   type DragEvent,
@@ -52,7 +53,8 @@ import {
   liquidMorphEase,
   morphListItemMotion,
 } from '../components/morph-motion';
-import '../features/notes/NotesWorkspace.css';
+import '../features/notes/TaskCards.css';
+import '../features/notes/TasksRoute.css';
 import type { TaskDockMode } from '../features/notes/TaskSideDock';
 import { type WorkspaceInMindItem, useInMindItems } from '../features/notes/useInMindItems';
 import {
@@ -72,7 +74,7 @@ import {
   priorityRank,
   useWorkspaceTasks,
 } from '../features/notes/useWorkspaceTasks';
-import { useAuth } from '../lib/auth-context';
+import { useAuthState } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { type RouterContextValue, useRouter } from '../lib/router';
 
@@ -101,6 +103,20 @@ export interface WorkspacePlaceholderRouteProps {
 type TasksViewMode = 'list' | 'board' | 'in_mind';
 
 const MS_PER_DAY = 86_400_000;
+const IN_MIND_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function getInMindDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
+  const localeTag = locale === 'en' ? 'en-US' : 'es-MX';
+  let formatter = IN_MIND_DATE_FORMATTERS.get(localeTag);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(localeTag, {
+      day: 'numeric',
+      month: 'short',
+    });
+    IN_MIND_DATE_FORMATTERS.set(localeTag, formatter);
+  }
+  return formatter;
+}
 
 function formatInMindNudgeHint(
   item: WorkspaceInMindItem,
@@ -117,12 +133,7 @@ function formatInMindNudgeHint(
         nudgeDate.getDate(),
       ).getTime();
       const diffDays = Math.round((targetMidnight - todayMidnight) / MS_PER_DAY);
-      const dateLabel = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-        day: 'numeric',
-        month: 'short',
-      })
-        .format(nudgeDate)
-        .replace(/\.$/, '');
+      const dateLabel = getInMindDateFormatter(locale).format(nudgeDate).replace(/\.$/, '');
 
       let relativeLabel: string;
       if (diffDays <= 0) {
@@ -164,6 +175,85 @@ function useOptionalRouter(): RouterContextValue | null {
   }
 }
 
+function TaskSubtasksDisclosure({
+  open,
+  isReducedMotion,
+  ariaLabel,
+  children,
+}: {
+  readonly open: boolean;
+  readonly isReducedMotion: boolean;
+  readonly ariaLabel: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [rendered, setRendered] = useState(open);
+  const [isExpanded, setIsExpanded] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      if (!rendered) {
+        setRendered(true);
+        if (isReducedMotion) {
+          setIsExpanded(true);
+        }
+        return undefined;
+      }
+      if (isExpanded) {
+        return undefined;
+      }
+      if (isReducedMotion) {
+        setIsExpanded(true);
+        return undefined;
+      }
+      const frame = window.requestAnimationFrame(() => {
+        setIsExpanded(true);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    if (isExpanded) {
+      setIsExpanded(false);
+    }
+    if (!rendered) {
+      return undefined;
+    }
+    if (isReducedMotion) {
+      setRendered(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+    }, 230);
+    return () => window.clearTimeout(timer);
+  }, [isExpanded, isReducedMotion, open, rendered]);
+
+  if (!rendered) {
+    return null;
+  }
+
+  return (
+    <div
+      className="cedar-task-subtasks-grid"
+      data-open={isExpanded ? 'true' : 'false'}
+      onTransitionEnd={(event) => {
+        if (
+          !open &&
+          event.target === event.currentTarget &&
+          event.propertyName === 'grid-template-rows'
+        ) {
+          setRendered(false);
+        }
+      }}
+    >
+      <div className="cedar-task-subtasks-grid__inner">
+        <ul className="cedar-task-subtasks cedar-task-subtasks--external" aria-label={ariaLabel}>
+          {children}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 type BoardGroupMode = 'status' | 'priority' | 'tag';
 
 interface KanbanColumnSpec {
@@ -181,7 +271,7 @@ interface TaskGroupBucket {
 
 function TasksRouteView(): ReactNode {
   const { t, locale } = useI18n();
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuthState();
   const reduceMotionConfig = useReducedMotionConfig();
   const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
   const userId = user?.id ?? 'local';
@@ -236,9 +326,11 @@ function TasksRouteView(): ReactNode {
   const queryTaskId = router?.query.get('task')?.trim() || null;
   const queryView = router?.query.get('view')?.trim() || null;
   const queryNudgeId = router?.query.get('nudge')?.trim() || null;
+  const queryNew = router?.query.get('new')?.trim() || null;
   const handledTaskQueryRef = useRef<URLSearchParams | null>(null);
   const handledViewQueryRef = useRef<URLSearchParams | null>(null);
   const handledNudgeQueryRef = useRef<URLSearchParams | null>(null);
+  const handledNewQueryRef = useRef<URLSearchParams | null>(null);
 
   const [viewMode, setViewMode] = useState<TasksViewMode>(() =>
     queryView === 'in_mind' || Boolean(queryNudgeId)
@@ -263,6 +355,12 @@ function TasksRouteView(): ReactNode {
           ? createBtnRef.current
           : null;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [hasOpenedDetail, setHasOpenedDetail] = useState(false);
+
+  const openTaskDetail = useCallback((taskId: string) => {
+    setHasOpenedDetail(true);
+    setSelectedTaskId(taskId);
+  }, []);
   const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
   const [sortBy, setSortBy] = useState<TasksSortBy>('recent');
   const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
@@ -304,9 +402,20 @@ function TasksRouteView(): ReactNode {
     }
     if (allTasks.some((item) => item.id === queryTaskId)) {
       handledTaskQueryRef.current = router.query;
-      setSelectedTaskId(queryTaskId);
+      openTaskDetail(queryTaskId);
     }
-  }, [allTasks, queryTaskId, router]);
+  }, [allTasks, openTaskDetail, queryTaskId, router]);
+
+  useEffect(() => {
+    if (!router || queryNew !== '1' || handledNewQueryRef.current === router.query) {
+      return;
+    }
+    handledNewQueryRef.current = router.query;
+    setActiveDock('create');
+    const nextQuery = new URLSearchParams(router.query);
+    nextQuery.delete('new');
+    router.replace('/tasks', nextQuery.size > 0 ? { query: nextQuery } : undefined);
+  }, [queryNew, router]);
 
   useEffect(() => {
     if (!router || !queryNudgeId || handledNudgeQueryRef.current === router.query) {
@@ -909,7 +1018,7 @@ function TasksRouteView(): ReactNode {
     // Motion wrapper (the <article> keeps native HTML5 drag on Board cards):
     // rows fade out on delete while siblings close the gap smoothly without O(N) layoutId snapshots.
     return (
-      <motion.div
+      <m.div
         key={task.id}
         className="cedar-task-motion-wrap"
         {...(isReducedMotion ? {} : morphListItemMotion)}
@@ -954,7 +1063,7 @@ function TasksRouteView(): ReactNode {
                   'cedar-task-card__title-btn',
                   isDone && 'cedar-task-card__title-btn--done',
                 )}
-                onClick={() => setSelectedTaskId(task.id)}
+                onClick={() => openTaskDetail(task.id)}
               >
                 {task.title}
               </button>
@@ -1117,48 +1226,26 @@ function TasksRouteView(): ReactNode {
           ) : null}
         </article>
 
-        <AnimatePresence initial={false}>
-          {showSubtaskTree && hasSubtasks && isSubtasksExpanded ? (
-            <motion.ul
-              key="subtasks"
-              className="cedar-task-subtasks cedar-task-subtasks--external"
-              aria-label={copy.toggleSubtasks}
-              initial={isReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
-              animate={
-                isReducedMotion
-                  ? { opacity: 1, transition: { duration: 0.1 } }
-                  : {
-                      height: 'auto',
-                      opacity: 1,
-                      transition: { duration: 0.24, ease: liquidMorphEase },
-                    }
-              }
-              exit={
-                isReducedMotion
-                  ? { opacity: 0, transition: { duration: 0.08 } }
-                  : {
-                      height: 0,
-                      opacity: 0,
-                      transition: { duration: 0.18, ease: [0.4, 0, 1, 1] },
-                    }
-              }
-              style={{ overflow: 'hidden' }}
-            >
-              {task.subtasks.map((sub) => (
-                <li key={sub.id} className="cedar-task-subtasks__item">
-                  <Checkbox
-                    checked={sub.completed}
-                    strikethroughOnChecked
-                    onCheckedChange={() => toggleSubtask(task.id, sub.id)}
-                    label={sub.title}
-                    className="cedar-task-subtasks__checkbox"
-                  />
-                </li>
-              ))}
-            </motion.ul>
-          ) : null}
-        </AnimatePresence>
-      </motion.div>
+        {showSubtaskTree && hasSubtasks ? (
+          <TaskSubtasksDisclosure
+            open={isSubtasksExpanded}
+            isReducedMotion={isReducedMotion}
+            ariaLabel={copy.toggleSubtasks}
+          >
+            {task.subtasks.map((sub) => (
+              <li key={sub.id} className="cedar-task-subtasks__item">
+                <Checkbox
+                  checked={sub.completed}
+                  strikethroughOnChecked
+                  onCheckedChange={() => toggleSubtask(task.id, sub.id)}
+                  label={sub.title}
+                  className="cedar-task-subtasks__checkbox"
+                />
+              </li>
+            ))}
+          </TaskSubtasksDisclosure>
+        ) : null}
+      </m.div>
     );
   };
 
@@ -1292,7 +1379,7 @@ function TasksRouteView(): ReactNode {
 
         <div className="cedar-tasks-layout__content cedar-scroll-contain">
           {viewMode === 'in_mind' ? (
-            <motion.div
+            <m.div
               key="view-in-mind"
               className="cedar-in-mind-view"
               data-testid="tasks-in-mind-view"
@@ -1353,7 +1440,7 @@ function TasksRouteView(): ReactNode {
                       const isHighlighted = highlightedInMindId === item.id;
 
                       return (
-                        <motion.li
+                        <m.li
                           key={item.id}
                           className="cedar-task-motion-wrap"
                           {...(isReducedMotion ? {} : morphListItemMotion)}
@@ -1423,75 +1510,113 @@ function TasksRouteView(): ReactNode {
                               </button>
                             </div>
                           </article>
-                        </motion.li>
+                        </m.li>
                       );
                     })}
                   </AnimatePresence>
                 </ul>
               )}
-            </motion.div>
+            </m.div>
           ) : viewMode === 'board' ? (
-            <motion.div
-              key="view-board"
-              className={cn(
-                'cedar-kanban-grid',
-                kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
-              )}
-              data-testid="tasks-kanban-board"
-              initial={isReducedMotion ? { opacity: 0 } : { opacity: 0.6 }}
-              animate={{
-                opacity: 1,
-                transition: { duration: isReducedMotion ? 0.1 : 0.2, ease: liquidMorphEase },
-              }}
-            >
-              {kanbanColumns.map((col, colIdx) => {
-                const colStyle: StaggerStyle = { '--stagger-index': colIdx };
+            tasks.length === 0 ? (
+              <div
+                className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in"
+                data-testid="tasks-kanban-board"
+              >
+                <span className="cedar-quiet-empty__icon cedar-spring-pop" aria-hidden="true">
+                  <ListChecks size={40} strokeWidth={1.5} />
+                </span>
+                <p className="cedar-quiet-empty__title">{t('tasks.emptyTitle')}</p>
+                <p className="cedar-quiet-empty__body">{t('tasks.emptyBody')}</p>
+                <button
+                  type="button"
+                  style={{ '--stagger-index': 2 } as StaggerStyle}
+                  className="cedar-quiet-empty__cta cedar-spring-pop cedar-pressable"
+                  onClick={() => setActiveDock('create')}
+                >
+                  <span>{copy.createFirstTask}</span>
+                </button>
+              </div>
+            ) : filteredTasks.length === 0 ? (
+              <div
+                className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in"
+                data-testid="tasks-kanban-board"
+              >
+                <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                  <ListFilter size={34} strokeWidth={1.5} />
+                </span>
+                <p className="cedar-quiet-empty__title">{copy.emptyFiltered}</p>
+                <button
+                  type="button"
+                  className="cedar-quiet-empty__cta cedar-pressable"
+                  onClick={resetFilters}
+                >
+                  {copy.resetFilters}
+                </button>
+              </div>
+            ) : (
+              <m.div
+                key="view-board"
+                className={cn(
+                  'cedar-kanban-grid',
+                  kanbanColumns.length >= 4 && 'cedar-kanban-grid--four',
+                )}
+                data-testid="tasks-kanban-board"
+                initial={isReducedMotion ? { opacity: 0 } : { opacity: 0.6 }}
+                animate={{
+                  opacity: 1,
+                  transition: { duration: isReducedMotion ? 0.1 : 0.2, ease: liquidMorphEase },
+                }}
+              >
+                {kanbanColumns.map((col, colIdx) => {
+                  const colStyle: StaggerStyle = { '--stagger-index': colIdx };
 
-                return (
-                  <section
-                    key={col.key}
-                    aria-label={col.label}
-                    style={colStyle}
-                    data-drag-over={dragOverCol === col.key ? 'true' : undefined}
-                    className="cedar-kanban-col cedar-flow-in"
-                    onDragOver={(event) => {
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = 'move';
-                      if (dragOverCol !== col.key) {
-                        setDragOverCol(col.key);
-                      }
-                    }}
-                    onDragLeave={(event) => {
-                      if (
-                        dragOverCol === col.key &&
-                        !event.currentTarget.contains(event.relatedTarget as Node | null)
-                      ) {
-                        setDragOverCol(null);
-                      }
-                    }}
-                    onDrop={(event) => handleDropOnColumn(event, col.key)}
-                  >
-                    <header className="cedar-kanban-col__header">
-                      <div className="cedar-kanban-col__title-wrap">
-                        <h2 className="cedar-kanban-col__title">{col.label}</h2>
+                  return (
+                    <section
+                      key={col.key}
+                      aria-label={col.label}
+                      style={colStyle}
+                      data-drag-over={dragOverCol === col.key ? 'true' : undefined}
+                      className="cedar-kanban-col cedar-flow-in"
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        if (dragOverCol !== col.key) {
+                          setDragOverCol(col.key);
+                        }
+                      }}
+                      onDragLeave={(event) => {
+                        if (
+                          dragOverCol === col.key &&
+                          !event.currentTarget.contains(event.relatedTarget as Node | null)
+                        ) {
+                          setDragOverCol(null);
+                        }
+                      }}
+                      onDrop={(event) => handleDropOnColumn(event, col.key)}
+                    >
+                      <header className="cedar-kanban-col__header">
+                        <div className="cedar-kanban-col__title-wrap">
+                          <h2 className="cedar-kanban-col__title">{col.label}</h2>
+                        </div>
+                        <span className="cedar-kanban-col__count cedar-tabular">
+                          {col.tasks.length}
+                        </span>
+                      </header>
+
+                      <div className="cedar-kanban-col__cards">
+                        <AnimatePresence initial={false}>
+                          {col.tasks.map((task) => renderCleanTaskRow(task, false))}
+                        </AnimatePresence>
+                        <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
                       </div>
-                      <span className="cedar-kanban-col__count cedar-tabular">
-                        {col.tasks.length}
-                      </span>
-                    </header>
-
-                    <div className="cedar-kanban-col__cards">
-                      <AnimatePresence initial={false}>
-                        {col.tasks.map((task) => renderCleanTaskRow(task, false))}
-                      </AnimatePresence>
-                      <div className="cedar-kanban-dropzone">{copy.dropzone}</div>
-                    </div>
-                  </section>
-                );
-              })}
-            </motion.div>
+                    </section>
+                  );
+                })}
+              </m.div>
+            )
           ) : (
-            <motion.div
+            <m.div
               key="view-list"
               className="cedar-tasks-list-clean"
               data-testid="tasks-list-view"
@@ -1580,7 +1705,7 @@ function TasksRouteView(): ReactNode {
                   ))}
                 </div>
               )}
-            </motion.div>
+            </m.div>
           )}
         </div>
 
@@ -1620,7 +1745,7 @@ function TasksRouteView(): ReactNode {
         </LiquidMorphOverlay>
       </div>
 
-      {selectedTask !== null ? (
+      {hasOpenedDetail ? (
         <Suspense fallback={null}>
           <LazyTaskDetailModal
             task={selectedTask}

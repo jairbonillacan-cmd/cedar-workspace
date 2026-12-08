@@ -1,4 +1,3 @@
-import { Button } from '@cedar/ui';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import './ErrorBoundary.css';
@@ -121,19 +120,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <p className="cedar-error-boundary__body">{chunkFailure ? copy.chunkBody : copy.body}</p>
           <div className="cedar-error-boundary__actions">
             {!chunkFailure ? (
-              <Button type="button" variant="secondary" size="md" onClick={this.handleRetry}>
+              <button
+                type="button"
+                className="cedar-error-boundary__btn cedar-error-boundary__btn--secondary"
+                onClick={this.handleRetry}
+              >
                 {copy.retry}
-              </Button>
+              </button>
             ) : null}
-            <Button
+            <button
               type="button"
-              variant="primary"
-              size="md"
-              leftIcon={<RotateCcw size={15} strokeWidth={1.5} aria-hidden="true" />}
+              className="cedar-error-boundary__btn cedar-error-boundary__btn--primary"
               onClick={this.handleReload}
             >
-              {copy.reload}
-            </Button>
+              <RotateCcw size={15} strokeWidth={1.5} aria-hidden="true" />
+              <span>{copy.reload}</span>
+            </button>
           </div>
         </section>
       </div>

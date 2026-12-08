@@ -14,6 +14,7 @@ import { createNotesService } from '../src/modules/notes';
 import {
   MAX_PUSH_SUBSCRIPTIONS_PER_USER,
   createNotificationsService,
+  isAllowedProductionPushHost,
   sendWebPushNotification,
 } from '../src/modules/notifications';
 import { createTasksService } from '../src/modules/tasks';
@@ -177,6 +178,66 @@ describe('API Security & Workers Production Hardening Regressions', () => {
         endpoint: 'https://fcm.googleapis.com/fcm/send/device-overflow',
       }),
     ).rejects.toThrow(/Maximum of 15 active push subscriptions/i);
+
+    // Unset APP_ENV and non-development APP_ENV must fail CLOSED on both registration & delivery
+    expect(isAllowedProductionPushHost('fcm.googleapis.com')).toBe(true);
+    expect(isAllowedProductionPushHost('push.services.mozilla.com')).toBe(true);
+    expect(isAllowedProductionPushHost('updates.push.services.mozilla.com')).toBe(true);
+    expect(isAllowedProductionPushHost('web.push.apple.com')).toBe(true);
+    expect(isAllowedProductionPushHost('wns2-bl2p.notify.windows.com')).toBe(true);
+    expect(isAllowedProductionPushHost('attacker-tarpit.example')).toBe(false);
+
+    const unsetEnvService = createNotificationsService({
+      d1: db,
+      apiUrl: 'https://tasks.devand.net',
+      webUrl: 'https://tasks.devand.net',
+    });
+    await expect(
+      unsetEnvService.registerPushSubscription('user-push-sec', {
+        channelType: 'web_push',
+        endpoint: 'https://attacker-tarpit.example/hook',
+      }),
+    ).rejects.toThrow(/supported Web Push provider/i);
+
+    const stagingService = createNotificationsService({
+      d1: db,
+      appEnv: 'staging',
+      apiUrl: 'https://tasks.devand.net',
+      webUrl: 'https://tasks.devand.net',
+    });
+    await expect(
+      stagingService.registerPushSubscription('user-push-sec', {
+        channelType: 'web_push',
+        endpoint: 'https://attacker-tarpit.example/hook',
+      }),
+    ).rejects.toThrow(/supported Web Push provider/i);
+
+    // Defense-in-depth: sendWebPushNotification also blocks non-allowlisted hosts when appEnv is unset or non-dev
+    const blockedSendFetch = vi.fn();
+    const blockedUnsetEnvSend = await sendWebPushNotification({
+      endpoint: 'https://attacker-tarpit.example/hook',
+      payload: '{}',
+      vapidPublicKey: 'test-pub',
+      vapidPrivateKey: 'test-priv',
+      vapidSubject: 'mailto:test@cedar.local',
+      fetch: blockedSendFetch,
+    });
+    expect(blockedUnsetEnvSend.ok).toBe(false);
+    expect(blockedUnsetEnvSend.error).toMatch(/supported Web Push provider/i);
+    expect(blockedSendFetch).not.toHaveBeenCalled();
+
+    const blockedStagingSend = await sendWebPushNotification({
+      endpoint: 'https://attacker-tarpit.example/hook',
+      payload: '{}',
+      vapidPublicKey: 'test-pub',
+      vapidPrivateKey: 'test-priv',
+      vapidSubject: 'mailto:test@cedar.local',
+      appEnv: 'staging',
+      fetch: blockedSendFetch,
+    });
+    expect(blockedStagingSend.ok).toBe(false);
+    expect(blockedStagingSend.error).toMatch(/supported Web Push provider/i);
+    expect(blockedSendFetch).not.toHaveBeenCalled();
   });
 
   it('validates canonical MIME types and rejects arbitrary parameters on images/PDFs', () => {

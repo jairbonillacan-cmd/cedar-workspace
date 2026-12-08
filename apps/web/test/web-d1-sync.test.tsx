@@ -791,6 +791,81 @@ describe('useWorkspaceTasks D1 sync and guest fallback', () => {
     expect(readStoredWorkspaceTasks('local')).toHaveLength(1);
     expect(readStoredWorkspaceTasks('local')[0]?.title).toBe('Offline guest task');
   });
+
+  it('paginates tasks across multiple pages via nextCursor, tags hydration sync events with sourceId, and preserves cleared priority', async () => {
+    const mock = createMockApiClient(true);
+    mock.tasksList.mockImplementation(
+      async (params?: { includeArchived?: boolean; limit?: number; cursor?: string }) => {
+        if (!params?.cursor) {
+          return {
+            tasks: [makeApiTask({ id: 'srv-task-p1', title: 'Page 1 task', priority: 'high' })],
+            nextCursor: 'cursor-page-2',
+            hasMore: true,
+          };
+        }
+        return {
+          tasks: [
+            makeApiTask({ id: 'srv-task-p2', title: 'Page 2 task', priority: 'low', subtasks: [] }),
+          ],
+          nextCursor: null,
+          hasMore: false,
+        };
+      },
+    );
+
+    const syncEventSourceIds: Array<symbol | undefined> = [];
+    const onTaskSync = (event: Event) => {
+      syncEventSourceIds.push((event as CustomEvent<{ sourceId?: symbol }>).detail?.sourceId);
+    };
+    window.addEventListener('cedar-workspace-tasks-updated', onTaskSync);
+
+    let latestTasks: readonly WorkspaceTaskItem[] = [];
+    let updateTaskFn: ((id: string, patch: { priority?: null }) => void) | null = null;
+
+    function PaginatedTasksHarness(): ReactNode {
+      const auth = useOptionalAuth();
+      const userId = auth?.user?.id ?? 'local';
+      const hook = useWorkspaceTasks(userId);
+      latestTasks = hook.tasks;
+      updateTaskFn = hook.updateTask;
+
+      return (
+        <div>
+          <span data-testid="paged-count">{hook.tasks.length}</span>
+          <span data-testid="paged-p1-priority">
+            {hook.tasks.find((t) => t.id === 'srv-task-p1')?.priority ?? 'none'}
+          </span>
+        </div>
+      );
+    }
+
+    try {
+      renderWithAuth(mock.apiClient, <PaginatedTasksHarness />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('paged-count')).toHaveTextContent('2');
+      });
+
+      expect(mock.tasksList).toHaveBeenNthCalledWith(1, { includeArchived: true, limit: 100 });
+      expect(mock.tasksList).toHaveBeenNthCalledWith(2, {
+        includeArchived: true,
+        limit: 100,
+        cursor: 'cursor-page-2',
+      });
+      expect(latestTasks.map((t) => t.id)).toEqual(['srv-task-p1', 'srv-task-p2']);
+      expect(syncEventSourceIds.length).toBeGreaterThanOrEqual(1);
+      expect(typeof syncEventSourceIds[0]).toBe('symbol');
+
+      // Clearing priority to null stays null locally without firing an invalid PATCH that reverts it
+      act(() => {
+        updateTaskFn?.('srv-task-p1', { priority: null });
+      });
+      expect(screen.getByTestId('paged-p1-priority')).toHaveTextContent('none');
+      expect(mock.tasksUpdate).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('cedar-workspace-tasks-updated', onTaskSync);
+    }
+  });
 });
 
 describe('useWorkspaceEvents D1 sync and guest fallback', () => {
@@ -993,6 +1068,12 @@ describe('useInMindItems D1 sync and guest fallback', () => {
     };
     window.addEventListener(LIVE_HINT_EVENT_NAME, onLiveHint);
 
+    const inMindSyncSourceIds: Array<symbol | undefined> = [];
+    const onInMindHydrateSync = (event: Event) => {
+      inMindSyncSourceIds.push((event as CustomEvent<{ sourceId?: symbol }>).detail?.sourceId);
+    };
+    window.addEventListener(IN_MIND_SYNC_EVENT, onInMindHydrateSync);
+
     function InMindHarness(): ReactNode {
       const auth = useOptionalAuth();
       const userId = auth?.user?.id ?? 'local';
@@ -1044,6 +1125,8 @@ describe('useInMindItems D1 sync and guest fallback', () => {
         expect(mock.inMindList).toHaveBeenCalledWith({ status: 'open' });
         expect(screen.getByTestId('inmind-count')).toHaveTextContent('3');
       });
+      expect(inMindSyncSourceIds.length).toBeGreaterThanOrEqual(1);
+      expect(typeof inMindSyncSourceIds[0]).toBe('symbol');
 
       // Optimistic create + server ID reconciliation
       fireEvent.click(screen.getByText('add-inmind'));
@@ -1116,6 +1199,7 @@ describe('useInMindItems D1 sync and guest fallback', () => {
       });
     } finally {
       window.removeEventListener(LIVE_HINT_EVENT_NAME, onLiveHint);
+      window.removeEventListener(IN_MIND_SYNC_EVENT, onInMindHydrateSync);
     }
   });
 

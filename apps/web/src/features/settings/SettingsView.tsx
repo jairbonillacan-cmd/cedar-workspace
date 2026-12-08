@@ -65,7 +65,7 @@ import {
   useState,
 } from 'react';
 import { AppearancePopover } from '../../components/AppearancePopover';
-import { useAuth } from '../../lib/auth-context';
+import { useAuthState, useCredits } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useApiClient } from '../../lib/clients';
 import { readDefaultAiPreference, writeDefaultAiPreference } from '../../lib/default-ai';
 import { useI18n } from '../../lib/i18n';
@@ -256,6 +256,8 @@ interface SettingsLocalCopy {
   readonly quietHoursIncompleteError: string;
   readonly morningDigestTitle: string;
   readonly morningDigestDescription: string;
+  readonly morningDigestSavedOn: string;
+  readonly morningDigestSavedOff: string;
   readonly timezoneLabel: string;
   readonly useLocalTimezone: string;
   readonly saveNotificationPrefsButton: string;
@@ -381,6 +383,8 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     morningDigestTitle: 'Resumen matutino',
     morningDigestDescription:
       'Recibe un resumen diario por correo con tus tareas y eventos programados.',
+    morningDigestSavedOn: 'Resumen matutino activado.',
+    morningDigestSavedOff: 'Resumen matutino desactivado.',
     timezoneLabel: 'Zona horaria',
     useLocalTimezone: 'Usar zona local',
     saveNotificationPrefsButton: 'Guardar preferencias',
@@ -497,6 +501,8 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     quietHoursIncompleteError: 'Set both a start and end time for Quiet hours.',
     morningDigestTitle: 'Morning digest',
     morningDigestDescription: 'Receive a daily email digest with your scheduled tasks and events.',
+    morningDigestSavedOn: 'Morning digest enabled.',
+    morningDigestSavedOff: 'Morning digest disabled.',
     timezoneLabel: 'Timezone',
     useLocalTimezone: 'Use local timezone',
     saveNotificationPrefsButton: 'Save preferences',
@@ -710,7 +716,8 @@ export function SettingsView({
 }: SettingsViewProps): ReactNode {
   const { mode, setMode } = useTheme();
   const { locale, setLocale, supportedLocales, t } = useI18n();
-  const { user, credits, status, isLoading: isAuthLoading, refreshCredits, signOut } = useAuth();
+  const { user, status, isLoading: isAuthLoading, refreshCredits, signOut } = useAuthState();
+  const credits = useCredits();
   const apiClient = useApiClient();
   const { query, replace } = useRouter();
   const isCompactViewport = useIsCompactViewport();
@@ -786,6 +793,8 @@ export function SettingsView({
   const [isSavingNotifPrefs, setIsSavingNotifPrefs] = useState(false);
   const [notifPrefsNotice, setNotifPrefsNotice] = useState<string | null>(null);
   const [notifPrefsError, setNotifPrefsError] = useState<string | null>(null);
+  const [morningDigestNotice, setMorningDigestNotice] = useState<string | null>(null);
+  const [morningDigestError, setMorningDigestError] = useState<string | null>(null);
 
   // Account export & cascade deletion state
   const [isExportingData, setIsExportingData] = useState(false);
@@ -797,6 +806,7 @@ export function SettingsView({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const morningDigestSeqRef = useRef(0);
   const ensuredSummaryRef = useRef(false);
   const ledgerTableRef = useRef<HTMLTableElement | null>(null);
   const tRef = useRef(t);
@@ -1006,6 +1016,8 @@ export function SettingsView({
       setPushSubscriptions([]);
       setServerNotifPrefs(null);
       setBrowserPushEndpoint(null);
+      setMorningDigestNotice(null);
+      setMorningDigestError(null);
       return;
     }
     if (status === 'authenticated') {
@@ -1237,6 +1249,48 @@ export function SettingsView({
     }
   }, [apiClient, browserPushEndpoint, copy.pushDisabledNotice, isUpdatingPush, pushSubscriptions]);
 
+  const handleToggleMorningDigest = useCallback(
+    async (checked: boolean) => {
+      const rollbackValue =
+        serverNotifPrefs?.morningDigestEmailEnabled ?? morningDigestEmailEnabled;
+      const requestSeq = morningDigestSeqRef.current + 1;
+      morningDigestSeqRef.current = requestSeq;
+
+      setMorningDigestEmailEnabled(checked);
+      setMorningDigestError(null);
+      setMorningDigestNotice(null);
+
+      try {
+        const updated = await apiClient.notifications.updatePreferences({
+          morningDigestEmailEnabled: checked,
+        });
+        if (!mountedRef.current || morningDigestSeqRef.current !== requestSeq) {
+          return;
+        }
+        setServerNotifPrefs(updated);
+        setMorningDigestEmailEnabled(updated.morningDigestEmailEnabled);
+        setMorningDigestNotice(
+          updated.morningDigestEmailEnabled
+            ? copy.morningDigestSavedOn
+            : copy.morningDigestSavedOff,
+        );
+      } catch (error) {
+        if (!mountedRef.current || morningDigestSeqRef.current !== requestSeq) {
+          return;
+        }
+        setMorningDigestEmailEnabled(rollbackValue);
+        setMorningDigestError(mapApiErrorMessage(error, tRef.current));
+      }
+    },
+    [
+      apiClient,
+      copy.morningDigestSavedOff,
+      copy.morningDigestSavedOn,
+      morningDigestEmailEnabled,
+      serverNotifPrefs,
+    ],
+  );
+
   const handleSaveNotificationPreferences = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
@@ -1431,22 +1485,22 @@ export function SettingsView({
         value: 'account',
         label: t('settings.account'),
         icon: <User size={16} strokeWidth={1.5} />,
-        panelId: `${tabIdPrefix}-panel-account`,
+        panelId: activeTab === 'account' ? `${tabIdPrefix}-panel-account` : undefined,
       },
       {
         value: 'credits',
         label: t('settings.usageAndCredits'),
         icon: <Gauge size={16} strokeWidth={1.5} />,
-        panelId: `${tabIdPrefix}-panel-credits`,
+        panelId: activeTab === 'credits' ? `${tabIdPrefix}-panel-credits` : undefined,
       },
       {
         value: 'preferences',
         label: copy.preferencesTab,
         icon: <SlidersHorizontal size={16} strokeWidth={1.5} />,
-        panelId: `${tabIdPrefix}-panel-preferences`,
+        panelId: activeTab === 'preferences' ? `${tabIdPrefix}-panel-preferences` : undefined,
       },
     ],
-    [t, copy.preferencesTab, tabIdPrefix],
+    [activeTab, t, copy.preferencesTab, tabIdPrefix],
   );
 
   const themeOptions = useMemo<readonly SegmentedTabOption<ThemeMode>[]>(
@@ -1523,26 +1577,14 @@ export function SettingsView({
     const normalizedCurrentEnd = quietHoursEnd.trim() || null;
     const effectiveTimezone = notifTimezone || browserTimezone;
     if (serverNotifPrefs === null) {
-      return (
-        normalizedCurrentStart !== null ||
-        normalizedCurrentEnd !== null ||
-        morningDigestEmailEnabled
-      );
+      return normalizedCurrentStart !== null || normalizedCurrentEnd !== null;
     }
     return (
       normalizedCurrentStart !== (serverNotifPrefs.quietHoursStart ?? null) ||
       normalizedCurrentEnd !== (serverNotifPrefs.quietHoursEnd ?? null) ||
-      morningDigestEmailEnabled !== serverNotifPrefs.morningDigestEmailEnabled ||
       effectiveTimezone !== (serverNotifPrefs.timezone || browserTimezone)
     );
-  }, [
-    browserTimezone,
-    morningDigestEmailEnabled,
-    notifTimezone,
-    quietHoursEnd,
-    quietHoursStart,
-    serverNotifPrefs,
-  ]);
+  }, [browserTimezone, notifTimezone, quietHoursEnd, quietHoursStart, serverNotifPrefs]);
 
   const visibleCalendarConnections = useMemo(
     () => calendarConnections.filter((conn) => conn.status !== 'disconnected'),
@@ -2057,6 +2099,7 @@ export function SettingsView({
                   </div>
                   <SegmentedTabs
                     aria-label={copy.aiSyncModeTitle}
+                    mode="radiogroup"
                     options={aiSyncModeOptions}
                     value={aiSyncMode}
                     onValueChange={handleAiSyncModeChange}
@@ -2074,6 +2117,7 @@ export function SettingsView({
                   </div>
                   <SegmentedTabs
                     aria-label={t('settings.language')}
+                    mode="radiogroup"
                     options={localeOptions}
                     value={locale}
                     onValueChange={setLocale}
@@ -2112,6 +2156,7 @@ export function SettingsView({
                 <div className="cedar-settings__theme-bar">
                   <SegmentedTabs
                     aria-label={t('settings.appearance')}
+                    mode="radiogroup"
                     options={themeOptions}
                     value={mode}
                     onValueChange={setMode}
@@ -2463,10 +2508,32 @@ export function SettingsView({
                       description={copy.morningDigestDescription}
                       checked={morningDigestEmailEnabled}
                       onCheckedChange={(checked) => {
-                        setMorningDigestEmailEnabled(checked);
-                        setNotifPrefsNotice(null);
+                        void handleToggleMorningDigest(checked);
                       }}
                     />
+
+                    {morningDigestNotice !== null ? (
+                      <output
+                        className="cedar-settings__status-banner cedar-settings__status-banner--success"
+                        data-testid="morning-digest-notice"
+                      >
+                        <CheckCircle2 size={15} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{morningDigestNotice}</span>
+                      </output>
+                    ) : null}
+
+                    {morningDigestError !== null ? (
+                      <div
+                        role="alert"
+                        className="cedar-settings__error-box"
+                        data-testid="morning-digest-error"
+                      >
+                        <span className="cedar-settings__error-copy">
+                          <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                          <span>{morningDigestError}</span>
+                        </span>
+                      </div>
+                    ) : null}
 
                     <div className="cedar-settings__notif-divider" />
 

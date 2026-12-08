@@ -59,6 +59,8 @@ export interface UseWorkspaceEventsResult {
 
 const EVENTS_STORAGE_PREFIX = 'cedar-workspace-events-v1';
 const EVENTS_SYNC_EVENT = 'cedar-workspace-events-updated';
+const HYDRATION_WINDOW_DAYS = 180;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const VALID_MINUTES: readonly CalendarEventMinute[] = [0, 15, 30, 45];
 const VALID_TONES: readonly CalendarEventTone[] = [
@@ -71,6 +73,14 @@ const VALID_TONES: readonly CalendarEventTone[] = [
 
 function buildEventsStorageKey(userId: string): string {
   return `${EVENTS_STORAGE_PREFIX}:${userId || 'local'}`;
+}
+
+function buildHydrationWindow(now = new Date()): { readonly from: string; readonly to: string } {
+  const centerMs = now.getTime();
+  return {
+    from: new Date(centerMs - HYDRATION_WINDOW_DAYS * MS_PER_DAY).toISOString(),
+    to: new Date(centerMs + HYDRATION_WINDOW_DAYS * MS_PER_DAY).toISOString(),
+  };
 }
 
 export function generateEventId(prefix = 'evt'): string {
@@ -557,7 +567,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       const requestEpoch = mutationEpochRef.current;
 
       try {
-        const response = await apiClient.calendar.listEvents();
+        const response = await apiClient.calendar.listEvents(buildHydrationWindow());
         if (
           isCancelled?.() ||
           !mountedRef.current ||

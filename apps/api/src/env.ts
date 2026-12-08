@@ -40,6 +40,7 @@ export interface AppVariables {
   userId?: string;
   userEmail?: string;
   sessionId?: string;
+  sessionExpiresAt?: string;
 }
 
 export interface AppContextEnv {

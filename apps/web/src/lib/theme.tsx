@@ -268,9 +268,13 @@ function upsertMetaTag(doc: Document, name: string, content: string): void {
   if (!meta) {
     meta = doc.createElement('meta');
     meta.name = name;
+    meta.content = content;
     doc.head.appendChild(meta);
+    return;
   }
-  meta.content = content;
+  if (meta.content !== content) {
+    meta.content = content;
+  }
 }
 
 export function applyThemeToDocument(
@@ -289,7 +293,9 @@ export function applyThemeToDocument(
     root.setAttribute('data-theme-switching', '');
   }
 
-  root.dataset.theme = resolvedTheme;
+  if (root.dataset.theme !== resolvedTheme) {
+    root.dataset.theme = resolvedTheme;
+  }
   upsertMetaTag(doc, 'theme-color', THEME_COLORS[resolvedTheme]);
   upsertMetaTag(doc, 'color-scheme', mode === 'system' ? 'light dark' : resolvedTheme);
   upsertMetaTag(
@@ -312,7 +318,9 @@ export function applyPaletteToDocument(
   if (!doc) {
     return;
   }
-  doc.documentElement.dataset.palette = palette;
+  if (doc.documentElement.dataset.palette !== palette) {
+    doc.documentElement.dataset.palette = palette;
+  }
 }
 
 export function applyNavStyleToDocument(
@@ -322,7 +330,9 @@ export function applyNavStyleToDocument(
   if (!doc) {
     return;
   }
-  doc.documentElement.dataset.navStyle = navStyle;
+  if (doc.documentElement.dataset.navStyle !== navStyle) {
+    doc.documentElement.dataset.navStyle = navStyle;
+  }
 }
 
 export function applyWorkspacePrefsToDocument(
@@ -338,12 +348,20 @@ export function applyWorkspacePrefsToDocument(
     return;
   }
   const root = doc.documentElement;
-  root.dataset.textScale = prefs.textScale;
-  root.dataset.editorWidth = prefs.editorWidth;
-  root.dataset.taskDensity = prefs.taskDensity;
+  if (root.dataset.textScale !== prefs.textScale) {
+    root.dataset.textScale = prefs.textScale;
+  }
+  if (root.dataset.editorWidth !== prefs.editorWidth) {
+    root.dataset.editorWidth = prefs.editorWidth;
+  }
+  if (root.dataset.taskDensity !== prefs.taskDensity) {
+    root.dataset.taskDensity = prefs.taskDensity;
+  }
   if (prefs.reduceMotion) {
-    root.dataset.reduceMotion = 'true';
-  } else {
+    if (root.dataset.reduceMotion !== 'true') {
+      root.dataset.reduceMotion = 'true';
+    }
+  } else if (root.dataset.reduceMotion !== undefined) {
     delete root.dataset.reduceMotion;
   }
 }

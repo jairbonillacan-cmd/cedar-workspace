@@ -13,8 +13,15 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { type CSSProperties, type ReactNode, useCallback, useMemo, useRef } from 'react';
+import * as m from 'motion/react-m';
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import { useI18n } from '../lib/i18n';
 import {
   CEDAR_PALETTES,
@@ -133,6 +140,7 @@ export interface AppearancePopoverProps {
   readonly onOpenChange?: (open: boolean) => void;
   readonly trigger?: ReactNode;
   readonly anchor?: ReactNode;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
   readonly side?: 'top' | 'bottom';
   readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
@@ -148,6 +156,7 @@ export function AppearancePopover({
   onOpenChange,
   trigger,
   anchor,
+  anchorRef: externalAnchorRef,
   side = 'top',
   align = 'start',
   sideOffset = 10,
@@ -175,7 +184,8 @@ export function AppearancePopover({
   } = useTheme();
 
   const copy = APPEARANCE_COPY[locale];
-  const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const internalAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const resolvedAnchorRef = externalAnchorRef ?? internalAnchorRef;
   const isOpen = open ?? false;
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -259,28 +269,30 @@ export function AppearancePopover({
 
   return (
     <>
-      <span ref={anchorRef} className="cedar-morph-anchor">
-        {trigger ? withToggleTrigger(trigger, isOpen, handleOpenChange, 'dialog') : anchor}
-      </span>
+      {externalAnchorRef === undefined && (trigger !== undefined || anchor !== undefined) ? (
+        <span ref={internalAnchorRef} className="cedar-morph-anchor">
+          {trigger ? withToggleTrigger(trigger, isOpen, handleOpenChange, 'dialog') : anchor}
+        </span>
+      ) : null}
 
       <MorphLayer
         open={isOpen}
         onOpenChange={handleOpenChange}
-        anchorRef={anchorRef}
+        anchorRef={resolvedAnchorRef}
         side={side}
         align={align}
         offset={sideOffset}
         overlapTrigger={overlapTrigger}
         label={t('settings.appearance')}
       >
-        <motion.div
+        <m.div
           layoutId={morphId}
           className={cn('cedar-morph-surface cedar-appearance', className)}
           style={{ borderRadius: 36 }}
           {...morphSurfaceMotion}
         >
-          <motion.div layout="position" className="cedar-appearance__body" {...morphStaggerProps}>
-            <motion.header className="cedar-appearance__header" variants={morphStaggerChild}>
+          <m.div layout="position" className="cedar-appearance__body" {...morphStaggerProps}>
+            <m.header className="cedar-appearance__header" variants={morphStaggerChild}>
               <div className="cedar-appearance__title-group">
                 {onBack ? (
                   <button
@@ -308,10 +320,10 @@ export function AppearancePopover({
                   <X size={16} strokeWidth={1.7} aria-hidden="true" />
                 </button>
               ) : null}
-            </motion.header>
+            </m.header>
 
             {/* ── Living 3D Color Palette Orbs ────────────────────── */}
-            <motion.fieldset
+            <m.fieldset
               className="cedar-appearance__orb-grid"
               aria-label={copy.paletteGroupLabel}
               variants={morphStaggerChild}
@@ -341,12 +353,13 @@ export function AppearancePopover({
                   </button>
                 );
               })}
-            </motion.fieldset>
+            </m.fieldset>
 
             {/* ── Light / Dark / System Mode ──────────────────────── */}
-            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+            <m.div className="cedar-appearance__section" variants={morphStaggerChild}>
               <SegmentedTabs
                 aria-label={copy.themeGroupLabel}
+                mode="radiogroup"
                 options={themeOptions}
                 value={mode}
                 onValueChange={setMode}
@@ -354,10 +367,13 @@ export function AppearancePopover({
                 fullWidth
                 className="cedar-appearance__theme-tabs"
               />
-            </motion.div>
+            </m.div>
 
-            {/* ── Navigation Style Picker (elastic pill morph) ────── */}
-            <motion.div className="cedar-appearance__section" variants={morphStaggerChild}>
+            {/* ── Navigation Style Picker (desktop-only) ──────────── */}
+            <m.div
+              className="cedar-appearance__section cedar-appearance__section--desktop-only"
+              variants={morphStaggerChild}
+            >
               <p className="cedar-appearance__section-label">{copy.navStyleHeading}</p>
               <fieldset className="cedar-appearance__nav-grid" aria-label={copy.navStyleHeading}>
                 {navStyleOptions.map((option) => {
@@ -377,10 +393,10 @@ export function AppearancePopover({
                   );
                 })}
               </fieldset>
-            </motion.div>
+            </m.div>
 
             {/* ── Functional Workspace Preferences ────────────────── */}
-            <motion.div className="cedar-appearance__prefs" variants={morphStaggerChild}>
+            <m.div className="cedar-appearance__prefs" variants={morphStaggerChild}>
               <div className="cedar-appearance__section">
                 <p className="cedar-appearance__section-label">
                   <Type size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -410,7 +426,7 @@ export function AppearancePopover({
               </div>
 
               <div className="cedar-appearance__prefs-two">
-                <div className="cedar-appearance__section">
+                <div className="cedar-appearance__section cedar-appearance__section--desktop-only">
                   <p className="cedar-appearance__section-label">
                     <Maximize2 size={12} strokeWidth={1.5} aria-hidden="true" />
                     <span>{copy.editorWidthHeading}</span>
@@ -467,9 +483,9 @@ export function AppearancePopover({
                   </fieldset>
                 </div>
               </div>
-            </motion.div>
+            </m.div>
 
-            <motion.div className="cedar-appearance__toggle-row" variants={morphStaggerChild}>
+            <m.div className="cedar-appearance__toggle-row" variants={morphStaggerChild}>
               <Toggle
                 checked={reduceMotion}
                 onCheckedChange={setReduceMotion}
@@ -478,9 +494,9 @@ export function AppearancePopover({
                 description={copy.reduceMotionHint}
                 className="cedar-appearance__toggle"
               />
-            </motion.div>
-          </motion.div>
-        </motion.div>
+            </m.div>
+          </m.div>
+        </m.div>
       </MorphLayer>
     </>
   );

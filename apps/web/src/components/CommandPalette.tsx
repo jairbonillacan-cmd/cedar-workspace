@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Layers,
   ListChecks,
+  Loader2,
   Mic,
   Moon,
   Plus,
@@ -32,6 +33,15 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { formatCompactDateLabel } from '../features/calendar/calendar-format';
+import {
+  type WorkspaceCalendarEvent,
+  formatEventTime24,
+  isAllDayEvent,
+  readStoredWorkspaceEvents,
+  toLocalDateIso,
+  useWorkspaceEvents,
+} from '../features/calendar/useWorkspaceEvents';
 import {
   type WorkspaceTaskItem,
   getTaskStatusPresentation,
@@ -48,6 +58,7 @@ const MAX_IDLE_NOTES = 6;
 const MAX_SEARCH_NOTES = 12;
 const MAX_IDLE_TASKS = 5;
 const MAX_SEARCH_TASKS = 10;
+const MAX_IDLE_EVENTS = 5;
 const MAX_SEARCH_EVENTS = 10;
 const REMOTE_SEARCH_MIN_QUERY_LENGTH = 2;
 const REMOTE_SEARCH_DEBOUNCE_MS = 150;
@@ -70,12 +81,16 @@ interface CommandPaletteCopy {
   readonly groupTasks: string;
   readonly groupEvents: string;
   readonly actionNewNote: string;
+  readonly actionNewTask: string;
+  readonly actionNewEvent: string;
   readonly actionGoNotes: string;
   readonly actionGoTasks: string;
   readonly actionGoCalendar: string;
   readonly actionGoSettings: string;
   readonly actionSwitchDark: string;
   readonly actionSwitchLight: string;
+  readonly allDayLabel: string;
+  readonly searchingRemote: string;
   readonly untitledNote: string;
   readonly untitledTask: string;
   readonly untitledEvent: string;
@@ -99,12 +114,16 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     groupTasks: 'Tareas',
     groupEvents: 'Eventos',
     actionNewNote: 'Nueva nota',
+    actionNewTask: 'Nueva tarea',
+    actionNewEvent: 'Nuevo evento',
     actionGoNotes: 'Ir a Notas',
     actionGoTasks: 'Ir a Tareas',
     actionGoCalendar: 'Ir a Calendario',
     actionGoSettings: 'Ir a Ajustes',
     actionSwitchDark: 'Cambiar a modo oscuro',
     actionSwitchLight: 'Cambiar a modo claro',
+    allDayLabel: 'Todo el día',
+    searchingRemote: 'Buscando…',
     untitledNote: 'Nota sin título',
     untitledTask: 'Tarea sin título',
     untitledEvent: 'Evento sin título',
@@ -127,12 +146,16 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     groupTasks: 'Tasks',
     groupEvents: 'Events',
     actionNewNote: 'New note',
+    actionNewTask: 'New task',
+    actionNewEvent: 'New event',
     actionGoNotes: 'Go to Notes',
     actionGoTasks: 'Go to Tasks',
     actionGoCalendar: 'Go to Calendar',
     actionGoSettings: 'Go to Settings',
     actionSwitchDark: 'Switch to dark mode',
     actionSwitchLight: 'Switch to light mode',
+    allDayLabel: 'All day',
+    searchingRemote: 'Searching…',
     untitledNote: 'Untitled note',
     untitledTask: 'Untitled task',
     untitledEvent: 'Untitled event',
@@ -387,6 +410,20 @@ export function useCommandPaletteShortcut(
   }, [enabled]);
 }
 
+function WorkspaceEventsBridge({
+  userId,
+  onEventsChange,
+}: {
+  readonly userId: string;
+  readonly onEventsChange: (events: readonly WorkspaceCalendarEvent[]) => void;
+}): null {
+  const { events } = useWorkspaceEvents(userId);
+  useEffect(() => {
+    onEventsChange(events);
+  }, [events, onEventsChange]);
+  return null;
+}
+
 export interface CommandPaletteProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -431,7 +468,9 @@ export function CommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
   const [notes, setNotes] = useState<readonly Note[]>([]);
   const [tasks, setTasks] = useState<readonly WorkspaceTaskItem[]>([]);
+  const [localEvents, setLocalEvents] = useState<readonly WorkspaceCalendarEvent[]>([]);
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState | null>(null);
+  const [isSearchingRemote, setIsSearchingRemote] = useState(false);
   const [, setNetworkRevision] = useState(0);
 
   const panelRef = useRef<HTMLDialogElement | null>(null);
@@ -456,7 +495,7 @@ export function CommandPalette({
     setActiveIndex(0);
   }, [open]);
 
-  // Load workspace tasks whenever the palette opens or active user changes while open.
+  // Load workspace tasks and local calendar events whenever the palette opens or active user changes while open.
   useEffect(() => {
     if (!open) {
       return;
@@ -471,6 +510,7 @@ export function CommandPalette({
       return b.updatedAt.localeCompare(a.updatedAt);
     });
     setTasks(storedTasks);
+    setLocalEvents(readStoredWorkspaceEvents(resolvedUserId));
   }, [open, resolvedUserId]);
 
   // Load notes from SyncEngine storage whenever the palette opens.
@@ -547,6 +587,7 @@ export function CommandPalette({
   useEffect(() => {
     if (!shouldSearchRemote || !apiClient?.search || typeof apiClient.search.query !== 'function') {
       setRemoteSearch(null);
+      setIsSearchingRemote(false);
       return;
     }
 
@@ -558,6 +599,7 @@ export function CommandPalette({
         return;
       }
 
+      setIsSearchingRemote(true);
       void apiClient.search
         .query(trimmedQuery, REMOTE_SEARCH_LIMIT, { signal: abortController.signal })
         .then((response) => {
@@ -574,12 +616,18 @@ export function CommandPalette({
           if (!abortController.signal.aborted) {
             setRemoteSearch(null);
           }
+        })
+        .finally(() => {
+          if (!abortController.signal.aborted) {
+            setIsSearchingRemote(false);
+          }
         });
     }, REMOTE_SEARCH_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(timerId);
       abortController.abort();
+      setIsSearchingRemote(false);
     };
   }, [apiClient, shouldSearchRemote, trimmedQuery]);
 
@@ -673,6 +721,41 @@ export function CommandPalette({
         },
       },
       {
+        id: 'action-new-task',
+        label: copy.actionNewTask,
+        keywords: [
+          'nueva tarea',
+          'crear tarea',
+          'pendiente',
+          'new task',
+          'create task',
+          'add task',
+        ],
+        icon: <Plus size={16} strokeWidth={1.5} aria-hidden="true" />,
+        onSelect: () => {
+          closePalette();
+          push('/tasks', { query: { new: '1' } });
+        },
+      },
+      {
+        id: 'action-new-event',
+        label: copy.actionNewEvent,
+        keywords: [
+          'nuevo evento',
+          'crear evento',
+          'agendar',
+          'cita',
+          'new event',
+          'create event',
+          'schedule',
+        ],
+        icon: <Plus size={16} strokeWidth={1.5} aria-hidden="true" />,
+        onSelect: () => {
+          closePalette();
+          push('/calendar', { query: { new: '1' } });
+        },
+      },
+      {
         id: 'action-go-notes',
         label: copy.actionGoNotes,
         keywords: ['notas', 'inicio', 'espacio', 'notes', 'home', 'go to notes'],
@@ -759,11 +842,14 @@ export function CommandPalette({
 
     const remoteNotesById = new Map<string, SearchResultItem>();
     const remoteTasksById = new Map<string, SearchResultItem>();
+    const remoteEventsById = new Map<string, SearchResultItem>();
     for (const remoteItem of activeRemoteResults) {
       if (remoteItem.entityType === 'note' && !remoteNotesById.has(remoteItem.entityId)) {
         remoteNotesById.set(remoteItem.entityId, remoteItem);
       } else if (remoteItem.entityType === 'task' && !remoteTasksById.has(remoteItem.entityId)) {
         remoteTasksById.set(remoteItem.entityId, remoteItem);
+      } else if (remoteItem.entityType === 'event' && !remoteEventsById.has(remoteItem.entityId)) {
+        remoteEventsById.set(remoteItem.entityId, remoteItem);
       }
     }
 
@@ -965,28 +1051,100 @@ export function CommandPalette({
     }
     const visibleTasks = matchedTasks.slice(0, taskLimit);
 
+    const todayIso = toLocalDateIso(new Date());
+    const localEventsById = new Map<string, WorkspaceCalendarEvent>();
+    const matchedLocalEventIds = new Set<string>();
     const matchedEvents: CommandPaletteEntry[] = [];
-    const addedEventIds = new Set<string>();
-    for (const remoteItem of activeRemoteResults) {
-      if (remoteItem.entityType !== 'event' || addedEventIds.has(remoteItem.entityId)) {
-        continue;
-      }
-      addedEventIds.add(remoteItem.entityId);
-      const displayTitle = remoteItem.title.trim() || copy.untitledEvent;
-      matchedEvents.push({
-        id: `event-${remoteItem.entityId}`,
+    const eventLimit = isSearching ? MAX_SEARCH_EVENTS : MAX_IDLE_EVENTS;
+
+    const buildEventEntry = (
+      event: WorkspaceCalendarEvent,
+      score: number,
+      remoteMatch?: SearchResultItem,
+    ): CommandPaletteEntry => {
+      const dateLabel = formatCompactDateLabel(event.dateIso, todayIso, locale);
+      const timeLabel = isAllDayEvent(event)
+        ? copy.allDayLabel
+        : formatEventTime24(event.startHour, event.startMinute);
+      const subtitleParts = [event.location, event.notes].filter(
+        (part): part is string => typeof part === 'string' && part.trim().length > 0,
+      );
+      const localSubtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
+      const subtitle =
+        localSubtitle ??
+        (remoteMatch ? normalizeRemoteSnippet(remoteMatch.snippet, event.title) : undefined);
+
+      return {
+        id: `event-${event.id}`,
         kind: 'event',
-        label: displayTitle,
-        subtitle: normalizeRemoteSnippet(remoteItem.snippet, displayTitle),
+        label: event.title,
+        subtitle,
+        meta: `${dateLabel} · ${timeLabel}`,
         icon: <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />,
-        score: 0,
+        score,
         onSelect: () => {
           closePalette();
-          push('/calendar', { query: { event: remoteItem.entityId } });
+          push('/calendar', { query: { event: event.id } });
         },
-      });
+      };
+    };
+
+    const candidateLocalEvents = isSearching
+      ? localEvents
+      : (() => {
+          const upcoming = localEvents.filter((event) => event.dateIso >= todayIso);
+          return upcoming.length > 0 ? upcoming : localEvents;
+        })();
+
+    for (const event of localEvents) {
+      localEventsById.set(event.id, event);
     }
-    const visibleEvents = matchedEvents.slice(0, MAX_SEARCH_EVENTS);
+    for (const event of candidateLocalEvents) {
+      const score = scoreSearchMatch(queryTokens, [
+        event.title,
+        event.location,
+        event.notes,
+        event.dateIso,
+      ]);
+      if (score > 0) {
+        matchedLocalEventIds.add(event.id);
+        matchedEvents.push(buildEventEntry(event, score, remoteEventsById.get(event.id)));
+      }
+    }
+    if (isSearching) {
+      matchedEvents.sort((a, b) => b.score - a.score);
+    }
+
+    const addedRemoteEventIds = new Set<string>();
+    for (const remoteItem of activeRemoteResults) {
+      if (
+        remoteItem.entityType !== 'event' ||
+        matchedLocalEventIds.has(remoteItem.entityId) ||
+        addedRemoteEventIds.has(remoteItem.entityId)
+      ) {
+        continue;
+      }
+      addedRemoteEventIds.add(remoteItem.entityId);
+      const localEvent = localEventsById.get(remoteItem.entityId);
+      if (localEvent) {
+        matchedEvents.push(buildEventEntry(localEvent, 0, remoteItem));
+      } else {
+        const displayTitle = remoteItem.title.trim() || copy.untitledEvent;
+        matchedEvents.push({
+          id: `event-${remoteItem.entityId}`,
+          kind: 'event',
+          label: displayTitle,
+          subtitle: normalizeRemoteSnippet(remoteItem.snippet, displayTitle),
+          icon: <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />,
+          score: 0,
+          onSelect: () => {
+            closePalette();
+            push('/calendar', { query: { event: remoteItem.entityId } });
+          },
+        });
+      }
+    }
+    const visibleEvents = matchedEvents.slice(0, eventLimit);
 
     const orderedGroups: CommandPaletteGroup[] = [];
     const pushIfNonEmpty = (
@@ -1008,12 +1166,14 @@ export function CommandPalette({
       pushIfNonEmpty('actions', copy.groupActions, matchedActions);
       pushIfNonEmpty('notes', copy.groupNotes, visibleNotes);
       pushIfNonEmpty('tasks', copy.groupTasks, visibleTasks);
+      pushIfNonEmpty('events', copy.groupEvents, visibleEvents);
     }
 
     return orderedGroups;
   }, [
     activeRemoteResults,
     closePalette,
+    copy.allDayLabel,
     copy.groupActions,
     copy.groupEvents,
     copy.groupNotes,
@@ -1022,6 +1182,7 @@ export function CommandPalette({
     copy.untitledNote,
     copy.untitledTask,
     isSearching,
+    localEvents,
     locale,
     notes,
     onSelectNote,
@@ -1158,6 +1319,7 @@ export function CommandPalette({
       onClick={handleBackdropClick}
       onKeyDown={handleBackdropKeyDown}
     >
+      <WorkspaceEventsBridge userId={resolvedUserId} onEventsChange={setLocalEvents} />
       <dialog
         ref={panelRef}
         open
@@ -1201,6 +1363,22 @@ export function CommandPalette({
           />
 
           <div className="cedar-cmdk__header-actions">
+            {isSearchingRemote ? (
+              <output
+                className="cedar-cmdk__loading"
+                aria-live="polite"
+                data-testid="command-palette-remote-loading"
+              >
+                <Loader2
+                  size={15}
+                  strokeWidth={1.6}
+                  className="cedar-cmdk__spinner"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">{copy.searchingRemote}</span>
+              </output>
+            ) : null}
+
             {query.length > 0 ? (
               <button
                 type="button"
@@ -1218,7 +1396,15 @@ export function CommandPalette({
               aria-label={copy.closePalette}
               onClick={closePalette}
             >
-              <Kbd size="sm">Esc</Kbd>
+              <Kbd size="sm" className="cedar-cmdk__esc-kbd">
+                Esc
+              </Kbd>
+              <X
+                size={18}
+                strokeWidth={1.5}
+                className="cedar-cmdk__esc-close-icon"
+                aria-hidden="true"
+              />
             </button>
           </div>
         </div>
@@ -1318,6 +1504,10 @@ export function CommandPalette({
                 </div>
               );
             })
+          ) : isSearchingRemote ? (
+            <div className="cedar-cmdk__empty">
+              <p className="cedar-cmdk__empty-title">{copy.searchingRemote}</p>
+            </div>
           ) : (
             <div className="cedar-cmdk__empty">
               <p className="cedar-cmdk__empty-title">{copy.emptyTitle}</p>

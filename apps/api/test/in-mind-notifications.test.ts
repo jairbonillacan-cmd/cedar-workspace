@@ -13,9 +13,11 @@ import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
   type DeleteInMindResult,
+  InMindError,
   type ListInMindResult,
   type ScheduleTodayResult,
   createInMindRoutes,
+  createInMindService,
 } from '../src/modules/in-mind';
 import {
   type ListNotificationsResult,
@@ -59,6 +61,7 @@ interface MockHubBindingResult {
   cancelAlarm: ReturnType<typeof vi.fn>;
   cancelAllAlarms: ReturnType<typeof vi.fn>;
   notifyNotification: ReturnType<typeof vi.fn>;
+  notifySyncHint: ReturnType<typeof vi.fn>;
 }
 
 function createMockUserHubBinding(): MockHubBindingResult {
@@ -69,12 +72,17 @@ function createMockUserHubBinding(): MockHubBindingResult {
     delivered: 1,
     notificationId,
   }));
+  const notifySyncHint = vi.fn(async (seq: number) => ({
+    delivered: 1,
+    seq,
+  }));
 
   const stub = {
     scheduleAlarm,
     cancelAlarm,
     cancelAllAlarms,
     notifyNotification,
+    notifySyncHint,
   };
   const getByName = vi.fn(() => stub);
   const binding = { getByName } as unknown as AppEnv['USER_HUB'];
@@ -86,6 +94,7 @@ function createMockUserHubBinding(): MockHubBindingResult {
     cancelAlarm,
     cancelAllAlarms,
     notifyNotification,
+    notifySyncHint,
   };
 }
 
@@ -235,6 +244,7 @@ function createHarness(
   const env = {
     DB: d1,
     USER_HUB: hub.binding,
+    APP_ENV: 'development',
     API_URL: 'https://api.cedar.local',
     WEB_URL: 'https://app.cedar.local',
     BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
@@ -1000,6 +1010,7 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       vapidPublicKey: vapid.publicKeyB64,
       vapidPrivateKey: vapid.privateKeyB64,
       vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
       now: fixedNow,
       fetch: mockFetch,
     });
@@ -1017,6 +1028,7 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       vapidPublicKey: vapid.publicKeyB64,
       vapidPrivateKey: vapid.privateKeyB64,
       vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
       now: fixedNow,
       fetch: mockFetch,
     });
@@ -1032,6 +1044,7 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       vapidPublicKey: vapid.publicKeyB64,
       vapidPrivateKey: vapid.privateKeyB64,
       vapidSubject: 'mailto:notifications@cedar.local',
+      appEnv: 'development',
       now: fixedNow,
       fetch: notFoundFetch,
     });
@@ -1599,5 +1612,190 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
       .bind('job-fail-atomic')
       .first<{ status: string }>();
     expect(failedJobStatus?.status).toBe('pending');
+  });
+
+  it('leaves user_sync_cursors and notification_jobs untouched when InMindService.update hits a concurrent 409 CONFLICT', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-lock', 'lock@cedar.local');
+
+    const service = createInMindService({
+      d1: h.d1,
+      userHub: h.hub.binding,
+      now: () => new Date('2026-12-07T15:00:00.000Z'),
+    });
+
+    const created = await service.create('user-lock', {
+      title: 'Revisar declaración anual',
+      nudgeIntervalDays: 3,
+    });
+    expect(created.version).toBe(1);
+    const seqBefore = created.syncSeq;
+
+    const initialJob = await h.d1
+      .prepare('SELECT id, status, scheduled_for_utc FROM notification_jobs WHERE entity_id = ?')
+      .bind(created.id)
+      .first<{ id: string; status: string; scheduled_for_utc: string }>();
+    expect(initialJob?.status).toBe('pending');
+
+    h.hub.cancelAlarm.mockClear();
+    h.hub.scheduleAlarm.mockClear();
+
+    // Simulate a concurrent writer bumping version to 2 right before our d1.batch executes.
+    const originalBatch = h.d1.batch.bind(h.d1);
+    let injectedRace = false;
+    vi.spyOn(h.d1, 'batch').mockImplementation(async (statements) => {
+      if (!injectedRace) {
+        injectedRace = true;
+        h.d1.sqlite
+          .prepare('UPDATE in_mind_items SET version = version + 1 WHERE id = ?')
+          .run(created.id);
+      }
+      return originalBatch(statements);
+    });
+
+    await expect(
+      service.update('user-lock', created.id, {
+        title: 'Stale reschedule race',
+        nextNudgeAt: '2026-12-15T15:00:00.000Z',
+        expectedVersion: 1,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof InMindError && err.status === 409 && err.code === 'CONFLICT',
+    );
+
+    // Cursor was NOT bumped
+    const cursorAfter = await h.d1
+      .prepare('SELECT current_seq FROM user_sync_cursors WHERE user_id = ?')
+      .bind('user-lock')
+      .first<{ current_seq: number }>();
+    expect(Number(cursorAfter?.current_seq)).toBe(seqBefore);
+
+    // Original pending job is untouched and no replacement job was inserted
+    const jobsAfter = await h.d1
+      .prepare('SELECT id, status, scheduled_for_utc FROM notification_jobs WHERE entity_id = ?')
+      .bind(created.id)
+      .all<{ id: string; status: string; scheduled_for_utc: string }>();
+    expect(jobsAfter.results).toEqual([initialJob]);
+    expect(h.hub.cancelAlarm).not.toHaveBeenCalled();
+    expect(h.hub.scheduleAlarm).not.toHaveBeenCalled();
+  });
+
+  it('dispatches live SYNC_HINT on direct REST in-mind write routes', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-hint', 'hint@cedar.local');
+
+    const created = InMindItemSchema.parse(
+      await (
+        await h.request('/v1/in-mind', {
+          method: 'POST',
+          userId: 'user-hint',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Llamar al arquitecto' }),
+        })
+      ).json(),
+    );
+    expect(h.hub.notifySyncHint).toHaveBeenCalledWith(created.syncSeq, 'in_mind');
+
+    h.hub.notifySyncHint.mockClear();
+    const snoozed = InMindItemSchema.parse(
+      await (
+        await h.request(`/v1/in-mind/${created.id}/snooze`, {
+          method: 'POST',
+          userId: 'user-hint',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ days: 2 }),
+        })
+      ).json(),
+    );
+    expect(h.hub.notifySyncHint).toHaveBeenCalledWith(snoozed.syncSeq, 'in_mind');
+
+    h.hub.notifySyncHint.mockClear();
+    const scheduled = (await (
+      await h.request(`/v1/in-mind/${created.id}/schedule-today`, {
+        method: 'POST',
+        userId: 'user-hint',
+      })
+    ).json()) as ScheduleTodayResult;
+    expect(h.hub.notifySyncHint).toHaveBeenCalledWith(
+      Math.max(scheduled.item.syncSeq, scheduled.task.syncSeq),
+      undefined,
+    );
+  });
+
+  it('applies backoff and terminal failed transition in reconcileDueNotificationJobs so broken users never starve healthy users', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-07T10:00:00.000Z') });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Seed 50 failing users (earlier due timestamps) + 1 healthy user (#51, slightly later)
+    for (let i = 0; i < 50; i += 1) {
+      const uid = `user-bad-${String(i).padStart(2, '0')}`;
+      await seedUser(h.d1, uid, `${uid}@cedar.local`);
+      await h.d1
+        .prepare(
+          `INSERT INTO notification_jobs (
+             id, user_id, kind, entity_type, entity_id,
+             scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+           ) VALUES (?, ?, 'exact', 'task', 't-bad', '2026-12-07T09:00:00.000Z', 'pending', ?, '{"title":"Bad"}', '2026-12-07T08:00:00.000Z', '2026-12-07T08:00:00.000Z')`,
+        )
+        .bind(`job-bad-${i}`, uid, i === 0 ? 4 : 0)
+        .run();
+    }
+
+    await seedUser(h.d1, 'user-healthy-51', 'healthy51@cedar.local');
+    await h.d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+         ) VALUES ('job-healthy-51', 'user-healthy-51', 'exact', 'task', 't-good', '2026-12-07T09:30:00.000Z', 'pending', 0, '{"title":"Healthy"}', '2026-12-07T08:00:00.000Z', '2026-12-07T08:00:00.000Z')`,
+      )
+      .run();
+
+    // Force failure ONLY when processing user-bad-* batch delivery
+    const originalBatch = h.d1.batch.bind(h.d1);
+    const batchSpy = vi.spyOn(h.d1, 'batch').mockImplementation(async (statements) => {
+      const firstStmt = statements[0] as unknown as { params?: unknown[] };
+      const joined = JSON.stringify(firstStmt?.params ?? []);
+      if (joined.includes('user-bad-')) {
+        throw new Error('Simulated per-user batch failure');
+      }
+      return originalBatch(statements);
+    });
+
+    const runNow = new Date('2026-12-07T10:00:00.000Z');
+    const firstPass = await reconcileDueNotificationJobs(h.env, runNow);
+    expect(firstPass).toEqual({ usersChecked: 50, processed: 0, deferred: 0 });
+
+    // Job 0 had attempt_count=4 -> now reaches 5 and transitions permanently to 'failed'
+    const terminalJob = await h.d1
+      .prepare('SELECT status, attempt_count, last_error FROM notification_jobs WHERE id = ?')
+      .bind('job-bad-0')
+      .first<{ status: string; attempt_count: number; last_error: string | null }>();
+    expect(terminalJob).toEqual({
+      status: 'failed',
+      attempt_count: 5,
+      last_error: 'Error',
+    });
+
+    // Job 1 had attempt_count=0 -> incremented to 1 and backed off +30m past runNow
+    const backedOffJob = await h.d1
+      .prepare(
+        'SELECT status, attempt_count, scheduled_for_utc FROM notification_jobs WHERE id = ?',
+      )
+      .bind('job-bad-1')
+      .first<{ status: string; attempt_count: number; scheduled_for_utc: string }>();
+    expect(backedOffJob).toEqual({
+      status: 'pending',
+      attempt_count: 1,
+      scheduled_for_utc: '2026-12-07T10:30:00.000Z',
+    });
+
+    // Second pass at the same time (or +10m) is NO LONGER starved and delivers user-healthy-51!
+    batchSpy.mockRestore();
+    const secondPass = await reconcileDueNotificationJobs(
+      h.env,
+      new Date('2026-12-07T10:10:00.000Z'),
+    );
+    expect(secondPass).toEqual({ usersChecked: 1, processed: 1, deferred: 0 });
   });
 });

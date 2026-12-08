@@ -810,4 +810,83 @@ describe('NotificationsPopover', () => {
     // Shared inbox hook executes only one mount fetch across both desktop + mobile triggers
     expect(notificationsListCalls).toBe(1);
   });
+
+  it('rolls back optimistic state and shows localized error alert when markRead, markAllRead, or dismiss fails', async () => {
+    const items: NotificationItem[] = [
+      makeNotification({
+        id: 'notif-fail-1',
+        kind: 'system',
+        entityType: null,
+        entityId: null,
+        title: 'Aviso persistente',
+        body: 'Debe restaurarse si falla la red',
+        deepLink: null,
+      }),
+    ];
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-notif-err',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (
+        url.includes('/v1/notifications/notif-fail-1/read') ||
+        url.includes('/v1/notifications/read-all') ||
+        url.includes('/v1/notifications/notif-fail-1/dismiss')
+      ) {
+        return jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Failed' } }, 500);
+      }
+      if (url.includes('/v1/notifications')) {
+        return jsonResponse({ items, unreadCount: 1 });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      children: <NotificationsPopover />,
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Notificaciones' });
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute('data-unread-count', '1');
+    });
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Notificaciones' });
+
+    // Failed markAllRead restores unread count and shows error alert
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Marcar leídas' }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'No se pudo actualizar la notificación. Inténtalo de nuevo.',
+      );
+      expect(trigger).toHaveAttribute('data-unread-count', '1');
+    });
+
+    // Failed dismiss restores item and unread count
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Descartar Aviso persistente' }));
+    await waitFor(() => {
+      expect(within(dialog).getByText('Aviso persistente')).toBeInTheDocument();
+      expect(trigger).toHaveAttribute('data-unread-count', '1');
+      expect(within(dialog).getByRole('alert')).toBeInTheDocument();
+    });
+
+    // Failed markRead restores unread dot and unread count
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Aviso persistente/ }));
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute('data-unread-count', '1');
+      expect(within(dialog).getByRole('alert')).toBeInTheDocument();
+    });
+  });
 });

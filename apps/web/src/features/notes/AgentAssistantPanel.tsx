@@ -25,13 +25,9 @@ import {
   useState,
 } from 'react';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
-import {
-  type AgentChatHistoryItem,
-  isAiAbortError,
-  isAiQuotaError,
-  isAiRemoteError,
-  runAgentTurnForWorkspace,
-} from './aiLocalExtractor';
+import './AiFeatures.css';
+import { type AgentChatHistoryItem, runAgentTurnForWorkspace } from './aiAgentEngine';
+import { isAiAbortError, isAiQuotaError, isAiRemoteError } from './aiLocalExtractor';
 import { readAgentAutoMode, writeAgentAutoMode } from './aiNoteScheduler';
 import type { WorkspaceTaskItem } from './useWorkspaceTasks';
 
@@ -41,9 +37,11 @@ export interface AgentAssistantMessage {
   readonly content: string;
   readonly appliedActions?: readonly string[];
   readonly isError?: boolean;
+  readonly isSystemNote?: boolean;
 }
 
 export interface AgentAssistantPanelProps {
+  readonly userId?: string;
   readonly activeNote: Note | null;
   readonly tasks: readonly WorkspaceTaskItem[];
   readonly apiBaseUrl: string;
@@ -63,6 +61,56 @@ export interface AgentAssistantPanelProps {
   }) => void;
   readonly onClose?: () => void;
   readonly className?: string;
+}
+
+interface AgentThreadCacheEntry {
+  readonly messages: readonly AgentAssistantMessage[];
+  readonly pendingActions: readonly AgentAction[] | null;
+}
+
+interface AgentThreadState extends AgentThreadCacheEntry {
+  readonly cacheKey: string;
+}
+
+const MAX_AGENT_THREAD_CACHE_ENTRIES = 20;
+const agentThreadCache = new Map<string, AgentThreadCacheEntry>();
+
+function buildAgentThreadCacheKey(userId: string, noteId: string | null | undefined): string {
+  return `${userId || 'local'}:${noteId ?? '__workspace__'}`;
+}
+
+function readAgentThreadCache(cacheKey: string): AgentThreadCacheEntry | null {
+  const entry = agentThreadCache.get(cacheKey);
+  if (!entry) {
+    return null;
+  }
+  agentThreadCache.delete(cacheKey);
+  agentThreadCache.set(cacheKey, entry);
+  return entry;
+}
+
+function writeAgentThreadCache(cacheKey: string, entry: AgentThreadCacheEntry): void {
+  if (entry.messages.length === 0 && (!entry.pendingActions || entry.pendingActions.length === 0)) {
+    agentThreadCache.delete(cacheKey);
+    return;
+  }
+  agentThreadCache.delete(cacheKey);
+  agentThreadCache.set(cacheKey, entry);
+  while (agentThreadCache.size > MAX_AGENT_THREAD_CACHE_ENTRIES) {
+    const oldestKey = agentThreadCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    agentThreadCache.delete(oldestKey);
+  }
+}
+
+export function clearAgentThreadCache(cacheKey?: string): void {
+  if (cacheKey !== undefined) {
+    agentThreadCache.delete(cacheKey);
+    return;
+  }
+  agentThreadCache.clear();
 }
 
 interface SpeechRecognitionLike {
@@ -119,6 +167,7 @@ function summarizeActionLabel(action: AgentAction, locale: SupportedLocale): str
 }
 
 export function AgentAssistantPanel({
+  userId = 'local',
   activeNote,
   tasks,
   apiBaseUrl,
@@ -132,17 +181,36 @@ export function AgentAssistantPanel({
 }: AgentAssistantPanelProps): ReactNode {
   const headingId = useId();
   const inputId = useId();
+  const threadCacheKey = buildAgentThreadCacheKey(userId, activeNote?.id);
+
   const [autoMode, setAutoMode] = useState<boolean>(() => readAgentAutoMode());
-  const [messages, setMessages] = useState<readonly AgentAssistantMessage[]>([]);
+  const [threadState, setThreadState] = useState<AgentThreadState>(() => {
+    const cached = readAgentThreadCache(threadCacheKey);
+    return {
+      cacheKey: threadCacheKey,
+      messages: cached?.messages ?? [],
+      pendingActions: cached?.pendingActions ?? null,
+    };
+  });
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [pendingActions, setPendingActions] = useState<readonly AgentAction[] | null>(null);
   const [isDictating, setIsDictating] = useState(false);
+
+  const messages =
+    threadState.cacheKey === threadCacheKey
+      ? threadState.messages
+      : (readAgentThreadCache(threadCacheKey)?.messages ?? []);
+  const pendingActions =
+    threadState.cacheKey === threadCacheKey
+      ? threadState.pendingActions
+      : (readAgentThreadCache(threadCacheKey)?.pendingActions ?? null);
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mountedRef = useRef(true);
+  const activeCacheKeyRef = useRef(threadCacheKey);
+  activeCacheKeyRef.current = threadCacheKey;
   const activeRequestControllerRef = useRef<AbortController | null>(null);
   const lastCompositionEndAtRef = useRef<number | null>(null);
   const hasSpeechSupport = useMemo(() => getSpeechRecognitionCtor() !== null, []);
@@ -167,6 +235,7 @@ export function AgentAssistantPanel({
             cancelBtn: 'Cancel',
             confirmedNote: 'Changes applied.',
             cancelledNote: 'Action cancelled.',
+            supersededPendingNote: 'Previous pending proposal cancelled.',
             emptyHeading: 'Ask anything about your note or tasks',
             suggestions: [
               'Summarize my open priorities',
@@ -191,6 +260,7 @@ export function AgentAssistantPanel({
             cancelBtn: 'Cancelar',
             confirmedNote: 'Cambios aplicados.',
             cancelledNote: 'Acción cancelada.',
+            supersededPendingNote: 'Se canceló la propuesta pendiente anterior.',
             emptyHeading: 'Pide ajustes sobre tu nota o tus tareas',
             suggestions: [
               'Resume mis pendientes de hoy',
@@ -210,6 +280,31 @@ export function AgentAssistantPanel({
     abortActiveRequest();
     onClose?.();
   }, [abortActiveRequest, onClose]);
+
+  // Hydrate cached conversation when switching user or active note while mounted
+  useEffect(() => {
+    setThreadState((prev) => {
+      if (prev.cacheKey === threadCacheKey) {
+        return prev;
+      }
+      abortActiveRequest();
+      setIsSending(false);
+      const cached = readAgentThreadCache(threadCacheKey);
+      return {
+        cacheKey: threadCacheKey,
+        messages: cached?.messages ?? [],
+        pendingActions: cached?.pendingActions ?? null,
+      };
+    });
+  }, [abortActiveRequest, threadCacheKey]);
+
+  // Persist thread state into bounded session cache keyed by user + note
+  useEffect(() => {
+    writeAgentThreadCache(threadState.cacheKey, {
+      messages: threadState.messages,
+      pendingActions: threadState.pendingActions,
+    });
+  }, [threadState]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -321,19 +416,38 @@ export function AgentAssistantPanel({
         return;
       }
 
+      const requestCacheKey = threadCacheKey;
+      const nowMs = Date.now();
+      const hadPendingActions = Boolean(pendingActions && pendingActions.length > 0);
+      const supersededMsg: AgentAssistantMessage | null = hadPendingActions
+        ? {
+            id: `agent-superseded-${nowMs}`,
+            role: 'assistant',
+            content: copy.supersededPendingNote,
+            isSystemNote: true,
+          }
+        : null;
       const userMsg: AgentAssistantMessage = {
-        id: `agent-u-${Date.now()}`,
+        id: `agent-u-${nowMs}`,
         role: 'user',
         content: clean,
       };
       const historyPayload: AgentChatHistoryItem[] = messages
-        .filter((msg) => !msg.isError)
+        .filter((msg) => !msg.isError && !msg.isSystemNote)
         .slice(-8)
         .map((msg) => ({ role: msg.role, content: msg.content }));
 
-      setMessages((prev) => [...prev, userMsg]);
+      setThreadState((prev) => {
+        const baseMessages = prev.cacheKey === requestCacheKey ? prev.messages : messages;
+        return {
+          cacheKey: requestCacheKey,
+          messages: supersededMsg
+            ? [...baseMessages, supersededMsg, userMsg]
+            : [...baseMessages, userMsg],
+          pendingActions: null,
+        };
+      });
       setDraft('');
-      setPendingActions(null);
       setIsSending(true);
 
       abortActiveRequest();
@@ -355,7 +469,11 @@ export function AgentAssistantPanel({
           signal: controller.signal,
         });
 
-        if (!mountedRef.current || controller.signal.aborted) {
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          activeCacheKeyRef.current !== requestCacheKey
+        ) {
           return;
         }
 
@@ -369,8 +487,6 @@ export function AgentAssistantPanel({
         let appliedLabels: readonly string[] = [];
         if (result.output.actions.length > 0 && !shouldConfirm) {
           appliedLabels = onExecuteActions(result.output.actions);
-        } else if (shouldConfirm) {
-          setPendingActions(result.output.actions);
         }
 
         const createdCount = result.output.actions.filter(
@@ -392,17 +508,31 @@ export function AgentAssistantPanel({
           source: result.source,
         });
 
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `agent-a-${Date.now()}`,
-            role: 'assistant',
-            content: result.output.reply,
-            ...(appliedLabels.length > 0 ? { appliedActions: appliedLabels } : {}),
-          },
-        ]);
+        setThreadState((prev) => {
+          if (prev.cacheKey !== requestCacheKey) {
+            return prev;
+          }
+          return {
+            cacheKey: requestCacheKey,
+            messages: [
+              ...prev.messages,
+              {
+                id: `agent-a-${Date.now()}`,
+                role: 'assistant',
+                content: result.output.reply,
+                ...(appliedLabels.length > 0 ? { appliedActions: appliedLabels } : {}),
+              },
+            ],
+            pendingActions: shouldConfirm ? result.output.actions : null,
+          };
+        });
       } catch (error) {
-        if (!mountedRef.current || controller.signal.aborted || isAiAbortError(error)) {
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          isAiAbortError(error) ||
+          activeCacheKeyRef.current !== requestCacheKey
+        ) {
           return;
         }
         const errorText = isAiQuotaError(error)
@@ -415,15 +545,23 @@ export function AgentAssistantPanel({
               ? 'Could not reach the assistant. Try again.'
               : 'No se pudo conectar con el asistente. Intenta de nuevo.';
 
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `agent-err-${Date.now()}`,
-            role: 'assistant',
-            content: errorText,
-            isError: true,
-          },
-        ]);
+        setThreadState((prev) => {
+          if (prev.cacheKey !== requestCacheKey) {
+            return prev;
+          }
+          return {
+            ...prev,
+            messages: [
+              ...prev.messages,
+              {
+                id: `agent-err-${Date.now()}`,
+                role: 'assistant',
+                content: errorText,
+                isError: true,
+              },
+            ],
+          };
+        });
       } finally {
         if (activeRequestControllerRef.current === controller) {
           activeRequestControllerRef.current = null;
@@ -438,6 +576,7 @@ export function AgentAssistantPanel({
       activeNote,
       apiBaseUrl,
       autoMode,
+      copy.supersededPendingNote,
       isAuthenticated,
       isOnline,
       isSending,
@@ -445,7 +584,9 @@ export function AgentAssistantPanel({
       messages,
       onExecuteActions,
       onRecordActivity,
+      pendingActions,
       tasks,
+      threadCacheKey,
     ],
   );
 
@@ -454,29 +595,47 @@ export function AgentAssistantPanel({
       return;
     }
     const appliedLabels = onExecuteActions(pendingActions);
-    setPendingActions(null);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `agent-confirmed-${Date.now()}`,
-        role: 'assistant',
-        content: copy.confirmedNote,
-        ...(appliedLabels.length > 0 ? { appliedActions: appliedLabels } : {}),
-      },
-    ]);
-  }, [copy.confirmedNote, onExecuteActions, pendingActions]);
+    setThreadState((prev) => ({
+      cacheKey: threadCacheKey,
+      messages: [
+        ...(prev.cacheKey === threadCacheKey ? prev.messages : messages),
+        {
+          id: `agent-confirmed-${Date.now()}`,
+          role: 'assistant',
+          content: copy.confirmedNote,
+          ...(appliedLabels.length > 0 ? { appliedActions: appliedLabels } : {}),
+        },
+      ],
+      pendingActions: null,
+    }));
+  }, [copy.confirmedNote, messages, onExecuteActions, pendingActions, threadCacheKey]);
 
   const handleCancelPending = useCallback(() => {
-    setPendingActions(null);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `agent-cancelled-${Date.now()}`,
-        role: 'assistant',
-        content: copy.cancelledNote,
-      },
-    ]);
-  }, [copy.cancelledNote]);
+    setThreadState((prev) => ({
+      cacheKey: threadCacheKey,
+      messages: [
+        ...(prev.cacheKey === threadCacheKey ? prev.messages : messages),
+        {
+          id: `agent-cancelled-${Date.now()}`,
+          role: 'assistant',
+          content: copy.cancelledNote,
+          isSystemNote: true,
+        },
+      ],
+      pendingActions: null,
+    }));
+  }, [copy.cancelledNote, messages, threadCacheKey]);
+
+  const handleClearConversation = useCallback(() => {
+    abortActiveRequest();
+    setIsSending(false);
+    clearAgentThreadCache(threadCacheKey);
+    setThreadState({
+      cacheKey: threadCacheKey,
+      messages: [],
+      pendingActions: null,
+    });
+  }, [abortActiveRequest, threadCacheKey]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -531,12 +690,7 @@ export function AgentAssistantPanel({
                 className="cedar-agent-panel__icon-btn cedar-pressable"
                 aria-label={copy.clearLabel}
                 title={copy.clearLabel}
-                onClick={() => {
-                  abortActiveRequest();
-                  setIsSending(false);
-                  setMessages([]);
-                  setPendingActions(null);
-                }}
+                onClick={handleClearConversation}
               >
                 <RotateCcw size={15} strokeWidth={1.6} aria-hidden="true" />
               </button>

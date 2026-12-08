@@ -59,5 +59,17 @@ export const requireAuth: MiddlewareHandler<AppContextEnv> = async (c, next) => 
   c.set('userEmail', sessionData.user.email);
   c.set('sessionId', sessionData.session.id);
 
+  const rawExpiresAt: unknown = sessionData.session.expiresAt;
+  if (rawExpiresAt instanceof Date && Number.isFinite(rawExpiresAt.getTime())) {
+    c.set('sessionExpiresAt', rawExpiresAt.toISOString());
+  } else if (typeof rawExpiresAt === 'number' && Number.isFinite(rawExpiresAt)) {
+    c.set('sessionExpiresAt', new Date(rawExpiresAt).toISOString());
+  } else if (typeof rawExpiresAt === 'string') {
+    const parsedMs = Date.parse(rawExpiresAt);
+    if (Number.isFinite(parsedMs)) {
+      c.set('sessionExpiresAt', new Date(parsedMs).toISOString());
+    }
+  }
+
   await next();
 };

@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { SyncEntityType, SyncHintEvent } from '@cedar/domain';
 import type { AppEnv } from '../env';
+import { HUB_SESSION_EXPIRES_AT_HEADER } from '../lib/sync-hint';
 import { processDueJobsForUser } from '../modules/notifications/service';
 
 const HUB_META_LAST_SEQ_KEY = 'last_seq';
@@ -55,9 +56,22 @@ export interface CancelAllAlarmsResult {
   cancelledCount: number;
 }
 
-interface HubSocketAttachment {
+export interface HubSocketAttachment {
   connectedAt: string;
   clientId: string | null;
+  expiresAt: string | null;
+}
+
+function parseSessionExpiresAtHeader(request: Request): string | null {
+  const raw = request.headers.get(HUB_SESSION_EXPIRES_AT_HEADER)?.trim();
+  if (!raw) {
+    return null;
+  }
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs)) {
+    return null;
+  }
+  return new Date(parsedMs).toISOString();
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -219,11 +233,55 @@ export class UserHubDO extends DurableObject<AppEnv> {
     return null;
   }
 
+  private readSocketAttachment(ws: WebSocket): Partial<HubSocketAttachment> | null {
+    if (typeof ws.deserializeAttachment !== 'function') {
+      return null;
+    }
+    try {
+      const raw: unknown = ws.deserializeAttachment();
+      return isPlainRecord(raw) ? (raw as Partial<HubSocketAttachment>) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private closeSocketIfExpired(ws: WebSocket, nowMs: number = Date.now()): boolean {
+    const attachment = this.readSocketAttachment(ws);
+    if (typeof attachment?.expiresAt !== 'string' || attachment.expiresAt.length === 0) {
+      return false;
+    }
+    const expiresAtMs = Date.parse(attachment.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs > nowMs) {
+      return false;
+    }
+    try {
+      ws.close(4401, 'Session expired');
+    } catch {
+      // Socket is already closed or closing.
+    }
+    return true;
+  }
+
+  private pruneExpiredSockets(nowMs: number = Date.now()): number {
+    const sockets = this.ctx.getWebSockets();
+    let closedCount = 0;
+    for (const ws of sockets) {
+      if (this.closeSocketIfExpired(ws, nowMs)) {
+        closedCount += 1;
+      }
+    }
+    return closedCount;
+  }
+
   private broadcastPayload(payload: string, closeReason: string): number {
+    const nowMs = Date.now();
     const sockets = this.ctx.getWebSockets();
     let delivered = 0;
 
     for (const ws of sockets) {
+      if (this.closeSocketIfExpired(ws, nowMs)) {
+        continue;
+      }
       try {
         ws.send(payload);
         delivered += 1;
@@ -393,10 +451,30 @@ export class UserHubDO extends DurableObject<AppEnv> {
       );
     }
 
+    const nowMs = Date.now();
+    const expiresAt = parseSessionExpiresAtHeader(request);
+    if (expiresAt !== null && Date.parse(expiresAt) <= nowMs) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Session expired',
+          },
+        }),
+        {
+          status: 401,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+          },
+        },
+      );
+    }
+
     const existingSockets = this.ctx.getWebSockets('sync');
-    if (existingSockets.length >= MAX_CONCURRENT_WEBSOCKETS) {
-      const overflowCount = existingSockets.length - MAX_CONCURRENT_WEBSOCKETS + 1;
-      for (const staleSocket of existingSockets.slice(0, overflowCount)) {
+    const activeSockets = existingSockets.filter((ws) => !this.closeSocketIfExpired(ws, nowMs));
+    if (activeSockets.length >= MAX_CONCURRENT_WEBSOCKETS) {
+      const overflowCount = activeSockets.length - MAX_CONCURRENT_WEBSOCKETS + 1;
+      for (const staleSocket of activeSockets.slice(0, overflowCount)) {
         try {
           staleSocket.close(4409, 'Too many concurrent connections');
         } catch {
@@ -418,8 +496,9 @@ export class UserHubDO extends DurableObject<AppEnv> {
 
     if (typeof server.serializeAttachment === 'function') {
       const attachment: HubSocketAttachment = {
-        connectedAt: new Date().toISOString(),
+        connectedAt: new Date(nowMs).toISOString(),
         clientId,
+        expiresAt,
       };
       server.serializeAttachment(attachment);
     }
@@ -431,6 +510,10 @@ export class UserHubDO extends DurableObject<AppEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.closeSocketIfExpired(ws)) {
+      return;
+    }
+
     if (getIncomingMessageByteLength(message) > MAX_WS_MESSAGE_BYTES) {
       return;
     }
@@ -485,6 +568,7 @@ export class UserHubDO extends DurableObject<AppEnv> {
 
   async alarm(): Promise<void> {
     const nowMs = Date.now();
+    this.pruneExpiredSockets(nowMs);
 
     this.ctx.storage.sql.exec(
       `UPDATE scheduled_alarms

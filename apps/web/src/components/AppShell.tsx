@@ -1,6 +1,8 @@
+import type { NotificationItem } from '@cedar/api-client';
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
 import {
+  Bell,
   Calendar,
   Grip,
   Home,
@@ -10,24 +12,305 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { type SyncSnapshot, useSyncEngine, useSyncSnapshot } from '../lib/clients';
+import * as m from 'motion/react-m';
+import {
+  type ReactNode,
+  Suspense,
+  createContext,
+  lazy,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { useOptionalAuthState } from '../lib/auth-context';
+import {
+  LIVE_HINT_EVENT_NAME,
+  type SyncSnapshot,
+  useOptionalClients,
+  useSyncEngine,
+  useSyncSnapshot,
+} from '../lib/clients';
 import { appEnv } from '../lib/env';
 import { useI18n } from '../lib/i18n';
 import { type AppRoute, Link } from '../lib/router';
 import { useTheme } from '../lib/theme';
-import { AppearancePopover } from './AppearancePopover';
 import { CedarMark } from './CedarMark';
-import { NotificationsPopover, useNotificationsInbox } from './NotificationsPopover';
-import { OptionsMenu } from './OptionsMenu';
-import { MorphGhost } from './morph';
+import type { NotificationsRemoteSnapshot } from './NotificationsPopover';
 import { MORPH_SURFACE_TRANSITION } from './morph-motion';
 import './AppShell.css';
 
-const LazyCommandPalette = lazy(() =>
-  import('./CommandPalette').then((module) => ({ default: module.CommandPalette })),
-);
+const loadCommandPalette = () =>
+  import('./CommandPalette').then((module) => ({ default: module.CommandPalette }));
+const loadOptionsMenu = () =>
+  import('./OptionsMenu').then((module) => ({ default: module.OptionsMenu }));
+const loadAppearancePopover = () =>
+  import('./AppearancePopover').then((module) => ({ default: module.AppearancePopover }));
+const loadNotificationsPopover = () =>
+  import('./NotificationsPopover').then((module) => ({ default: module.NotificationsPopover }));
+
+const LazyCommandPalette = lazy(loadCommandPalette);
+const LazyOptionsMenu = lazy(loadOptionsMenu);
+const LazyAppearancePopover = lazy(loadAppearancePopover);
+const LazyNotificationsPopover = lazy(loadNotificationsPopover);
+
+function prewarmCommandPalette(): void {
+  void loadCommandPalette();
+}
+
+function prewarmOptionsMenu(): void {
+  void loadOptionsMenu();
+}
+
+function prewarmAppearancePopover(): void {
+  void loadAppearancePopover();
+}
+
+function prewarmNotificationsPopover(): void {
+  void loadNotificationsPopover();
+}
+
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
+const NOTIFICATIONS_LIST_LIMIT = 20;
+const GUEST_IN_MIND_STORAGE_KEY = 'cedar-workspace-inmind-v1:local';
+const GUEST_IN_MIND_SYNC_EVENT = 'cedar-workspace-inmind-updated';
+
+function readGuestInMindUnreadCount(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return 0;
+    }
+    const raw = window.localStorage.getItem(GUEST_IN_MIND_STORAGE_KEY);
+    if (!raw) {
+      return 0;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return 0;
+    }
+    let count = 0;
+    for (const entry of parsed) {
+      if (typeof entry !== 'object' || entry === null) {
+        continue;
+      }
+      const record = entry as Record<string, unknown>;
+      const title = typeof record.title === 'string' ? record.title.trim() : '';
+      if (title.length === 0) {
+        continue;
+      }
+      const status = typeof record.status === 'string' ? record.status : 'active';
+      if (status === 'proposed' || status === 'active') {
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+interface NotificationsBadgeContextValue {
+  readonly unreadCount: number;
+  readonly remoteSnapshot: NotificationsRemoteSnapshot | null;
+  readonly syncUnreadCount: (count: number) => void;
+}
+
+const NotificationsBadgeContext = createContext<NotificationsBadgeContextValue>({
+  unreadCount: 0,
+  remoteSnapshot: null,
+  syncUnreadCount: () => undefined,
+});
+
+function NotificationsBadgeProvider({ children }: { readonly children: ReactNode }): ReactNode {
+  const auth = useOptionalAuthState();
+  const clients = useOptionalClients();
+
+  const isAuthLoading = auth?.status === 'loading';
+  const isRemoteMode = Boolean(auth?.status === 'authenticated' && clients?.apiClient);
+  const apiClient = isRemoteMode ? (clients?.apiClient ?? null) : null;
+
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [remoteSnapshot, setRemoteSnapshot] = useState<NotificationsRemoteSnapshot | null>(null);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchRemoteNotifications = useCallback(async () => {
+    if (!apiClient) {
+      return;
+    }
+    const seq = ++requestSeqRef.current;
+    try {
+      const response = await apiClient.notifications.list({ limit: NOTIFICATIONS_LIST_LIMIT });
+      if (!mountedRef.current || requestSeqRef.current !== seq) {
+        return;
+      }
+      const visible: readonly NotificationItem[] = response.items.filter(
+        (entry) => entry.dismissedAt === null,
+      );
+      setRemoteSnapshot({ items: visible, unreadCount: response.unreadCount });
+      setUnreadCount(response.unreadCount);
+    } catch {
+      // Quietly degrade when offline or notifications endpoint is unavailable.
+    }
+  }, [apiClient]);
+
+  useEffect(() => {
+    if (isAuthLoading) {
+      setUnreadCount(0);
+      return;
+    }
+
+    if (isRemoteMode && apiClient) {
+      void fetchRemoteNotifications();
+      return;
+    }
+
+    requestSeqRef.current += 1;
+    setRemoteSnapshot(null);
+    setUnreadCount(readGuestInMindUnreadCount());
+  }, [apiClient, fetchRemoteNotifications, isAuthLoading, isRemoteMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isAuthLoading) {
+      return undefined;
+    }
+
+    if (isRemoteMode && apiClient) {
+      const handleLiveHint = (event: Event): void => {
+        const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail;
+        if (detail && detail.type === 'NOTIFICATION') {
+          void fetchRemoteNotifications();
+        }
+      };
+      window.addEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+      return () => {
+        window.removeEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
+      };
+    }
+
+    const syncGuestCount = (): void => {
+      setUnreadCount(readGuestInMindUnreadCount());
+    };
+    const handleStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === GUEST_IN_MIND_STORAGE_KEY) {
+        syncGuestCount();
+      }
+    };
+    window.addEventListener(GUEST_IN_MIND_SYNC_EVENT, syncGuestCount);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(GUEST_IN_MIND_SYNC_EVENT, syncGuestCount);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [apiClient, fetchRemoteNotifications, isAuthLoading, isRemoteMode]);
+
+  const syncUnreadCount = useCallback((nextCount: number) => {
+    setUnreadCount(nextCount);
+  }, []);
+
+  const value = useMemo<NotificationsBadgeContextValue>(
+    () => ({ unreadCount, remoteSnapshot, syncUnreadCount }),
+    [remoteSnapshot, syncUnreadCount, unreadCount],
+  );
+
+  return (
+    <NotificationsBadgeContext.Provider value={value}>
+      {children}
+    </NotificationsBadgeContext.Provider>
+  );
+}
+
+interface ShellNotificationsControlProps {
+  readonly open: boolean;
+  readonly mounted: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly side: 'top' | 'bottom';
+  readonly align: 'start' | 'end';
+  readonly sideOffset: number;
+  readonly iconSize?: number;
+  readonly triggerClassName?: string;
+}
+
+function ShellNotificationsControl({
+  open,
+  mounted,
+  onOpenChange,
+  side,
+  align,
+  sideOffset,
+  iconSize = 16,
+  triggerClassName,
+}: ShellNotificationsControlProps): ReactNode {
+  const { locale } = useI18n();
+  const { unreadCount, remoteSnapshot, syncUnreadCount } = useContext(NotificationsBadgeContext);
+  const unreadHintId = useId();
+  const copy = SHELL_COPY[locale];
+
+  const triggerButton = (
+    <>
+      <button
+        type="button"
+        className={cn('cedar-notifications-trigger', triggerClassName)}
+        aria-label={copy.notificationsLabel}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-describedby={unreadCount > 0 ? unreadHintId : undefined}
+        data-has-unread={unreadCount > 0 ? 'true' : undefined}
+        data-unread-count={unreadCount}
+        data-state={open ? 'open' : 'closed'}
+        onPointerEnter={prewarmNotificationsPopover}
+        onFocus={prewarmNotificationsPopover}
+        onClick={() => onOpenChange(!open)}
+      >
+        <span className="cedar-notifications-trigger__icon" aria-hidden="true">
+          <Bell size={iconSize} strokeWidth={1.5} aria-hidden="true" />
+        </span>
+        {unreadCount > 0 ? (
+          <span
+            className="cedar-notifications-trigger__dot"
+            data-testid="notifications-unread-dot"
+            aria-hidden="true"
+          />
+        ) : null}
+      </button>
+      {unreadCount > 0 ? (
+        <span id={unreadHintId} className="sr-only">
+          {copy.notificationsUnreadLabel(unreadCount)}
+        </span>
+      ) : null}
+    </>
+  );
+
+  if (!mounted) {
+    return triggerButton;
+  }
+
+  return (
+    <Suspense fallback={triggerButton}>
+      <LazyNotificationsPopover
+        open={open}
+        onOpenChange={onOpenChange}
+        side={side}
+        align={align}
+        sideOffset={sideOffset}
+        iconSize={iconSize}
+        triggerClassName={triggerClassName}
+        initialRemoteSnapshot={remoteSnapshot}
+        onUnreadCountChange={syncUnreadCount}
+      />
+    </Suspense>
+  );
+}
 
 function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
   useEffect(() => {
@@ -48,6 +331,14 @@ function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [onToggle]);
+}
+
+function detectApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false;
+  }
+  const source = navigator.platform || navigator.userAgent || '';
+  return /mac|iphone|ipad|ipod/i.test(source);
 }
 
 interface PrimaryNavItem {
@@ -72,6 +363,7 @@ const MOBILE_OPTIONS_MORPH_ID = 'cedar-options-morph-mobile';
 const DESKTOP_OPTIONS_TITLE_MORPH_ID = 'cedar-options-title-desktop';
 
 type SyncTone = 'saved' | 'syncing' | 'offline' | 'warning' | 'danger';
+type OverlayViewportSide = 'desktop' | 'mobile';
 type ActiveOverlay =
   | null
   | 'desktop-options'
@@ -85,6 +377,7 @@ interface SyncPresentation {
   readonly label: string;
   readonly tone: SyncTone;
   readonly pendingCount: number;
+  readonly failedCount: number;
 }
 
 interface ShellCopy {
@@ -93,11 +386,18 @@ interface ShellCopy {
   readonly bottomNavLabel: string;
   readonly optionsLabel: string;
   readonly toggleSidebar: string;
-  readonly searchLabel: string;
+  readonly searchBase: string;
+  readonly notificationsLabel: string;
+  readonly notificationsUnreadLabel: (count: number) => string;
   readonly syncing: string;
   readonly pending: string;
   readonly syncError: string;
   readonly retrySyncAction: string;
+  readonly syncRecoveryTitle: (count: number) => string;
+  readonly syncRecoveryFallback: string;
+  readonly syncRecoveryRetry: string;
+  readonly syncRecoveryDiscard: string;
+  readonly syncRecoveryOpenLabel: string;
 }
 
 const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
@@ -107,11 +407,19 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     bottomNavLabel: 'Navegación inferior',
     optionsLabel: 'Opciones',
     toggleSidebar: 'Alternar barra lateral',
-    searchLabel: 'Buscar (Ctrl+K)',
+    searchBase: 'Buscar',
+    notificationsLabel: 'Notificaciones',
+    notificationsUnreadLabel: (count) => (count === 1 ? '1 sin leer' : `${count} sin leer`),
     syncing: 'Sincronizando',
     pending: 'Pendiente',
     syncError: 'Error al sincronizar',
     retrySyncAction: 'Reintentar sincronización',
+    syncRecoveryTitle: (count) =>
+      count === 1 ? '1 cambio sin sincronizar' : `${count} cambios sin sincronizar`,
+    syncRecoveryFallback: 'Algunos cambios locales no se pudieron guardar en el servidor.',
+    syncRecoveryRetry: 'Reintentar',
+    syncRecoveryDiscard: 'Descartar cambios',
+    syncRecoveryOpenLabel: 'Ver opciones de recuperación',
   },
   en: {
     skipToContent: 'Skip to content',
@@ -119,11 +427,18 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
     bottomNavLabel: 'Bottom navigation',
     optionsLabel: 'Options',
     toggleSidebar: 'Toggle sidebar',
-    searchLabel: 'Search (Cmd+K)',
+    searchBase: 'Search',
+    notificationsLabel: 'Notifications',
+    notificationsUnreadLabel: (count) => (count === 1 ? '1 unread' : `${count} unread`),
     syncing: 'Syncing',
     pending: 'Pending',
     syncError: 'Sync error',
     retrySyncAction: 'Retry sync',
+    syncRecoveryTitle: (count) => (count === 1 ? '1 unsynced change' : `${count} unsynced changes`),
+    syncRecoveryFallback: 'Some local changes could not be saved to the server.',
+    syncRecoveryRetry: 'Retry',
+    syncRecoveryDiscard: 'Discard changes',
+    syncRecoveryOpenLabel: 'Open sync recovery options',
   },
 };
 
@@ -134,20 +449,26 @@ function resolveSyncPresentation(
   offlineLabel: string,
 ): SyncPresentation {
   const pendingCount = snapshot.pendingMutationsCount + snapshot.pendingAttachmentsCount;
+  const failedCount = snapshot.failedMutationsCount ?? 0;
 
   if (snapshot.state === 'syncing') {
-    return { label: copy.syncing, tone: 'syncing', pendingCount };
+    return { label: copy.syncing, tone: 'syncing', pendingCount, failedCount };
   }
   if (snapshot.state === 'offline') {
-    return { label: offlineLabel, tone: 'offline', pendingCount };
+    return { label: offlineLabel, tone: 'offline', pendingCount, failedCount };
   }
-  if (snapshot.state === 'error' || snapshot.state === 'quota_blocked') {
-    return { label: copy.syncError, tone: 'danger', pendingCount };
+  if (failedCount > 0 || snapshot.state === 'error' || snapshot.state === 'quota_blocked') {
+    return {
+      label: copy.syncError,
+      tone: 'danger',
+      pendingCount: failedCount > 0 ? failedCount : pendingCount,
+      failedCount,
+    };
   }
   if (pendingCount > 0) {
-    return { label: copy.pending, tone: 'warning', pendingCount };
+    return { label: copy.pending, tone: 'warning', pendingCount, failedCount: 0 };
   }
-  return { label: savedLabel, tone: 'saved', pendingCount: 0 };
+  return { label: savedLabel, tone: 'saved', pendingCount: 0, failedCount: 0 };
 }
 
 export interface AppShellProps {
@@ -161,6 +482,11 @@ function SyncStatusControl(): ReactNode {
   const syncEngine = useSyncEngine();
   const syncSnapshot = useSyncSnapshot();
   const [isRetryingSync, setIsRetryingSync] = useState(false);
+  const [isDiscardingSync, setIsDiscardingSync] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const recoveryRef = useRef<HTMLDialogElement | null>(null);
 
   const copy = SHELL_COPY[locale];
 
@@ -169,8 +495,54 @@ function SyncStatusControl(): ReactNode {
     [syncSnapshot, copy, t],
   );
 
-  const handleSyncRetry = useCallback(() => {
-    if (isRetryingSync) {
+  const hasFailedMutations = syncPresentation.failedCount > 0;
+  const isBusy = isRetryingSync || isDiscardingSync;
+
+  useEffect(() => {
+    if (!hasFailedMutations && recoveryOpen) {
+      setRecoveryOpen(false);
+    }
+  }, [hasFailedMutations, recoveryOpen]);
+
+  useEffect(() => {
+    if (!recoveryOpen || typeof document === 'undefined' || typeof window === 'undefined') {
+      return undefined;
+    }
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (recoveryRef.current?.contains(target) || pillRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setRecoveryOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        setRecoveryOpen(false);
+        pillRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [recoveryOpen]);
+
+  const handleSyncPillClick = useCallback(() => {
+    if (hasFailedMutations) {
+      setRecoveryOpen((open) => !open);
+      return;
+    }
+    if (isBusy) {
       return;
     }
     setIsRetryingSync(true);
@@ -183,12 +555,41 @@ function SyncStatusControl(): ReactNode {
       .finally(() => {
         setIsRetryingSync(false);
       });
-  }, [isRetryingSync, syncEngine, syncSnapshot.state]);
+  }, [hasFailedMutations, isBusy, syncEngine, syncSnapshot.state]);
 
+  const handleRetryFailedMutations = useCallback(() => {
+    if (isBusy) {
+      return;
+    }
+    setIsRetryingSync(true);
+    void syncEngine
+      .retryFailedMutations()
+      .catch(() => undefined)
+      .finally(() => {
+        setIsRetryingSync(false);
+        setRecoveryOpen(false);
+      });
+  }, [isBusy, syncEngine]);
+
+  const handleDiscardFailedMutations = useCallback(() => {
+    if (isBusy) {
+      return;
+    }
+    setIsDiscardingSync(true);
+    void syncEngine
+      .discardFailedMutations()
+      .catch(() => undefined)
+      .finally(() => {
+        setIsDiscardingSync(false);
+        setRecoveryOpen(false);
+      });
+  }, [isBusy, syncEngine]);
+
+  const syncActionHint = hasFailedMutations ? copy.syncRecoveryOpenLabel : copy.retrySyncAction;
   const syncAriaLabel =
     syncPresentation.pendingCount > 0
-      ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${copy.retrySyncAction}`
-      : `${syncPresentation.label} · ${copy.retrySyncAction}`;
+      ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${syncActionHint}`
+      : `${syncPresentation.label} · ${syncActionHint}`;
 
   return (
     <>
@@ -198,13 +599,52 @@ function SyncStatusControl(): ReactNode {
           : syncPresentation.label}
       </output>
 
+      {hasFailedMutations && recoveryOpen ? (
+        <dialog
+          ref={recoveryRef}
+          open
+          aria-modal="false"
+          aria-label={copy.syncRecoveryTitle(syncPresentation.failedCount)}
+          className="cedar-shell__sync-recovery"
+        >
+          <p className="cedar-shell__sync-recovery-title">
+            {copy.syncRecoveryTitle(syncPresentation.failedCount)}
+          </p>
+          <p className="cedar-shell__sync-recovery-detail">
+            {syncSnapshot.lastErrorMessage?.trim() || copy.syncRecoveryFallback}
+          </p>
+          <div className="cedar-shell__sync-recovery-actions">
+            <button
+              type="button"
+              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--primary cedar-pressable"
+              disabled={isBusy}
+              onClick={handleRetryFailedMutations}
+            >
+              {copy.syncRecoveryRetry}
+            </button>
+            <button
+              type="button"
+              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--danger cedar-pressable"
+              disabled={isBusy}
+              onClick={handleDiscardFailedMutations}
+            >
+              {copy.syncRecoveryDiscard}
+            </button>
+          </div>
+        </dialog>
+      ) : null}
+
       <button
+        ref={pillRef}
         type="button"
         className="cedar-shell__sync-pill"
         aria-label={syncAriaLabel}
-        onClick={handleSyncRetry}
+        aria-haspopup={hasFailedMutations ? 'dialog' : undefined}
+        aria-expanded={hasFailedMutations ? recoveryOpen : undefined}
+        onClick={handleSyncPillClick}
         data-sync-state={syncSnapshot.state}
         data-sync-tone={syncPresentation.tone}
+        data-failed-count={hasFailedMutations ? syncPresentation.failedCount : undefined}
       >
         <span
           className="cedar-shell__sync-dot"
@@ -229,12 +669,37 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const resolvedAppName = appName?.trim() || appEnv.appName;
   const { locale, t } = useI18n();
   const { navStyle } = useTheme();
-  const notificationsInbox = useNotificationsInbox();
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
+  const [overlayHostSide, setOverlayHostSide] = useState<OverlayViewportSide | null>(null);
+  const [optionsMounted, setOptionsMounted] = useState(false);
+  const [appearanceMounted, setAppearanceMounted] = useState(false);
+  const [notificationsMounted, setNotificationsMounted] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
+
+  const desktopOptionsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const mobileOptionsAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  // When viewport crosses the 768px desktop/mobile breakpoint, dismiss & unmount inactive overlays.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const mediaQuery = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    if (typeof mediaQuery.addEventListener !== 'function') {
+      return undefined;
+    }
+    const handleViewportChange = () => {
+      setActiveOverlay(null);
+      setOverlayHostSide(null);
+    };
+    mediaQuery.addEventListener('change', handleViewportChange);
+    return () => {
+      mediaQuery.removeEventListener('change', handleViewportChange);
+    };
+  }, []);
 
   const isEditorial = navStyle === 'editorial';
   const isCompactRail = navStyle === 'compact';
@@ -254,8 +719,15 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   useGlobalCommandPaletteShortcut(togglePalette);
 
   const copy = SHELL_COPY[locale];
+  const searchShortcut = detectApplePlatform() ? '⌘K' : 'Ctrl+K';
+  const searchLabel = `${copy.searchBase} · ${searchShortcut}`;
 
   const handleDesktopOptionsChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setOverlayHostSide('desktop');
+      setOptionsMounted(true);
+      prewarmAppearancePopover();
+    }
     setActiveOverlay((current) => {
       if (nextOpen) {
         return 'desktop-options';
@@ -265,6 +737,10 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   }, []);
 
   const handleDesktopAppearanceChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setOverlayHostSide('desktop');
+      setAppearanceMounted(true);
+    }
     setActiveOverlay((current) => {
       if (nextOpen) {
         return 'desktop-appearance';
@@ -276,6 +752,8 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const handleDesktopNotificationsChange = useCallback((nextOpen: boolean) => {
     if (nextOpen) {
       setPaletteOpen(false);
+      setOverlayHostSide('desktop');
+      setNotificationsMounted(true);
     }
     setActiveOverlay((current) => {
       if (nextOpen) {
@@ -286,6 +764,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   }, []);
 
   const handleMobileOptionsChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setOverlayHostSide('mobile');
+      setOptionsMounted(true);
+      prewarmAppearancePopover();
+    }
     setActiveOverlay((current) => {
       if (nextOpen) {
         return 'mobile-options';
@@ -295,6 +778,10 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   }, []);
 
   const handleMobileAppearanceChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setOverlayHostSide('mobile');
+      setAppearanceMounted(true);
+    }
     setActiveOverlay((current) => {
       if (nextOpen) {
         return 'mobile-appearance';
@@ -306,6 +793,8 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const handleMobileNotificationsChange = useCallback((nextOpen: boolean) => {
     if (nextOpen) {
       setPaletteOpen(false);
+      setOverlayHostSide('mobile');
+      setNotificationsMounted(true);
     }
     setActiveOverlay((current) => {
       if (nextOpen) {
@@ -315,147 +804,169 @@ export function AppShell({ children, appName, className }: AppShellProps): React
     });
   }, []);
 
+  const handleToggleDesktopOptions = useCallback(() => {
+    handleDesktopOptionsChange(activeOverlay !== 'desktop-options');
+  }, [activeOverlay, handleDesktopOptionsChange]);
+
+  const handleToggleMobileOptions = useCallback(() => {
+    handleMobileOptionsChange(activeOverlay !== 'mobile-options');
+  }, [activeOverlay, handleMobileOptionsChange]);
+
   const isDesktopOptionsActive =
     activeOverlay === 'desktop-options' || activeOverlay === 'desktop-appearance';
   const isMobileOptionsActive =
     activeOverlay === 'mobile-options' || activeOverlay === 'mobile-appearance';
 
   return (
-    <div
-      className={cn('cedar-shell', className)}
-      data-nav-style={navStyle}
-      data-sidebar-collapsed={isEditorial && sidebarCollapsed ? 'true' : undefined}
-    >
-      <a href="#main-content" className="cedar-shell__skip-link">
-        {copy.skipToContent}
-      </a>
-
-      {/* ── Desktop Sidebar / Floating Orb Rail (>= 768px) ─────── */}
-      <aside
-        className="cedar-shell__rail"
+    <NotificationsBadgeProvider>
+      <div
+        className={cn('cedar-shell', className)}
         data-nav-style={navStyle}
-        aria-label={copy.primaryNavLabel}
+        data-sidebar-collapsed={isEditorial && sidebarCollapsed ? 'true' : undefined}
       >
-        {isEditorial ? (
-          <div className="cedar-shell__rail-top">
-            <div className="cedar-shell__rail-utility">
-              <button
-                type="button"
-                className="cedar-shell__collapse-btn"
-                aria-label={copy.toggleSidebar}
-                aria-expanded={!sidebarCollapsed}
-                onClick={() => setSidebarCollapsed((curr) => !curr)}
-              >
-                <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-              </button>
+        <a href="#main-content" className="cedar-shell__skip-link">
+          {copy.skipToContent}
+        </a>
 
-              {!sidebarCollapsed ? (
-                <>
-                  <Link to="/notes" className="cedar-shell__brand" aria-label={resolvedAppName}>
-                    <CedarMark size={18} />
-                  </Link>
+        {/* ── Desktop Sidebar / Floating Orb Rail (>= 768px) ─────── */}
+        <aside
+          className="cedar-shell__rail"
+          data-nav-style={navStyle}
+          aria-label={copy.primaryNavLabel}
+        >
+          {isEditorial ? (
+            <div className="cedar-shell__rail-top">
+              <div className="cedar-shell__rail-utility">
+                <button
+                  type="button"
+                  className="cedar-shell__collapse-btn"
+                  aria-label={copy.toggleSidebar}
+                  aria-expanded={!sidebarCollapsed}
+                  data-tooltip={sidebarCollapsed ? copy.toggleSidebar : undefined}
+                  onClick={() => setSidebarCollapsed((curr) => !curr)}
+                >
+                  <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
 
-                  <div className="cedar-shell__utility-actions">
-                    <button
-                      type="button"
-                      className="cedar-shell__search-btn"
-                      aria-label={copy.searchLabel}
-                      aria-haspopup="dialog"
-                      aria-expanded={paletteOpen}
-                      onClick={openPalette}
-                    >
-                      <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-                    </button>
+                <Link
+                  to="/notes"
+                  className="cedar-shell__brand"
+                  aria-label={resolvedAppName}
+                  data-tooltip={sidebarCollapsed ? resolvedAppName : undefined}
+                >
+                  <CedarMark size={18} />
+                </Link>
 
-                    <NotificationsPopover
-                      inbox={notificationsInbox}
-                      open={activeOverlay === 'desktop-notifications'}
-                      onOpenChange={handleDesktopNotificationsChange}
-                      side="bottom"
-                      align="start"
-                      sideOffset={10}
-                      triggerClassName="cedar-shell__notifications-btn"
-                    />
-                  </div>
-                </>
-              ) : null}
-            </div>
+                <div className="cedar-shell__utility-actions">
+                  <button
+                    type="button"
+                    className="cedar-shell__search-btn"
+                    aria-label={searchLabel}
+                    data-tooltip={sidebarCollapsed ? searchLabel : undefined}
+                    aria-haspopup="dialog"
+                    aria-expanded={paletteOpen}
+                    onPointerEnter={prewarmCommandPalette}
+                    onFocus={prewarmCommandPalette}
+                    onClick={openPalette}
+                  >
+                    <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
 
-            {!sidebarCollapsed ? (
+                  <ShellNotificationsControl
+                    open={activeOverlay === 'desktop-notifications'}
+                    mounted={notificationsMounted && overlayHostSide === 'desktop'}
+                    onOpenChange={handleDesktopNotificationsChange}
+                    side="bottom"
+                    align="start"
+                    sideOffset={10}
+                    triggerClassName="cedar-shell__notifications-btn"
+                  />
+                </div>
+              </div>
+
               <nav aria-label={copy.primaryNavLabel} className="cedar-shell__nav">
                 {PRIMARY_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
                   const label = t(item.labelKey);
                   return (
                     <Link
                       key={item.to}
                       to={item.to}
                       aria-label={label}
+                      data-tooltip={sidebarCollapsed ? label : undefined}
                       className="cedar-shell__nav-link"
                     >
-                      <span className="cedar-shell__nav-label" data-label={label}>
+                      <span className="cedar-shell__nav-icon" aria-hidden="true">
+                        <Icon size={18} strokeWidth={1.65} />
+                      </span>
+                      <span
+                        className="cedar-shell__nav-label"
+                        data-label={label}
+                        aria-hidden={sidebarCollapsed ? true : undefined}
+                      >
                         {label}
                       </span>
                     </Link>
                   );
                 })}
               </nav>
-            ) : null}
-          </div>
-        ) : (
-          /* ── Floating Orb Icon Rail ("tasks" default & "compact") ── */
-          <div className="cedar-shell__orb-top">
-            <Link
-              to="/notes"
-              className="cedar-shell__orb-brand cedar-morph-pill cedar-pressable"
-              aria-label={resolvedAppName}
-              data-tooltip={resolvedAppName}
-            >
-              <CedarMark size={isCompactRail ? 18 : 22} />
-            </Link>
+            </div>
+          ) : (
+            /* ── Floating Orb Icon Rail ("tasks" default & "compact") ── */
+            <div className="cedar-shell__orb-top">
+              <Link
+                to="/notes"
+                className="cedar-shell__orb-brand cedar-morph-pill cedar-pressable"
+                aria-label={resolvedAppName}
+                data-tooltip={resolvedAppName}
+              >
+                <CedarMark size={isCompactRail ? 18 : 22} />
+              </Link>
 
-            <nav aria-label={copy.primaryNavLabel} className="cedar-shell__orb-nav">
-              {PRIMARY_NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const label = t(item.labelKey);
-                return (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    aria-label={label}
-                    data-tooltip={label}
-                    className="cedar-shell__orb-link cedar-morph-pill cedar-pressable"
-                  >
-                    <span className="cedar-shell__orb-icon" aria-hidden="true">
-                      <Icon size={isCompactRail ? 18 : 20} strokeWidth={1.65} />
-                    </span>
-                    <span className="sr-only">{label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-          </div>
-        )}
+              <nav aria-label={copy.primaryNavLabel} className="cedar-shell__orb-nav">
+                {PRIMARY_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const label = t(item.labelKey);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      aria-label={label}
+                      data-tooltip={label}
+                      className="cedar-shell__orb-link cedar-morph-pill cedar-pressable"
+                    >
+                      <span className="cedar-shell__orb-icon" aria-hidden="true">
+                        <Icon size={isCompactRail ? 18 : 20} strokeWidth={1.65} />
+                      </span>
+                      <span className="sr-only">{label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+          )}
 
-        {/* Single persistent footer mount so switching navStyle inside AppearancePopover never remounts it */}
-        {!(isEditorial && sidebarCollapsed) ? (
+          {/* Single persistent footer mount so switching navStyle or collapsing editorial rail never remounts overlays */}
           <div className={isEditorial ? 'cedar-shell__rail-footer' : 'cedar-shell__orb-footer'}>
             {!isEditorial ? (
               <div className="cedar-shell__utility-actions cedar-shell__utility-actions--orb">
                 <button
                   type="button"
                   className="cedar-shell__orb-utility cedar-morph-pill cedar-pressable"
-                  aria-label={copy.searchLabel}
-                  data-tooltip={`${copy.searchLabel} · ⌘K`}
+                  aria-label={searchLabel}
+                  data-tooltip={searchLabel}
                   aria-haspopup="dialog"
                   aria-expanded={paletteOpen}
+                  onPointerEnter={prewarmCommandPalette}
+                  onFocus={prewarmCommandPalette}
                   onClick={openPalette}
                 >
                   <Search size={17} strokeWidth={1.65} aria-hidden="true" />
                 </button>
 
-                <NotificationsPopover
-                  inbox={notificationsInbox}
+                <ShellNotificationsControl
                   open={activeOverlay === 'desktop-notifications'}
+                  mounted={notificationsMounted && overlayHostSide === 'desktop'}
                   onOpenChange={handleDesktopNotificationsChange}
                   side="top"
                   align="start"
@@ -466,172 +977,221 @@ export function AppShell({ children, appName, className }: AppShellProps): React
               </div>
             ) : null}
 
-            <AppearancePopover
-              open={activeOverlay === 'desktop-appearance'}
-              onOpenChange={handleDesktopAppearanceChange}
+            <div ref={desktopOptionsAnchorRef} className="cedar-shell__options-anchor">
+              {isEditorial ? (
+                <button
+                  type="button"
+                  className="cedar-shell__options-btn"
+                  aria-label={copy.optionsLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={activeOverlay === 'desktop-options'}
+                  data-tooltip={sidebarCollapsed ? copy.optionsLabel : undefined}
+                  data-active={isDesktopOptionsActive ? 'true' : undefined}
+                  onPointerEnter={prewarmOptionsMenu}
+                  onFocus={prewarmOptionsMenu}
+                  onClick={handleToggleDesktopOptions}
+                >
+                  {isDesktopOptionsActive ? null : (
+                    <m.span
+                      layoutId={DESKTOP_OPTIONS_MORPH_ID}
+                      aria-hidden="true"
+                      className="cedar-morph-ghost"
+                      style={{ borderRadius: 10 }}
+                      transition={MORPH_SURFACE_TRANSITION}
+                    />
+                  )}
+                  <span className="cedar-shell__options-icon" aria-hidden="true">
+                    <Grip size={17} strokeWidth={1.65} />
+                  </span>
+                  {isDesktopOptionsActive || sidebarCollapsed ? (
+                    <span
+                      className="cedar-shell__options-label"
+                      style={isDesktopOptionsActive ? { visibility: 'hidden' } : undefined}
+                      aria-hidden={sidebarCollapsed ? true : undefined}
+                    >
+                      {copy.optionsLabel}
+                    </span>
+                  ) : (
+                    <m.span
+                      layoutId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
+                      className="cedar-shell__options-label"
+                      transition={MORPH_SURFACE_TRANSITION}
+                    >
+                      {copy.optionsLabel}
+                    </m.span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="cedar-shell__orb-options cedar-morph-pill cedar-pressable"
+                  aria-label={copy.optionsLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={activeOverlay === 'desktop-options'}
+                  data-tooltip={copy.optionsLabel}
+                  data-active={isDesktopOptionsActive ? 'true' : undefined}
+                  onPointerEnter={prewarmOptionsMenu}
+                  onFocus={prewarmOptionsMenu}
+                  onClick={handleToggleDesktopOptions}
+                >
+                  {isDesktopOptionsActive ? null : (
+                    <m.span
+                      layoutId={DESKTOP_OPTIONS_MORPH_ID}
+                      aria-hidden="true"
+                      className="cedar-morph-ghost"
+                      style={{ borderRadius: isCompactRail ? 22 : 28 }}
+                      transition={MORPH_SURFACE_TRANSITION}
+                    />
+                  )}
+                  <Grip size={isCompactRail ? 18 : 20} strokeWidth={1.65} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {overlayHostSide === 'desktop' && optionsMounted ? (
+              <Suspense fallback={null}>
+                <LazyOptionsMenu
+                  open={activeOverlay === 'desktop-options'}
+                  onOpenChange={handleDesktopOptionsChange}
+                  anchorRef={desktopOptionsAnchorRef}
+                  side="top"
+                  align="start"
+                  sideOffset={isEditorial ? 10 : 12}
+                  overlapTrigger={!isEditorial}
+                  morphId={DESKTOP_OPTIONS_MORPH_ID}
+                  titleMorphId={
+                    isEditorial && !sidebarCollapsed ? DESKTOP_OPTIONS_TITLE_MORPH_ID : undefined
+                  }
+                  onOpenAppearance={() => handleDesktopAppearanceChange(true)}
+                />
+              </Suspense>
+            ) : null}
+
+            {overlayHostSide === 'desktop' && appearanceMounted ? (
+              <Suspense fallback={null}>
+                <LazyAppearancePopover
+                  open={activeOverlay === 'desktop-appearance'}
+                  onOpenChange={handleDesktopAppearanceChange}
+                  anchorRef={desktopOptionsAnchorRef}
+                  side="top"
+                  align="start"
+                  sideOffset={isEditorial ? 10 : 12}
+                  overlapTrigger={!isEditorial}
+                  morphId={DESKTOP_OPTIONS_MORPH_ID}
+                  onBack={() => handleDesktopOptionsChange(true)}
+                />
+              </Suspense>
+            ) : null}
+          </div>
+        </aside>
+
+        {/* ── Main content landmark ───────────────────────────────── */}
+        <main id="main-content" tabIndex={-1} className="cedar-shell__main">
+          {children}
+        </main>
+
+        {/* ── Whisper-quiet bottom-right sync status caption ──────── */}
+        <SyncStatusControl />
+
+        {/* ── Mobile floating bottom pill dock + options button (< 768px) ── */}
+        <div className="cedar-shell__mobile-dock-wrap">
+          <nav aria-label={copy.bottomNavLabel} className="cedar-shell__mobile-dock">
+            {PRIMARY_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const label = t(item.labelKey);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-label={label}
+                  className="cedar-shell__dock-link cedar-morph-pill cedar-pressable"
+                >
+                  <span className="cedar-shell__dock-icon" aria-hidden="true">
+                    <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
+                  </span>
+                  <span className="sr-only">{label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          <div className="cedar-shell__mobile-notifications-anchor">
+            <ShellNotificationsControl
+              open={activeOverlay === 'mobile-notifications'}
+              mounted={notificationsMounted && overlayHostSide === 'mobile'}
+              onOpenChange={handleMobileNotificationsChange}
               side="top"
-              align="start"
-              sideOffset={isEditorial ? 10 : 12}
-              overlapTrigger={!isEditorial}
-              morphId={DESKTOP_OPTIONS_MORPH_ID}
-              onBack={() => setActiveOverlay('desktop-options')}
-              anchor={
-                <div className="cedar-shell__options-anchor">
-                  <OptionsMenu
-                    open={activeOverlay === 'desktop-options'}
-                    onOpenChange={handleDesktopOptionsChange}
-                    side="top"
-                    align="start"
-                    sideOffset={isEditorial ? 10 : 12}
-                    overlapTrigger={!isEditorial}
-                    morphId={DESKTOP_OPTIONS_MORPH_ID}
-                    titleMorphId={isEditorial ? DESKTOP_OPTIONS_TITLE_MORPH_ID : undefined}
-                    onOpenAppearance={() => setActiveOverlay('desktop-appearance')}
-                    trigger={
-                      isEditorial ? (
-                        <button
-                          type="button"
-                          className="cedar-shell__options-btn"
-                          aria-label={copy.optionsLabel}
-                          data-active={isDesktopOptionsActive ? 'true' : undefined}
-                        >
-                          {isDesktopOptionsActive ? null : (
-                            <MorphGhost layoutId={DESKTOP_OPTIONS_MORPH_ID} />
-                          )}
-                          {isDesktopOptionsActive ? (
-                            <span
-                              className="cedar-shell__options-label"
-                              style={{ visibility: 'hidden' }}
-                            >
-                              {copy.optionsLabel}
-                            </span>
-                          ) : (
-                            <motion.span
-                              layoutId={DESKTOP_OPTIONS_TITLE_MORPH_ID}
-                              className="cedar-shell__options-label"
-                              transition={MORPH_SURFACE_TRANSITION}
-                            >
-                              {copy.optionsLabel}
-                            </motion.span>
-                          )}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="cedar-shell__orb-options cedar-morph-pill cedar-pressable"
-                          aria-label={copy.optionsLabel}
-                          data-tooltip={copy.optionsLabel}
-                          data-active={isDesktopOptionsActive ? 'true' : undefined}
-                        >
-                          {isDesktopOptionsActive ? null : (
-                            <MorphGhost
-                              layoutId={DESKTOP_OPTIONS_MORPH_ID}
-                              radius={isCompactRail ? 22 : 28}
-                            />
-                          )}
-                          <Grip
-                            size={isCompactRail ? 18 : 20}
-                            strokeWidth={1.65}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      )
-                    }
-                  />
-                </div>
-              }
+              align="end"
+              sideOffset={12}
+              iconSize={18}
+              triggerClassName="cedar-shell__mobile-notifications-btn cedar-morph-pill cedar-pressable"
             />
           </div>
-        ) : null}
-      </aside>
 
-      {/* ── Main content landmark ───────────────────────────────── */}
-      <main id="main-content" tabIndex={-1} className="cedar-shell__main">
-        {children}
-      </main>
+          <div ref={mobileOptionsAnchorRef} className="cedar-shell__mobile-options-anchor">
+            <button
+              type="button"
+              className="cedar-shell__mobile-options-btn cedar-morph-pill cedar-pressable"
+              aria-label={copy.optionsLabel}
+              aria-haspopup="menu"
+              aria-expanded={activeOverlay === 'mobile-options'}
+              data-active={isMobileOptionsActive ? 'true' : undefined}
+              onPointerEnter={prewarmOptionsMenu}
+              onFocus={prewarmOptionsMenu}
+              onClick={handleToggleMobileOptions}
+            >
+              {isMobileOptionsActive ? null : (
+                <m.span
+                  layoutId={MOBILE_OPTIONS_MORPH_ID}
+                  aria-hidden="true"
+                  className="cedar-morph-ghost"
+                  style={{ borderRadius: 29 }}
+                  transition={MORPH_SURFACE_TRANSITION}
+                />
+              )}
+              <Grip size={20} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          </div>
 
-      {/* ── Whisper-quiet bottom-right sync status caption ──────── */}
-      <SyncStatusControl />
-
-      {/* ── Mobile floating bottom pill dock + options button (< 768px) ── */}
-      <div className="cedar-shell__mobile-dock-wrap">
-        <nav aria-label={copy.bottomNavLabel} className="cedar-shell__mobile-dock">
-          {PRIMARY_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const label = t(item.labelKey);
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                aria-label={label}
-                className="cedar-shell__dock-link cedar-morph-pill cedar-pressable"
-              >
-                <span className="cedar-shell__dock-icon" aria-hidden="true">
-                  <Icon size={20} strokeWidth={1.7} aria-hidden="true" />
-                </span>
-                <span className="sr-only">{label}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        <div className="cedar-shell__mobile-notifications-anchor">
-          <NotificationsPopover
-            inbox={notificationsInbox}
-            open={activeOverlay === 'mobile-notifications'}
-            onOpenChange={handleMobileNotificationsChange}
-            side="top"
-            align="end"
-            sideOffset={12}
-            iconSize={18}
-            triggerClassName="cedar-shell__mobile-notifications-btn cedar-morph-pill cedar-pressable"
-          />
-        </div>
-
-        <AppearancePopover
-          open={activeOverlay === 'mobile-appearance'}
-          onOpenChange={handleMobileAppearanceChange}
-          side="top"
-          align="end"
-          overlapTrigger
-          morphId={MOBILE_OPTIONS_MORPH_ID}
-          onBack={() => setActiveOverlay('mobile-options')}
-          anchor={
-            <div className="cedar-shell__mobile-options-anchor">
-              <OptionsMenu
+          {overlayHostSide === 'mobile' && optionsMounted ? (
+            <Suspense fallback={null}>
+              <LazyOptionsMenu
                 open={activeOverlay === 'mobile-options'}
                 onOpenChange={handleMobileOptionsChange}
+                anchorRef={mobileOptionsAnchorRef}
                 side="top"
                 align="end"
                 overlapTrigger
                 morphId={MOBILE_OPTIONS_MORPH_ID}
-                onOpenAppearance={() => setActiveOverlay('mobile-appearance')}
+                onOpenAppearance={() => handleMobileAppearanceChange(true)}
                 onOpenSearch={openPalette}
-                trigger={
-                  <button
-                    type="button"
-                    className="cedar-shell__mobile-options-btn cedar-morph-pill cedar-pressable"
-                    aria-label={copy.optionsLabel}
-                    data-active={isMobileOptionsActive ? 'true' : undefined}
-                  >
-                    {isMobileOptionsActive ? null : (
-                      <MorphGhost layoutId={MOBILE_OPTIONS_MORPH_ID} radius={29} />
-                    )}
-                    <Grip size={20} strokeWidth={1.7} aria-hidden="true" />
-                  </button>
-                }
               />
-            </div>
-          }
-        />
-      </div>
+            </Suspense>
+          ) : null}
 
-      {paletteMounted ? (
-        <Suspense fallback={null}>
-          <LazyCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
-        </Suspense>
-      ) : null}
-    </div>
+          {overlayHostSide === 'mobile' && appearanceMounted ? (
+            <Suspense fallback={null}>
+              <LazyAppearancePopover
+                open={activeOverlay === 'mobile-appearance'}
+                onOpenChange={handleMobileAppearanceChange}
+                anchorRef={mobileOptionsAnchorRef}
+                side="top"
+                align="end"
+                overlapTrigger
+                morphId={MOBILE_OPTIONS_MORPH_ID}
+                onBack={() => handleMobileOptionsChange(true)}
+              />
+            </Suspense>
+          ) : null}
+        </div>
+
+        {paletteMounted ? (
+          <Suspense fallback={null}>
+            <LazyCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+          </Suspense>
+        ) : null}
+      </div>
+    </NotificationsBadgeProvider>
   );
 }
 

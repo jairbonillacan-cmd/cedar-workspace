@@ -479,8 +479,45 @@ export class NotesService {
     const nextPinned = input.pinned !== undefined ? input.pinned : existing.pinned;
     const nextArchived = input.archived !== undefined ? input.archived : existing.archived;
 
-    const statements: D1PreparedStatement[] = [this.prepareBumpSyncCursor(userId, nowIso)];
+    const replacingTags = input.tagSlugs !== undefined;
+    const normalizedSlugs = replacingTags ? normalizeTagSlugs(input.tagSlugs) : undefined;
+    const noteGuardSql =
+      input.expectedVersion !== undefined
+        ? 'EXISTS (SELECT 1 FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?)'
+        : 'EXISTS (SELECT 1 FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NULL)';
+    const noteGuardParams: unknown[] =
+      input.expectedVersion !== undefined
+        ? [noteId, userId, input.expectedVersion]
+        : [noteId, userId];
 
+    // Gate cursor bump and tag writes on the exact optimistic-lock predicate BEFORE bumping
+    // `notes.version` so a 409 CONFLICT / 404 NOT_FOUND race leaves D1 completely untouched.
+    const statements: D1PreparedStatement[] = [
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE ${noteGuardSql}
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, ...noteGuardParams),
+    ];
+
+    if (replacingTags && normalizedSlugs !== undefined) {
+      this.appendConditionalTagSyncStatements(
+        statements,
+        userId,
+        noteId,
+        normalizedSlugs,
+        nowIso,
+        noteGuardSql,
+        noteGuardParams,
+      );
+    }
+
+    const updateStmtIdx = statements.length;
     if (input.expectedVersion !== undefined) {
       statements.push(
         this.d1
@@ -550,14 +587,8 @@ export class NotesService {
       );
     }
 
-    const replacingTags = input.tagSlugs !== undefined;
-    const normalizedSlugs = replacingTags ? normalizeTagSlugs(input.tagSlugs) : undefined;
-    if (replacingTags && normalizedSlugs !== undefined) {
-      this.appendTagSyncStatements(statements, userId, noteId, normalizedSlugs, nowIso, true);
-    }
-
     const results = await this.d1.batch(statements);
-    const updatedRow = results[1]?.results[0] as RawNoteRow | undefined;
+    const updatedRow = results[updateStmtIdx]?.results[0] as RawNoteRow | undefined;
     if (!updatedRow) {
       throw new NotesError(
         input.expectedVersion !== undefined ? 'CONFLICT' : 'NOT_FOUND',
@@ -701,6 +732,48 @@ export class NotesService {
          RETURNING current_seq`,
       )
       .bind(userId, nowIso);
+  }
+
+  private appendConditionalTagSyncStatements(
+    statements: D1PreparedStatement[],
+    userId: string,
+    noteId: string,
+    slugs: readonly string[],
+    nowIso: string,
+    noteGuardSql: string,
+    noteGuardParams: readonly unknown[],
+  ): void {
+    statements.push(
+      this.d1
+        .prepare(`DELETE FROM note_tags WHERE note_id = ? AND user_id = ? AND ${noteGuardSql}`)
+        .bind(noteId, userId, ...noteGuardParams),
+    );
+
+    for (const slug of slugs) {
+      const candidateTagId = crypto.randomUUID();
+      statements.push(
+        this.d1
+          .prepare(
+            `INSERT INTO tags (id, user_id, name, slug, created_at, updated_at, deleted_at)
+             SELECT ?, ?, ?, ?, ?, ?, NULL
+             WHERE ${noteGuardSql}
+             ON CONFLICT(user_id, slug) DO UPDATE SET
+               deleted_at = NULL,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(candidateTagId, userId, slug, slug, nowIso, nowIso, ...noteGuardParams),
+      );
+      statements.push(
+        this.d1
+          .prepare(
+            `INSERT OR IGNORE INTO note_tags (note_id, tag_id, user_id, source, created_at)
+             SELECT ?, id, ?, 'manual', ?
+             FROM tags
+             WHERE user_id = ? AND slug = ? AND ${noteGuardSql}`,
+          )
+          .bind(noteId, userId, nowIso, userId, slug, ...noteGuardParams),
+      );
+    }
   }
 
   private appendTagSyncStatements(

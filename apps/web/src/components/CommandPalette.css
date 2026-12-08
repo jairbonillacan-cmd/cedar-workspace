@@ -1,3 +1,12 @@
+@keyframes cedar-cmdk-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @layer components {
   /* ── Fullscreen scrim (0ms instant open/close, frequency rule) ── */
   .cedar-cmdk__backdrop {
@@ -95,6 +104,18 @@
     flex-shrink: 0;
   }
 
+  .cedar-cmdk__loading {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .cedar-cmdk__spinner {
+    animation: cedar-cmdk-spin 800ms linear infinite;
+  }
+
   .cedar-cmdk__clear-btn {
     display: inline-flex;
     align-items: center;
@@ -134,6 +155,10 @@
   .cedar-cmdk__esc-btn:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-cmdk__esc-close-icon {
+    display: none;
   }
 
   /* ── Scrollable results listbox ──────────────────────────────── */
@@ -354,15 +379,39 @@
     }
   }
 
+  /* ── Mobile virtual-keyboard viewport adaptation ─────────────── */
+  @media (max-width: 47.99rem) {
+    .cedar-cmdk__backdrop {
+      padding-block-start: max(0.75rem, env(safe-area-inset-top, 0px));
+      padding-block-end: max(0.75rem, env(safe-area-inset-bottom, 0px));
+      padding-inline: var(--space-3);
+    }
+
+    .cedar-cmdk__panel {
+      width: calc(100vw - 1.5rem);
+      max-height: calc(var(--cedar-vvh, 100dvh) - 1.5rem);
+    }
+  }
+
   /* ── Touch targets on coarse pointers ────────────────────────── */
   @media (pointer: coarse) {
     .cedar-cmdk__input {
       font-size: max(1rem, 16px);
     }
 
-    .cedar-cmdk__clear-btn {
-      min-width: var(--tap-target-min);
-      min-height: var(--tap-target-min);
+    .cedar-cmdk__clear-btn,
+    .cedar-cmdk__esc-btn {
+      min-inline-size: var(--tap-target-min);
+      min-block-size: var(--tap-target-min);
+      border-radius: var(--radius-sm);
+    }
+
+    .cedar-cmdk__esc-kbd {
+      display: none;
+    }
+
+    .cedar-cmdk__esc-close-icon {
+      display: inline-flex;
     }
 
     .cedar-cmdk__option {
@@ -384,6 +433,10 @@
       animation: none;
       transition: none;
     }
+
+    .cedar-cmdk__spinner {
+      animation: none;
+    }
   }
 
   [data-reduce-motion="true"] .cedar-cmdk__backdrop,
@@ -392,6 +445,10 @@
   [data-reduce-motion="true"] .cedar-cmdk__option {
     animation: none;
     transition: none;
+  }
+
+  [data-reduce-motion="true"] .cedar-cmdk__spinner {
+    animation: none;
   }
 
   /* ── Forced colors / high contrast ───────────────────────────── */

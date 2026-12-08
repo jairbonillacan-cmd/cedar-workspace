@@ -10,6 +10,7 @@ import {
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { scheduleSyncHint } from '../../lib/sync-hint';
 import { requireAuth } from '../auth';
 import { InMindError, ScheduleInMindTodayInputSchema, createInMindService } from './service';
 
@@ -184,6 +185,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const created = await buildService(c, options).create(userId, parsed.data);
+      scheduleSyncHint(c, userId, created.syncSeq, 'in_mind');
       return c.json(created, 201);
     } catch (error) {
       return handleInMindError(c, error);
@@ -215,6 +217,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const updated = await buildService(c, options).update(userId, itemId, parsed.data);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'in_mind');
       return c.json(updated, 200);
     } catch (error) {
       return handleInMindError(c, error);
@@ -246,6 +249,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const result = await buildService(c, options).scheduleToday(userId, itemId, parsed.data);
+      scheduleSyncHint(c, userId, Math.max(result.item.syncSeq, result.task.syncSeq));
       return c.json(result, 200);
     } catch (error) {
       return handleInMindError(c, error);
@@ -277,6 +281,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const updated = await buildService(c, options).snooze(userId, itemId, parsed.data);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'in_mind');
       return c.json(updated, 200);
     } catch (error) {
       return handleInMindError(c, error);
@@ -296,6 +301,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const updated = await buildService(c, options).complete(userId, itemId);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'in_mind');
       return c.json(updated, 200);
     } catch (error) {
       return handleInMindError(c, error);
@@ -315,6 +321,7 @@ export function createInMindRoutes(options: CreateInMindRoutesOptions = {}): Hon
 
     try {
       const deleted = await buildService(c, options).delete(userId, itemId);
+      scheduleSyncHint(c, userId, deleted.syncSeq, 'in_mind');
       return c.json(deleted, 200);
     } catch (error) {
       return handleInMindError(c, error);

@@ -290,14 +290,17 @@ export const SourceQuotesExtension = Extension.create<SourceQuotesExtensionOptio
               litQuote: options.getLitQuote(),
             }),
           apply: (tr, prev, _oldState, newState) => {
-            if (!tr.docChanged && !tr.getMeta(SOURCE_QUOTES_META_KEY)) {
-              return prev;
+            if (tr.getMeta(SOURCE_QUOTES_META_KEY)) {
+              return buildSourceQuoteDecorations(newState.doc, {
+                items: options.getItems(),
+                litItemId: options.getLitItemId(),
+                litQuote: options.getLitQuote(),
+              });
             }
-            return buildSourceQuoteDecorations(newState.doc, {
-              items: options.getItems(),
-              litItemId: options.getLitItemId(),
-              litQuote: options.getLitQuote(),
-            });
+            if (tr.docChanged) {
+              return prev.map(tr.mapping, tr.doc);
+            }
+            return prev;
           },
         },
         props: {

@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import './AiFeatures.css';
+import './AiSelectionBar.css';
 import type { SelectionQuickActionType } from './aiLocalExtractor';
 
 export interface SelectionAnchorRect {
@@ -43,7 +43,9 @@ interface ActionDescriptor {
 
 const VIEWPORT_PADDING_PX = 12;
 const BAR_ESTIMATED_HEIGHT_PX = 44;
-const COMPACT_VIEWPORT_BREAKPOINT_PX = 640;
+const COMPACT_VIEWPORT_BREAKPOINT_PX = 768;
+const MOBILE_DOCK_BOTTOM_EXPR =
+  'max(5.5rem, calc(env(safe-area-inset-bottom, 0px) + 5rem), calc(var(--cedar-kb-inset, 0px) + max(0.75rem, env(safe-area-inset-bottom, 0px))))';
 
 function readViewportWidth(): number {
   return typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -67,7 +69,11 @@ export function AiSelectionBar({
   const trimmedText = selectedText.trim();
   const isShown = visible && trimmedText.length > 0;
   const isBusy = pendingAction !== null;
-  const isCompactViewport = viewportWidth < COMPACT_VIEWPORT_BREAKPOINT_PX;
+  const isCompactViewport =
+    viewportWidth < COMPACT_VIEWPORT_BREAKPOINT_PX ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 47.99rem)').matches);
 
   const copy = useMemo(
     () =>
@@ -207,15 +213,16 @@ export function AiSelectionBar({
   }, [isShown, onDismiss]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') {
+    if (!isShown || typeof window === 'undefined') {
       return undefined;
     }
+    setViewportWidth(window.innerWidth);
     const handleResize = () => {
       setViewportWidth(window.innerWidth);
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, []);
+  }, [isShown]);
 
   const layoutMeasureKey = `${actions.length}:${locale}:${viewportWidth}`;
   useLayoutEffect(() => {
@@ -241,7 +248,7 @@ export function AiSelectionBar({
       return {
         position: 'fixed',
         left: '50%',
-        bottom: 'max(5.5rem, env(safe-area-inset-bottom, 0px) + 5rem)',
+        bottom: MOBILE_DOCK_BOTTOM_EXPR,
         transform: 'translateX(-50%)',
         maxWidth: `calc(100vw - ${VIEWPORT_PADDING_PX * 2}px)`,
       };
@@ -298,6 +305,7 @@ export function AiSelectionBar({
         'cedar-ai-selection-bar__anchor',
         anchorRect && 'cedar-ai-selection-bar__anchor--floating',
       )}
+      data-docked={isCompactViewport && anchorRect ? 'bottom' : undefined}
       style={floatingStyle}
     >
       <div

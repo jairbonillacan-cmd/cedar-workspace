@@ -120,9 +120,10 @@ function extensionForAudioMime(mimeType: string): string {
   return '.webm';
 }
 
-function buildVoiceFileName(mimeType: string): string {
+export function buildVoiceFileName(mimeType: string, locale: SupportedLocale = 'es'): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  return `nota-voz-${stamp}${extensionForAudioMime(mimeType)}`;
+  const prefix = locale === 'en' ? 'voice-note' : 'nota-voz';
+  return `${prefix}-${stamp}${extensionForAudioMime(mimeType)}`;
 }
 
 const VOICE_RECORDER_ERROR_MESSAGES: Readonly<
@@ -529,7 +530,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
         blob,
         mimeType: finalMime,
         durationSeconds: elapsedSeconds,
-        fileName: buildVoiceFileName(finalMime),
+        fileName: buildVoiceFileName(finalMime, localeRef.current),
       };
 
       if (mountedRef.current) {

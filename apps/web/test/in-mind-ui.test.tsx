@@ -238,7 +238,7 @@ describe('En mente UI on /tasks and TasksSidePanel AI proposals', () => {
     });
 
     const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
-    expect(within(toastRegion).getByText('Agendado para hoy')).toBeInTheDocument();
+    expect(await within(toastRegion).findByText('Agendado para hoy')).toBeInTheDocument();
 
     // Undo restores the En mente item and rolls back the guest scheduled task
     fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));

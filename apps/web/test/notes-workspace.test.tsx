@@ -36,7 +36,8 @@ import {
   editorJsonToMarkdown,
   markdownToEditorHtml,
 } from '../src/features/notes/noteMarkdown';
-import { AuthProvider } from '../src/lib/auth-context';
+import { buildVoiceFileName } from '../src/features/notes/useVoiceRecorder';
+import { AuthProvider, SYNC_OWNER_STORAGE_KEY } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
 import { RouterProvider } from '../src/lib/router';
@@ -575,6 +576,51 @@ describe('useVoiceRecorder', () => {
     expect(screen.getByTestId('err-status')).toHaveTextContent('error');
     expect(screen.getByTestId('err-code')).toHaveTextContent('PERMISSION_DENIED');
   });
+
+  it('localizes generated voice filenames by locale (voice-note-* for en, nota-voz-* for es)', async () => {
+    expect(buildVoiceFileName('audio/webm;codecs=opus', 'en')).toMatch(/^voice-note-.*\.webm$/);
+    expect(buildVoiceFileName('audio/mp4', 'en')).toMatch(/^voice-note-.*\.m4a$/);
+    expect(buildVoiceFileName('audio/webm;codecs=opus', 'es')).toMatch(/^nota-voz-.*\.webm$/);
+    expect(buildVoiceFileName('audio/ogg;codecs=opus')).toMatch(/^nota-voz-.*\.ogg$/);
+
+    const { stream } = createFakeStream();
+    const onComplete = vi.fn<(recording: VoiceRecordingResult) => void>();
+
+    function EnglishRecorderHarness(): ReactNode {
+      const recorder = useVoiceRecorder({
+        locale: 'en',
+        onComplete,
+        mediaDevices: { getUserMedia: vi.fn(async () => stream) },
+        mediaRecorderCtor: FakeMediaRecorder as unknown as MediaRecorderConstructorLike,
+      });
+
+      return (
+        <div>
+          <button type="button" onClick={() => void recorder.start()}>
+            start-en
+          </button>
+          <button type="button" onClick={() => void recorder.stop()}>
+            stop-en
+          </button>
+        </div>
+      );
+    }
+
+    render(<EnglishRecorderHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('start-en'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('stop-en'));
+    });
+
+    expect(onComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileName: expect.stringMatching(/^voice-note-.*\.webm$/),
+      }),
+    );
+  });
 });
 
 async function typeIntoRichEditor(editorEl: HTMLElement, text: string): Promise<void> {
@@ -955,12 +1001,27 @@ describe('NotesWorkspace integration', () => {
       expect(queued[0]?.kind).toBe('audio');
     });
 
-    // Verify VoiceCapsule transitions to playback state with local preview URL
+    // Verify VoiceCapsule transitions to playback state with local preview URL, scrub slider, and rate pill
     await waitFor(() => {
       const capsule = screen.getByRole('region', { name: 'Cápsula de voz' });
       expect(capsule).toHaveAttribute('data-state', 'recorded');
       expect(capsule).toHaveAttribute('data-has-audio', 'true');
     });
+
+    const externalAudio = document.querySelector<HTMLAudioElement>('audio[src]');
+    expect(externalAudio).not.toBeNull();
+    const capsuleEl = screen.getByRole('region', { name: 'Cápsula de voz' });
+    const seekSlider = within(capsuleEl).getByRole('slider', { name: 'Posición de reproducción' });
+    fireEvent.keyDown(seekSlider, { key: 'End' });
+    expect(externalAudio?.currentTime).toBeGreaterThanOrEqual(1);
+
+    const speedButton = within(capsuleEl).getByRole('button', { name: 'Velocidad 1x' });
+    fireEvent.click(speedButton);
+    expect(speedButton).toHaveTextContent('1.5x');
+    expect(externalAudio?.playbackRate).toBe(1.5);
+    fireEvent.click(speedButton);
+    expect(speedButton).toHaveTextContent('2x');
+    expect(externalAudio?.playbackRate).toBe(2);
 
     // Reconnect -> uploads voice recording -> switches playback URL to R2 /v1/attachments/:id/content
     act(() => {
@@ -1391,7 +1452,7 @@ describe('NotesWorkspace integration', () => {
       expect(within(tasksPanel).getByText(/0\/[2-9]/)).toBeInTheDocument();
     });
 
-    // 3. Re-select text and run "Resumir" -> appends crisp blockquote + logs AI activity
+    // 3. Re-select text and run "Resumir" -> appends crisp blockquote, preserves undo stack, and provides Undo toast
     selectParagraphText();
     const barAgain = await screen.findByTestId('ai-selection-bar');
     fireEvent.click(within(barAgain).getByRole('button', { name: 'Resumir' }));
@@ -1400,9 +1461,224 @@ describe('NotesWorkspace integration', () => {
       expect(richEditor.querySelector('blockquote')).not.toBeNull();
       expect(richEditor).toHaveTextContent('Resumen:');
     });
+    expect(screen.getByRole('button', { name: 'Deshacer edición' })).not.toBeDisabled();
     expect(
       readLocalAiActivity(SAMPLE_USER.id).some((entry) => entry.quickAction === 'summarize'),
     ).toBe(true);
+
+    const toastRegion = screen.getByRole('region', { name: 'Notificaciones' });
+    expect(within(toastRegion).getByText('Resumen añadido a la nota')).toBeInTheDocument();
+    fireEvent.click(within(toastRegion).getByRole('button', { name: 'Deshacer' }));
+
+    await waitFor(() => {
+      expect(richEditor.querySelector('blockquote')).toBeNull();
+      expect(richEditor).not.toHaveTextContent('Resumen:');
+      expect(richEditor).toHaveTextContent('Preparar demo; revisar métricas');
+    });
+  });
+
+  it('durably queues uploaded attachment deletions offline and replays DELETE on reconnect', async () => {
+    const deletedAttachmentIds: string[] = [];
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeNote({ id: 'note-att-del', title: 'Nota con PDF', body: 'Revisar contrato' }),
+    );
+    await storage.putAttachment({
+      id: 'att-uploaded-1',
+      noteId: 'note-att-del',
+      userId: SAMPLE_USER.id,
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      fileName: 'contrato.pdf',
+      sizeBytes: 4096,
+      r2Key: 'users/user-ada/att-uploaded-1.pdf',
+      uploadStatus: 'uploaded',
+      durationSeconds: null,
+      widthPx: null,
+      heightPx: null,
+      pageCount: 2,
+      extractedText: null,
+      createdAt: '2026-12-06T22:00:00.000Z',
+      updatedAt: '2026-12-06T22:00:00.000Z',
+    });
+
+    setNavigatorOnline(true);
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-att-del',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/attachments/') && init?.method === 'DELETE') {
+        const match = /\/v1\/attachments\/([^/?]+)/.exec(url);
+        if (match?.[1]) {
+          deletedAttachmentIds.push(decodeURIComponent(match[1]));
+        }
+        return jsonResponse({ deleted: true });
+      }
+      if (url.includes('/v1/sync/push')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as SyncPushRequest;
+        return jsonResponse({
+          serverSeq: 2,
+          serverTime: '2026-12-06T22:15:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: 2,
+            syncSeq: 2,
+          })),
+        });
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return jsonResponse({
+          cursor: 2,
+          nextCursor: 2,
+          hasMore: false,
+          serverTime: '2026-12-06T22:16:00.000Z',
+          changes: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const apiClient = createCedarApiClient({ baseUrl: 'https://api.example.com', fetchImpl });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <NotesWorkspace saveDebounceMs={25} />
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const removeBtn = await screen.findByRole('button', { name: 'Eliminar contrato.pdf' });
+
+    // Go offline before deleting the uploaded attachment
+    act(() => {
+      setNavigatorOnline(false);
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    fireEvent.click(removeBtn);
+
+    await waitFor(async () => {
+      expect(await storage.listAttachments('note-att-del')).toHaveLength(0);
+      const pendingDeletes = await storage.listOutboxAttachmentDeletes();
+      expect(pendingDeletes).toHaveLength(1);
+      expect(pendingDeletes[0]?.attachmentId).toBe('att-uploaded-1');
+    });
+    expect(deletedAttachmentIds).toEqual([]);
+
+    // Reconnect -> SyncEngine replays queued DELETE against /v1/attachments/:id
+    act(() => {
+      setNavigatorOnline(true);
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(async () => {
+      expect(deletedAttachmentIds).toEqual(['att-uploaded-1']);
+      expect(await storage.listOutboxAttachmentDeletes()).toHaveLength(0);
+    });
+  });
+
+  it('hydrates local cached notes immediately while auth session is loading when cached owner matches, and avoids redundant storage scans on save', async () => {
+    window.localStorage.setItem(SYNC_OWNER_STORAGE_KEY, SAMPLE_USER.id);
+    window.localStorage.setItem('cedar-cached-auth-user-v1', JSON.stringify(SAMPLE_USER));
+
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeNote({ id: 'note-instant', title: 'Carga instantánea', body: 'Disponible sin RTT' }),
+    );
+    const listNotesSpy = vi.spyOn(storage, 'listNotes');
+
+    let resolveSession!: (res: Response) => void;
+    const pendingSessionPromise = new Promise<Response>((resolve) => {
+      resolveSession = resolve;
+    });
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return pendingSessionPromise;
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 0,
+          hasMore: false,
+          serverTime: '2026-12-06T22:16:00.000Z',
+          changes: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const apiClient = createCedarApiClient({ baseUrl: 'https://api.example.com', fetchImpl });
+    const syncEngine = createWebSyncEngine(apiClient, storage, { syncHintDebounceMs: 0 });
+    setNavigatorOnline(false);
+
+    render(
+      <ThemeProvider initialMode="light">
+        <I18nProvider initialLocale="es">
+          <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+            <AuthProvider syncWebSocket={false}>
+              <NotesWorkspace saveDebounceMs={20} />
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    // Note is hydrated immediately from local storage even though get-session has NOT resolved yet!
+    await waitFor(() => {
+      expect(screen.getByTestId('note-rich-editor')).toHaveTextContent('Disponible sin RTT');
+    });
+
+    // Resolve auth session now
+    resolveSession(
+      jsonResponse({
+        session: {
+          id: 'sess-instant',
+          userId: SAMPLE_USER.id,
+          expiresAt: '2026-12-08T00:00:00.000Z',
+        },
+        user: SAMPLE_USER,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(listNotesSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    const scansBeforeEdit = listNotesSpy.mock.calls.length;
+
+    // Editing and persisting locally while offline should NOT trigger extra listNotes() scans
+    const richEditor = screen.getByTestId('note-rich-editor');
+    await typeIntoRichEditor(richEditor, 'Edición local sin escaneos redundantes');
+    await waitFor(async () => {
+      const saved = await storage.getNote('note-instant');
+      expect(saved?.body).toContain('Edición local sin escaneos redundantes');
+    });
+    expect(listNotesSpy.mock.calls.length).toBe(scansBeforeEdit);
   });
 
   it('selects the requested note when mounted under RouterProvider with ?note=<id>', async () => {
@@ -1498,7 +1774,7 @@ describe('NotesWorkspace integration', () => {
       expect(screen.getByTestId('note-rich-editor')).toHaveTextContent('Resumen general');
     });
 
-    const searchBtn = screen.getByRole('button', { name: 'Buscar (Ctrl+K)' });
+    const searchBtn = screen.getByRole('button', { name: /^Buscar · (Ctrl\+K|⌘K)$/ });
     expect(searchBtn).not.toHaveAttribute('title');
     fireEvent.click(searchBtn);
 
@@ -1688,16 +1964,16 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
     expect(screen.getByText('08:00')).toBeInTheDocument();
 
-    // Switch between Día, Semana, and Agenda tabs
-    fireEvent.click(screen.getByRole('tab', { name: 'Día' }));
+    // Switch between Día, Semana, and Agenda view radios
+    fireEvent.click(screen.getByRole('radio', { name: 'Día' }));
     expect(screen.getByTestId('calendar-surface')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
     expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
 
     // Add a calendar event via inline right dock
     fireEvent.click(screen.getAllByRole('button', { name: 'Nuevo evento' })[0] as HTMLElement);
-    const eventDock = screen.getByTestId('calendar-event-dock');
+    const eventDock = await screen.findByTestId('calendar-event-dock');
     fireEvent.change(within(eventDock).getByLabelText('Título'), {
       target: { value: 'Sesión de enfoque' },
     });

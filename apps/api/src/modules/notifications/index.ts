@@ -35,6 +35,7 @@ export {
   base64UrlDecode,
   base64UrlEncode,
   createVapidJwt,
+  isAllowedProductionPushHost,
   normalizeVapidPublicKey,
   sendWebPushNotification,
 } from './web-push';

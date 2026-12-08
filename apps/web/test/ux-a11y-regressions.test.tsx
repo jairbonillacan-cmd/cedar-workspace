@@ -65,9 +65,9 @@ describe('UX, A11y & Mobile-Native Regressions', () => {
     const dialog = screen.getByRole('dialog', { name: /apariencia/i });
     expect(dialog).toBeInTheDocument();
 
-    // Switch theme inside SegmentedTabs, then immediately press Escape on window
-    const darkTab = screen.getByRole('tab', { name: /oscuro/i });
-    fireEvent.click(darkTab);
+    // Switch theme inside SegmentedTabs (radiogroup mode), then immediately press Escape on window
+    const darkRadio = screen.getByRole('radio', { name: /oscuro/i });
+    fireEvent.click(darkRadio);
 
     fireEvent.keyDown(window, { key: 'Escape' });
 

@@ -1,13 +1,6 @@
-import { motion, useReducedMotionConfig } from 'motion/react';
-import {
-  type HTMLAttributes,
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react';
+import { useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
+import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useId, useRef } from 'react';
 import { cn } from '../../lib/cn';
 import './SegmentedTabs.css';
 
@@ -22,6 +15,7 @@ export interface SegmentedTabOption<T extends string = string> {
 
 export type SegmentedTabsSize = 'sm' | 'md';
 export type SegmentedTabsOrientation = 'horizontal' | 'vertical';
+export type SegmentedTabsMode = 'tabs' | 'radiogroup';
 
 export interface SegmentedTabsProps<T extends string = string>
   extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange'> {
@@ -30,6 +24,7 @@ export interface SegmentedTabsProps<T extends string = string>
   onValueChange: (value: T) => void;
   size?: SegmentedTabsSize;
   orientation?: SegmentedTabsOrientation;
+  mode?: SegmentedTabsMode;
   fullWidth?: boolean;
   layoutId?: string;
   idPrefix?: string;
@@ -96,6 +91,7 @@ export function SegmentedTabs<T extends string = string>({
   onValueChange,
   size = 'md',
   orientation = 'horizontal',
+  mode = 'tabs',
   fullWidth = false,
   layoutId,
   idPrefix,
@@ -104,28 +100,11 @@ export function SegmentedTabs<T extends string = string>({
 }: SegmentedTabsProps<T>) {
   const generatedId = useId();
   const prefersReducedMotion = useReducedMotionConfig();
-  const [appReducedMotion, setAppReducedMotion] = useState<boolean>(() =>
-    typeof document !== 'undefined'
-      ? document.documentElement.dataset.reduceMotion === 'true'
-      : false,
-  );
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-      return;
-    }
-    const root = document.documentElement;
-    const sync = () => setAppReducedMotion(root.dataset.reduceMotion === 'true');
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(root, { attributes: true, attributeFilter: ['data-reduce-motion'] });
-    return () => observer.disconnect();
-  }, []);
+  const isRadioGroup = mode === 'radiogroup';
 
   const pillLayoutId = layoutId ?? `cedar-segmented-pill-${generatedId}`;
-  const pillTransition =
-    prefersReducedMotion || appReducedMotion ? INSTANT_TRANSITION : LIQUID_TAB_TRANSITION;
+  const pillTransition = prefersReducedMotion ? INSTANT_TRANSITION : LIQUID_TAB_TRANSITION;
 
   const enabledIndices: number[] = [];
   for (let index = 0; index < options.length; index += 1) {
@@ -165,26 +144,17 @@ export function SegmentedTabs<T extends string = string>({
     const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
     const prevKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
 
-    switch (event.key) {
-      case nextKey: {
-        nextIndex = enabledIndices[(currentEnabledPos + 1) % enabledIndices.length];
-        break;
-      }
-      case prevKey: {
-        nextIndex =
-          enabledIndices[(currentEnabledPos - 1 + enabledIndices.length) % enabledIndices.length];
-        break;
-      }
-      case 'Home': {
-        nextIndex = enabledIndices[0];
-        break;
-      }
-      case 'End': {
-        nextIndex = enabledIndices[enabledIndices.length - 1];
-        break;
-      }
-      default:
-        return;
+    if (event.key === nextKey || (isRadioGroup && event.key === 'ArrowDown')) {
+      nextIndex = enabledIndices[(currentEnabledPos + 1) % enabledIndices.length];
+    } else if (event.key === prevKey || (isRadioGroup && event.key === 'ArrowUp')) {
+      nextIndex =
+        enabledIndices[(currentEnabledPos - 1 + enabledIndices.length) % enabledIndices.length];
+    } else if (event.key === 'Home') {
+      nextIndex = enabledIndices[0];
+    } else if (event.key === 'End') {
+      nextIndex = enabledIndices[enabledIndices.length - 1];
+    } else {
+      return;
     }
 
     if (nextIndex !== undefined) {
@@ -195,7 +165,7 @@ export function SegmentedTabs<T extends string = string>({
 
   return (
     <div
-      role="tablist"
+      role={isRadioGroup ? 'radiogroup' : 'tablist'}
       aria-orientation={orientation}
       data-orientation={orientation}
       className={cn(
@@ -219,9 +189,10 @@ export function SegmentedTabs<T extends string = string>({
             }}
             id={tabId}
             type="button"
-            role="tab"
-            aria-selected={isSelected}
-            aria-controls={option.panelId}
+            role={isRadioGroup ? 'radio' : 'tab'}
+            aria-selected={isRadioGroup ? undefined : isSelected}
+            aria-checked={isRadioGroup ? isSelected : undefined}
+            aria-controls={isRadioGroup ? undefined : option.panelId}
             disabled={option.disabled}
             tabIndex={index === focusableIndex ? 0 : -1}
             className="cedar-segmented-tabs__tab"
@@ -233,7 +204,7 @@ export function SegmentedTabs<T extends string = string>({
             onKeyDown={(event) => handleKeyDown(event, index)}
           >
             {isSelected ? (
-              <motion.span
+              <m.span
                 layoutId={pillLayoutId}
                 className="cedar-segmented-tabs__pill"
                 transition={pillTransition}

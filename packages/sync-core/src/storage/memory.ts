@@ -3,6 +3,7 @@ import type {
   ListNotesOptions,
   LocalConflictCopy,
   QueuedAttachment,
+  QueuedAttachmentDelete,
   QueuedMutation,
   SyncStorageAdapter,
 } from '../types';
@@ -17,13 +18,24 @@ function cloneValue<T>(value: T): T {
 }
 
 export class InMemorySyncStorage implements SyncStorageAdapter {
+  readonly dbName?: string;
   private readonly notes = new Map<string, Note>();
   private readonly attachments = new Map<string, NoteAttachment>();
   private readonly outboxMutations = new Map<string, OrderedEntry<QueuedMutation>>();
   private readonly outboxAttachments = new Map<string, OrderedEntry<QueuedAttachment>>();
+  private readonly outboxAttachmentDeletes = new Map<
+    string,
+    OrderedEntry<QueuedAttachmentDelete>
+  >();
   private readonly conflictCopies = new Map<string, LocalConflictCopy>();
   private cursor = 0;
   private orderCounter = 0;
+
+  constructor(options?: { dbName?: string }) {
+    if (options?.dbName !== undefined) {
+      this.dbName = options.dbName;
+    }
+  }
 
   async getNote(id: string): Promise<Note | null> {
     const note = this.notes.get(id);
@@ -122,6 +134,30 @@ export class InMemorySyncStorage implements SyncStorageAdapter {
     this.outboxAttachments.delete(id);
   }
 
+  async getOutboxAttachmentDelete(attachmentId: string): Promise<QueuedAttachmentDelete | null> {
+    const entry = this.outboxAttachmentDeletes.get(attachmentId);
+    return entry === undefined ? null : cloneValue(entry.item);
+  }
+
+  async listOutboxAttachmentDeletes(): Promise<QueuedAttachmentDelete[]> {
+    return Array.from(this.outboxAttachmentDeletes.values())
+      .sort((a, b) => a.item.createdAt.localeCompare(b.item.createdAt) || a.order - b.order)
+      .map((entry) => cloneValue(entry.item));
+  }
+
+  async putOutboxAttachmentDelete(entry: QueuedAttachmentDelete): Promise<void> {
+    const existing = this.outboxAttachmentDeletes.get(entry.attachmentId);
+    const order = existing !== undefined ? existing.order : ++this.orderCounter;
+    this.outboxAttachmentDeletes.set(entry.attachmentId, {
+      item: cloneValue(entry),
+      order,
+    });
+  }
+
+  async removeOutboxAttachmentDelete(attachmentId: string): Promise<void> {
+    this.outboxAttachmentDeletes.delete(attachmentId);
+  }
+
   async getConflictCopy(id: string): Promise<LocalConflictCopy | null> {
     const copy = this.conflictCopies.get(id);
     return copy === undefined ? null : cloneValue(copy);
@@ -163,6 +199,7 @@ export class InMemorySyncStorage implements SyncStorageAdapter {
     this.attachments.clear();
     this.outboxMutations.clear();
     this.outboxAttachments.clear();
+    this.outboxAttachmentDeletes.clear();
     this.conflictCopies.clear();
     this.cursor = 0;
     this.orderCounter = 0;

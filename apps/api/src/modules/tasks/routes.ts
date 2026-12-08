@@ -3,6 +3,7 @@ import { TaskStatusSchema } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { scheduleSyncHint } from '../../lib/sync-hint';
 import { requireAuth } from '../auth';
 import {
   CreateSubtaskInputSchema,
@@ -216,6 +217,11 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const created = await service.createTask(userId, parsed.data);
+      const maxSeq = created.subtasks.reduce(
+        (max, sub) => Math.max(max, sub.syncSeq),
+        created.syncSeq,
+      );
+      scheduleSyncHint(c, userId, maxSeq, created.subtasks.length > 0 ? undefined : 'task');
       return c.json(created, 201);
     } catch (error) {
       return handleTasksError(c, error);
@@ -251,6 +257,7 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const updated = await service.updateTask(userId, taskId, parsed.data);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'task');
       return c.json(updated, 200);
     } catch (error) {
       return handleTasksError(c, error);
@@ -274,6 +281,7 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const deleted = await service.deleteTask(userId, taskId);
+      scheduleSyncHint(c, userId, deleted.syncSeq, 'task');
       return c.json(deleted, 200);
     } catch (error) {
       return handleTasksError(c, error);
@@ -309,6 +317,7 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const created = await service.addSubtask(userId, taskId, parsed.data);
+      scheduleSyncHint(c, userId, created.syncSeq, 'subtask');
       return c.json(created, 201);
     } catch (error) {
       return handleTasksError(c, error);
@@ -345,6 +354,7 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const updated = await service.updateSubtask(userId, taskId, subtaskId, parsed.data);
+      scheduleSyncHint(c, userId, updated.syncSeq, 'subtask');
       return c.json(updated, 200);
     } catch (error) {
       return handleTasksError(c, error);
@@ -369,6 +379,7 @@ export function createTasksRoutes(options: CreateTasksRoutesOptions = {}): Hono<
         now: options.now,
       });
       const deleted = await service.deleteSubtask(userId, taskId, subtaskId);
+      scheduleSyncHint(c, userId, deleted.syncSeq, 'subtask');
       return c.json(deleted, 200);
     } catch (error) {
       return handleTasksError(c, error);

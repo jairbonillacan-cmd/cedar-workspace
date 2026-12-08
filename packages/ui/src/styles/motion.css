@@ -241,18 +241,6 @@
   }
 }
 
-@keyframes cedar-button-click {
-  0% {
-    transform: scaleX(1) scaleY(1);
-  }
-  50% {
-    transform: scaleX(0.95) scaleY(0.9);
-  }
-  100% {
-    transform: scaleX(1) scaleY(1);
-  }
-}
-
 @keyframes cedar-dock-panel-in {
   from {
     opacity: 0;
@@ -326,24 +314,6 @@
   }
   100% {
     transform: translate3d(-4%, -3%, 0) scale(1);
-  }
-}
-
-@keyframes cedar-blob-orbit-1 {
-  0% {
-    transform: rotate(0deg) translateX(72px) rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg) translateX(72px) rotate(-360deg);
-  }
-}
-
-@keyframes cedar-blob-orbit-2 {
-  0% {
-    transform: rotate(180deg) translateY(56px) rotate(-180deg);
-  }
-  100% {
-    transform: rotate(-180deg) translateY(56px) rotate(180deg);
   }
 }
 
@@ -807,12 +777,14 @@
 [data-reduce-motion="true"] .cedar-shake {
   animation: none;
   transform: none;
+  will-change: auto;
 }
 
 [data-reduce-motion="true"] .cedar-shimmer::after,
 [data-reduce-motion="true"] .cedar-shimmer-text::before {
   animation: none;
   opacity: 0;
+  will-change: auto;
 }
 
 [data-reduce-motion="true"] .cedar-check-draw,
@@ -860,161 +832,6 @@
   transform: none;
 }
 
-/* Full parity across @cedar/ui atoms & molecules when in-app Reduce Motion is enabled */
-[data-reduce-motion="true"] .cedar-overlay-fade[data-state="open"],
-[data-reduce-motion="true"] .cedar-modal-overlay[data-state="open"],
-[data-reduce-motion="true"] .cedar-modal-content[data-state="open"],
-[data-reduce-motion="true"] .cedar-sheet-overlay[data-state="open"],
-[data-reduce-motion="true"]
-  .cedar-sheet-content[data-state="open"]:not(
-    .cedar-sheet-content--dragging,
-    .cedar-sheet-content--snapping,
-    .cedar-sheet-content--dismissing
-  ),
-[data-reduce-motion="true"] .cedar-popover-content[data-state="open"],
-[data-reduce-motion="true"] .cedar-dropdown-content[data-state="open"],
-[data-reduce-motion="true"] .cedar-toast-item[data-state="open"] {
-  animation: cedar-overlay-in var(--dur-micro) ease forwards;
-  filter: none;
-  transform: none;
-  will-change: auto;
-}
-
-[data-reduce-motion="true"] .cedar-overlay-fade[data-state="closed"],
-[data-reduce-motion="true"] .cedar-modal-overlay[data-state="closed"],
-[data-reduce-motion="true"] .cedar-modal-content[data-state="closed"],
-[data-reduce-motion="true"] .cedar-sheet-overlay[data-state="closed"],
-[data-reduce-motion="true"] .cedar-sheet-content[data-state="closed"],
-[data-reduce-motion="true"] .cedar-popover-content[data-state="closed"],
-[data-reduce-motion="true"] .cedar-dropdown-content[data-state="closed"],
-[data-reduce-motion="true"] .cedar-toast-item[data-state="closed"] {
-  animation: cedar-overlay-out var(--dur-micro) ease forwards;
-  filter: none;
-  transform: none;
-  will-change: auto;
-}
-
-[data-reduce-motion="true"] .cedar-button,
-[data-reduce-motion="true"] .cedar-button__content,
-[data-reduce-motion="true"] .cedar-button__spinner,
-[data-reduce-motion="true"] .cedar-icon-button,
-[data-reduce-motion="true"] .cedar-icon-button__icon,
-[data-reduce-motion="true"] .cedar-icon-button__spinner,
-[data-reduce-motion="true"] .cedar-badge,
-[data-reduce-motion="true"] .cedar-chip--interactive,
-[data-reduce-motion="true"] .cedar-chip__remove,
-[data-reduce-motion="true"] .cedar-input,
-[data-reduce-motion="true"] .cedar-input-label,
-[data-reduce-motion="true"] .cedar-input-control,
-[data-reduce-motion="true"] .cedar-input-slot,
-[data-reduce-motion="true"] .cedar-input-clear,
-[data-reduce-motion="true"] .cedar-input-error,
-[data-reduce-motion="true"] .cedar-textarea,
-[data-reduce-motion="true"] .cedar-textarea-control,
-[data-reduce-motion="true"] .cedar-textarea-error,
-[data-reduce-motion="true"] .cedar-checkbox-box,
-[data-reduce-motion="true"] .cedar-checkbox-box::after,
-[data-reduce-motion="true"] .cedar-checkbox-mark,
-[data-reduce-motion="true"] .cedar-checkbox-dash,
-[data-reduce-motion="true"] .cedar-checkbox-label,
-[data-reduce-motion="true"] .cedar-checkbox-description,
-[data-reduce-motion="true"] .cedar-toggle-switch,
-[data-reduce-motion="true"] .cedar-toggle-thumb,
-[data-reduce-motion="true"] .cedar-skeleton,
-[data-reduce-motion="true"] .cedar-skeleton::after,
-[data-reduce-motion="true"] .cedar-thinking__shimmer,
-[data-reduce-motion="true"] .cedar-thinking__shimmer::before,
-[data-reduce-motion="true"] .cedar-thinking__done,
-[data-reduce-motion="true"] .cedar-dropdown-item,
-[data-reduce-motion="true"] .cedar-modal-close,
-[data-reduce-motion="true"] .cedar-sheet-close,
-[data-reduce-motion="true"] .cedar-toast-item__action,
-[data-reduce-motion="true"] .cedar-toast-item__close,
-[data-reduce-motion="true"] .cedar-voice-capsule,
-[data-reduce-motion="true"] .cedar-voice-capsule__bar,
-[data-reduce-motion="true"] .cedar-voice-capsule__dot,
-[data-reduce-motion="true"] .cedar-voice-capsule__btn,
-[data-reduce-motion="true"] .cedar-voice-capsule__rate,
-[data-reduce-motion="true"] .cedar-voice-capsule__icon-slot,
-[data-reduce-motion="true"] .cedar-voice-capsule__spinner,
-[data-reduce-motion="true"] .cedar-credit-meter__fill,
-[data-reduce-motion="true"] .cedar-credit-meter__action,
-[data-reduce-motion="true"] .cedar-credit-meter__compact-action,
-[data-reduce-motion="true"] .cedar-segmented-tabs__tab,
-[data-reduce-motion="true"] .cedar-segmented-tabs__content,
-[data-reduce-motion="true"] .cedar-segmented-tabs__icon,
-[data-reduce-motion="true"] .cedar-segmented-tabs__count,
-[data-reduce-motion="true"] .cedar-attachment-card,
-[data-reduce-motion="true"] .cedar-attachment-card__main--interactive,
-[data-reduce-motion="true"] .cedar-attachment-card__remove,
-[data-reduce-motion="true"] .cedar-attachment-card__status-spinner {
-  animation: none;
-  transition-duration: 0ms;
-  will-change: auto;
-}
-
-[data-reduce-motion="true"] .cedar-thinking__shimmer::before,
-[data-reduce-motion="true"] .cedar-checkbox-box::after {
-  opacity: 0;
-}
-
-[data-reduce-motion="true"] .cedar-voice-capsule,
-[data-reduce-motion="true"] .cedar-voice-capsule__icon-slot,
-[data-reduce-motion="true"] .cedar-attachment-card {
-  filter: none;
-}
-
-[data-reduce-motion="true"] .cedar-button:active:not(:disabled, [aria-disabled="true"]),
-[data-reduce-motion="true"] .cedar-icon-button:active:not(:disabled, [aria-disabled="true"]),
-[data-reduce-motion="true"] .cedar-chip--interactive:active:not(:disabled, [aria-disabled="true"]),
-[data-reduce-motion="true"] .cedar-chip__remove:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-input-clear[data-visible="true"]:active,
-[data-reduce-motion="true"] .cedar-checkbox:active:not([data-disabled="true"]) .cedar-checkbox-box,
-[data-reduce-motion="true"] .cedar-dropdown-item:active:not([data-disabled]),
-[data-reduce-motion="true"] .cedar-modal-close:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-sheet-close:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-toast-item__action:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-toast-item__close:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-voice-capsule__btn:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-voice-capsule__rate:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-credit-meter__action:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-credit-meter__compact-action:active:not(:disabled),
-[data-reduce-motion="true"]
-  .cedar-segmented-tabs__tab:active:not(:disabled)
-  .cedar-segmented-tabs__content,
-[data-reduce-motion="true"] .cedar-attachment-card__main--interactive:active:not(:disabled),
-[data-reduce-motion="true"] .cedar-attachment-card__remove:active:not(:disabled) {
-  transform: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  [data-reduce-motion="true"] .cedar-button--primary:hover:not(:disabled, [aria-disabled="true"]),
-  [data-reduce-motion="true"] .cedar-button--accent:hover:not(:disabled, [aria-disabled="true"]),
-  [data-reduce-motion="true"] .cedar-button--danger:hover:not(:disabled, [aria-disabled="true"]) {
-    transform: none;
-  }
-}
-
-[data-reduce-motion="true"]
-  .cedar-toggle-switch:active:not(:disabled)
-  .cedar-toggle-thumb[data-state="unchecked"] {
-  transform: translateX(0);
-}
-
-[data-reduce-motion="true"]
-  .cedar-toggle-switch:active:not(:disabled)
-  .cedar-toggle-thumb[data-state="checked"] {
-  transform: translateX(1.25rem);
-}
-
-[data-reduce-motion="true"] .cedar-shimmer::after {
-  will-change: auto;
-}
-
-[data-reduce-motion="true"] .cedar-shake {
-  will-change: auto;
-}
-
 [data-reduce-motion="true"] *,
 [data-reduce-motion="true"] *::before,
 [data-reduce-motion="true"] *::after {
@@ -1023,6 +840,11 @@
 
 /* ── Mandatory reduced-motion override ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+  }
   .cedar-flow-in,
   [data-flow-item],
   .cedar-general-in,

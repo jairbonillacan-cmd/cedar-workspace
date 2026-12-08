@@ -29,12 +29,12 @@ import {
   AnimatePresence,
   LayoutGroup,
   type Variants,
-  motion,
   useAnimate,
   useDragControls,
   useMotionValue,
   useReducedMotionConfig,
 } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type FormEvent,
   type PointerEvent,
@@ -65,6 +65,7 @@ import {
   getPriorityPresentation,
   getTaskStatusPresentation,
 } from './useWorkspaceTasks';
+import './TaskDetailModal.css';
 
 const LazyTaskDetailRichNoteEditor = lazy(() => import('./TaskDetailRichNoteEditor'));
 
@@ -87,7 +88,8 @@ const DEFAULT_WIDTH = 496;
 const DEFAULT_HEIGHT = 576;
 const MIN_WIDTH = 280;
 const MIN_HEIGHT = 380;
-const MOBILE_MEDIA_QUERY = '(max-width: 47.99rem)';
+const MOBILE_MEDIA_QUERY = '(max-width: 59.99rem)';
+const MOBILE_MEDIA_QUERY_PX = '(max-width: 959px)';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -103,7 +105,10 @@ function readIsMobileViewport(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;
   }
-  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+  return (
+    window.matchMedia(MOBILE_MEDIA_QUERY).matches ||
+    window.matchMedia(MOBILE_MEDIA_QUERY_PX).matches
+  );
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -296,17 +301,29 @@ export function TaskDetailModal({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return undefined;
     }
-    const mql = window.matchMedia(MOBILE_MEDIA_QUERY);
-    setIsMobile(mql.matches);
-    const handleChange = (event: MediaQueryListEvent) => {
-      setIsMobile(event.matches);
+    const mqlRem = window.matchMedia(MOBILE_MEDIA_QUERY);
+    const mqlPx = window.matchMedia(MOBILE_MEDIA_QUERY_PX);
+    const sync = () => {
+      setIsMobile(mqlRem.matches || mqlPx.matches);
     };
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', handleChange);
-      return () => mql.removeEventListener('change', handleChange);
+    sync();
+    if (
+      typeof mqlRem.addEventListener === 'function' &&
+      typeof mqlPx.addEventListener === 'function'
+    ) {
+      mqlRem.addEventListener('change', sync);
+      mqlPx.addEventListener('change', sync);
+      return () => {
+        mqlRem.removeEventListener('change', sync);
+        mqlPx.removeEventListener('change', sync);
+      };
     }
-    mql.addListener(handleChange);
-    return () => mql.removeListener(handleChange);
+    mqlRem.addListener(sync);
+    mqlPx.addListener(sync);
+    return () => {
+      mqlRem.removeListener(sync);
+      mqlPx.removeListener(sync);
+    };
   }, []);
 
   const copy = useMemo(
@@ -799,7 +816,7 @@ export function TaskDetailModal({
           >
             <AnimatePresence mode="popLayout" initial={false}>
               {confirmAction !== null ? (
-                <motion.div
+                <m.div
                   key={confirmAction}
                   layoutId={isReducedMotion ? undefined : confirmMorphId(confirmAction)}
                   className="cedar-task-inspector__confirm"
@@ -850,9 +867,9 @@ export function TaskDetailModal({
                       {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
                     </Button>
                   </div>
-                </motion.div>
+                </m.div>
               ) : (
-                <motion.div
+                <m.div
                   key="bar"
                   className="cedar-task-inspector__bar"
                   initial={isReducedMotion ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }}
@@ -915,7 +932,7 @@ export function TaskDetailModal({
                       <Trash2 size={15} strokeWidth={1.55} aria-hidden="true" />
                     </button>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
           </header>
@@ -1112,7 +1129,7 @@ export function TaskDetailModal({
                 <LayoutGroup id={subtaskHoverScope}>
                   <ul
                     className="cedar-task-inspector__subtasks-list"
-                    onMouseLeave={() => setHoveredSubtaskId(null)}
+                    onPointerLeave={() => setHoveredSubtaskId(null)}
                   >
                     {activeTask.subtasks.map((sub) => {
                       const isEditingSubtask = editingSubtaskId === sub.id;
@@ -1120,7 +1137,11 @@ export function TaskDetailModal({
                         <li
                           key={sub.id}
                           className="cedar-task-inspector__subtask-row"
-                          onMouseEnter={() => setHoveredSubtaskId(sub.id)}
+                          onPointerEnter={(event) => {
+                            if (event.pointerType === 'mouse') {
+                              setHoveredSubtaskId(sub.id);
+                            }
+                          }}
                         >
                           <AnimatePresence>
                             {hoveredSubtaskId === sub.id && !isReducedMotion ? (
@@ -1297,7 +1318,7 @@ export function TaskDetailModal({
 
   const modalNode =
     isDesktopDialogReady && task ? (
-      <motion.dialog
+      <m.dialog
         ref={dialogRef}
         key="task-inspector"
         open
@@ -1346,13 +1367,13 @@ export function TaskDetailModal({
           onPointerUp={handleResizePointerEnd}
           onPointerCancel={handleResizePointerEnd}
         />
-      </motion.dialog>
+      </m.dialog>
     ) : null;
 
   return createPortal(
     <AnimatePresence custom={exitOriginRef.current}>
       {isDesktopDialogReady && task ? (
-        <motion.div
+        <m.div
           key="task-inspector-scrim"
           aria-hidden="true"
           className="cedar-task-inspector__scrim"

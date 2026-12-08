@@ -3,6 +3,7 @@ import type {
   ListNotesOptions,
   LocalConflictCopy,
   QueuedAttachment,
+  QueuedAttachmentDelete,
   QueuedMutation,
   SyncStorageAdapter,
 } from '../types';
@@ -29,10 +30,11 @@ const ALL_STORES: readonly string[] = [
 ];
 
 const CURSOR_META_KEY = 'cursor';
+const PENDING_ATTACHMENT_DELETES_META_KEY = 'pendingAttachmentDeletes';
 
 interface MetaRecord {
   key: string;
-  value: number;
+  value: unknown;
 }
 
 interface StoredQueuedMutation extends QueuedMutation {
@@ -40,6 +42,10 @@ interface StoredQueuedMutation extends QueuedMutation {
 }
 
 interface StoredQueuedAttachment extends QueuedAttachment {
+  __order?: number;
+}
+
+interface StoredQueuedAttachmentDelete extends QueuedAttachmentDelete {
   __order?: number;
 }
 
@@ -65,8 +71,46 @@ function stripAttachmentOrder(record: StoredQueuedAttachment): QueuedAttachment 
   return clean;
 }
 
+function stripAttachmentDeleteOrder(record: StoredQueuedAttachmentDelete): QueuedAttachmentDelete {
+  const { __order: _order, ...clean } = record;
+  return clean;
+}
+
+function parseStoredAttachmentDeletes(value: unknown): StoredQueuedAttachmentDelete[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const items: StoredQueuedAttachmentDelete[] = [];
+  for (const raw of value) {
+    if (typeof raw !== 'object' || raw === null) {
+      continue;
+    }
+    const record = raw as Record<string, unknown>;
+    if (
+      typeof record.attachmentId !== 'string' ||
+      typeof record.noteId !== 'string' ||
+      typeof record.createdAt !== 'string' ||
+      typeof record.attempts !== 'number' ||
+      !Number.isFinite(record.attempts)
+    ) {
+      continue;
+    }
+    items.push({
+      attachmentId: record.attachmentId,
+      noteId: record.noteId,
+      createdAt: record.createdAt,
+      attempts: Math.max(0, Math.floor(record.attempts)),
+      ...(typeof record.lastError === 'string' ? { lastError: record.lastError } : {}),
+      ...(typeof record.__order === 'number' && Number.isFinite(record.__order)
+        ? { __order: record.__order }
+        : {}),
+    });
+  }
+  return items;
+}
+
 export class IndexedDbSyncStorage implements SyncStorageAdapter {
-  private readonly dbName: string;
+  readonly dbName: string;
   private readonly idbFactory: IDBFactory | undefined;
   private dbPromise: Promise<IDBDatabase> | null = null;
   private orderCounter = 0;
@@ -361,6 +405,82 @@ export class IndexedDbSyncStorage implements SyncStorageAdapter {
     });
   }
 
+  async getOutboxAttachmentDelete(attachmentId: string): Promise<QueuedAttachmentDelete | null> {
+    return this.runTransaction(INDEXED_DB_STORES.meta, 'readonly', async (tx) => {
+      const store = tx.objectStore(INDEXED_DB_STORES.meta);
+      const record = await requestToPromise<MetaRecord | undefined>(
+        store.get(PENDING_ATTACHMENT_DELETES_META_KEY),
+      );
+      const entries = parseStoredAttachmentDeletes(record?.value);
+      const match = entries.find((item) => item.attachmentId === attachmentId);
+      return match === undefined ? null : stripAttachmentDeleteOrder(match);
+    });
+  }
+
+  async listOutboxAttachmentDeletes(): Promise<QueuedAttachmentDelete[]> {
+    return this.runTransaction(INDEXED_DB_STORES.meta, 'readonly', async (tx) => {
+      const store = tx.objectStore(INDEXED_DB_STORES.meta);
+      const record = await requestToPromise<MetaRecord | undefined>(
+        store.get(PENDING_ATTACHMENT_DELETES_META_KEY),
+      );
+      const entries = parseStoredAttachmentDeletes(record?.value);
+      entries.sort(
+        (a, b) => a.createdAt.localeCompare(b.createdAt) || (a.__order ?? 0) - (b.__order ?? 0),
+      );
+      return entries.map(stripAttachmentDeleteOrder);
+    });
+  }
+
+  async putOutboxAttachmentDelete(entry: QueuedAttachmentDelete): Promise<void> {
+    await this.runTransaction(INDEXED_DB_STORES.meta, 'readwrite', async (tx) => {
+      const store = tx.objectStore(INDEXED_DB_STORES.meta);
+      const record = await requestToPromise<MetaRecord | undefined>(
+        store.get(PENDING_ATTACHMENT_DELETES_META_KEY),
+      );
+      const entries = parseStoredAttachmentDeletes(record?.value);
+      const existingIndex = entries.findIndex((item) => item.attachmentId === entry.attachmentId);
+      const stored: StoredQueuedAttachmentDelete = {
+        ...entry,
+        __order: existingIndex >= 0 ? entries[existingIndex]?.__order : this.nextOrder(),
+      };
+      if (existingIndex >= 0) {
+        entries[existingIndex] = stored;
+      } else {
+        entries.push(stored);
+      }
+      await requestToPromise(
+        store.put({
+          key: PENDING_ATTACHMENT_DELETES_META_KEY,
+          value: entries,
+        } satisfies MetaRecord),
+      );
+    });
+  }
+
+  async removeOutboxAttachmentDelete(attachmentId: string): Promise<void> {
+    await this.runTransaction(INDEXED_DB_STORES.meta, 'readwrite', async (tx) => {
+      const store = tx.objectStore(INDEXED_DB_STORES.meta);
+      const record = await requestToPromise<MetaRecord | undefined>(
+        store.get(PENDING_ATTACHMENT_DELETES_META_KEY),
+      );
+      const entries = parseStoredAttachmentDeletes(record?.value);
+      const next = entries.filter((item) => item.attachmentId !== attachmentId);
+      if (next.length === entries.length) {
+        return;
+      }
+      if (next.length === 0) {
+        await requestToPromise(store.delete(PENDING_ATTACHMENT_DELETES_META_KEY));
+      } else {
+        await requestToPromise(
+          store.put({
+            key: PENDING_ATTACHMENT_DELETES_META_KEY,
+            value: next,
+          } satisfies MetaRecord),
+        );
+      }
+    });
+  }
+
   async getConflictCopy(id: string): Promise<LocalConflictCopy | null> {
     return this.runTransaction(INDEXED_DB_STORES.conflictCopies, 'readonly', async (tx) => {
       const store = tx.objectStore(INDEXED_DB_STORES.conflictCopies);
@@ -398,7 +518,12 @@ export class IndexedDbSyncStorage implements SyncStorageAdapter {
     return this.runTransaction(INDEXED_DB_STORES.meta, 'readonly', async (tx) => {
       const store = tx.objectStore(INDEXED_DB_STORES.meta);
       const record = await requestToPromise<MetaRecord | undefined>(store.get(CURSOR_META_KEY));
-      if (record === undefined || !Number.isFinite(record.value) || record.value < 0) {
+      if (
+        record === undefined ||
+        typeof record.value !== 'number' ||
+        !Number.isFinite(record.value) ||
+        record.value < 0
+      ) {
         return 0;
       }
       return Math.floor(record.value);

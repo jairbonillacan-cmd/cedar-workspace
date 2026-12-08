@@ -1,0 +1,691 @@
+@layer components {
+  /* ── Shared quiet centered empty state ────────────────────────── */
+  .cedar-quiet-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex: 1 1 auto;
+    min-block-size: 16rem;
+    gap: 0.625rem;
+    padding: var(--space-10) var(--space-4);
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .cedar-quiet-empty__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    opacity: 0.78;
+    margin-block-end: 0.25rem;
+  }
+
+  .cedar-quiet-empty--page {
+    min-block-size: 24rem;
+    padding-block: 4rem;
+  }
+
+  .cedar-quiet-empty__title {
+    margin: 0;
+    font-size: 1.125rem;
+    line-height: 1.4;
+    font-weight: var(--font-weight-medium);
+    color: var(--text-muted);
+  }
+
+  .cedar-quiet-empty__body {
+    margin: 0;
+    max-inline-size: 32ch;
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    color: var(--text-muted);
+    opacity: 0.72;
+  }
+
+  .cedar-quiet-empty__cta {
+    margin-block-start: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-block-size: 2.125rem;
+    padding: 0.375rem 1.125rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out), transform var(--dur-spring) var(--ease-spring-soft);
+  }
+
+  .cedar-quiet-empty__cta:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  /* ── Floating morphing dock chrome (shared by /notes & /tasks) ── */
+  .cedar-dock-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-dropdown, 30) - 4);
+    background-color: var(--scrim-subtle, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  }
+
+  /* Floating 38px-radius morphing window anchored over the top-right triggers */
+  .cedar-dock-morph {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+    box-shadow: var(--shadow-modal);
+  }
+
+  .cedar-dock-morph--floating {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    z-index: calc(var(--z-dropdown, 30) - 2);
+    width: min(25rem, calc(100vw - 2rem));
+    max-height: min(calc(100dvh - 2.5rem), 46rem);
+    flex: 0 0 auto;
+    border-radius: 2.375rem;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+    box-shadow: var(--shadow-modal);
+  }
+
+  .cedar-dock-morph .cedar-dock-card,
+  .cedar-dock-morph .cedar-ai-activity {
+    border-color: transparent;
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  .cedar-dock-morph .cedar-dock-card--inline {
+    inline-size: 100%;
+    min-inline-size: 0;
+    border-radius: var(--radius-modal, 2rem);
+  }
+
+  .cedar-dock-morph__content {
+    display: flex;
+    flex: 1 1 auto;
+    width: 100%;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  /* ── Shared Task Header Action Squircle Controls & Group Wrappers ── */
+  /* Harmonized 40x40 squircle header controls (44px on touch pointers) */
+  .cedar-tasks-panel__icon-action {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.875rem;
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out), transform 440ms var(--ease-button-rebound);
+  }
+
+  .cedar-tasks-panel__icon-action[data-active="true"] {
+    background-color: var(--bg-surface-highest);
+    color: var(--action-primary);
+  }
+
+  .cedar-tasks-panel__icon-action:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-tasks-panel__filter-dot {
+    position: absolute;
+    inset-block-start: 0.4375rem;
+    inset-inline-end: 0.4375rem;
+    inline-size: 0.375rem;
+    block-size: 0.375rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+  }
+
+  /* Iconic high-contrast 40x40 squircle + primary CTA button */
+  .cedar-tasks-panel__add-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.875rem;
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), transform 440ms
+      var(--ease-button-rebound);
+  }
+
+  .cedar-tasks-panel__add-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-tasks-panel__groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .cedar-tasks-panel__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .cedar-tasks-panel__group-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-muted);
+  }
+
+  /* ── Tactile Task Rows, Cards, Meta Pills & L-Shaped Subtask Tree ── */
+  /* Motion wrapper around /tasks rows & board cards (layout + exit live here, drag stays native). */
+  .cedar-task-motion-wrap {
+    display: block;
+    min-inline-size: 0;
+  }
+
+  .cedar-tasks-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cedar-task-row-gap, 0.5rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cedar-task-item {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+  }
+
+  .cedar-task-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: var(--cedar-task-row-py, 0.9375rem) 1rem;
+    border-radius: var(--radius-card, 1.5rem);
+    border: 1px solid var(--border-pane);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), opacity
+      var(--dur-base) var(--ease-out);
+  }
+
+  .cedar-task-row--quote-lit {
+    background-color: var(--bg-surface-low);
+    border-color: var(--border-strong);
+  }
+
+  .cedar-task-row__end-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    flex-shrink: 0;
+  }
+
+  .cedar-task-row__chevron-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-inline-size: 1.75rem;
+    block-size: 1.75rem;
+    padding: 0 0.4375rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-task-row__chevron-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cedar-task-row__chevron-btn > svg {
+    transition: transform 280ms var(--ease-spring-soft);
+    transform: rotate(-90deg);
+  }
+
+  .cedar-task-row__chevron-btn[data-expanded="true"] > svg {
+    transform: rotate(0deg);
+  }
+
+  .cedar-task-row__chevron-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-task-row--done {
+    opacity: 0.58;
+    background-color: var(--bg-surface-lowest);
+  }
+
+  .cedar-task-row__main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-task-row__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    padding-inline-start: 1.875rem;
+  }
+
+  .cedar-task-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    max-inline-size: 11rem;
+    padding: 0.125rem 0.5625rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cedar-task-meta-item > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cedar-task-meta-item > svg {
+    flex-shrink: 0;
+  }
+
+  .cedar-task-meta-item--accent {
+    border: 0;
+    background-color: var(--bg-surface-highest);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-family: var(--font-sans);
+  }
+
+  .cedar-task-meta-item[data-priority="high"] {
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+  }
+
+  .cedar-task-meta-item[data-priority="medium"] {
+    background-color: var(--status-warning-soft);
+    color: var(--status-warning);
+  }
+
+  .cedar-task-meta-item[data-priority="low"] {
+    background-color: var(--status-success-soft);
+    color: var(--status-success);
+  }
+
+  .cedar-task-meta-dot {
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    border-radius: 50%;
+    background-color: var(--action-primary);
+  }
+
+  .cedar-task-row .cedar-task-card__tools {
+    opacity: 0;
+  }
+
+  .cedar-task-row:focus-within .cedar-task-card__tools {
+    opacity: 1;
+  }
+
+  .cedar-task-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1rem;
+    border-radius: var(--radius-card, 1.5rem);
+    border: 1px solid var(--border-pane);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-task-card--done {
+    opacity: 0.58;
+    background-color: var(--bg-surface-lowest);
+  }
+
+  .cedar-task-card__lead {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .cedar-task-card__checkbox-only {
+    flex-shrink: 0;
+    margin-block-start: 0.0625rem;
+  }
+
+  .cedar-task-card__title-btn {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.90625rem;
+    line-height: 1.4;
+    font-weight: var(--font-weight-medium);
+    text-align: start;
+    cursor: pointer;
+    word-break: break-word;
+  }
+
+  .cedar-task-card__title-btn--done {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  .cedar-task-card__title-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  .cedar-task-card__desc {
+    margin: 0;
+    padding-inline-start: 1.875rem;
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .cedar-task-card__tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-task-card:focus-within .cedar-task-card__tools {
+    opacity: 1;
+  }
+
+  .cedar-task-card__tool-btn {
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+  }
+
+  .cedar-task-card__move-btn {
+    color: var(--text-muted);
+    transition: opacity var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-task-card__inline-subtask {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding-inline-start: 2rem;
+    margin-block-start: var(--space-1);
+  }
+
+  /* Smooth CSS Grid 0fr -> 1fr disclosure for external subtask trees */
+  .cedar-task-subtasks-grid {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 220ms var(--ease-smooth-out), opacity 180ms var(--ease-out);
+  }
+
+  .cedar-task-subtasks-grid[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .cedar-task-subtasks-grid__inner {
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  /* L-shaped vertical guide line + curved elbow connector for subtasks */
+  .cedar-task-subtasks {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: var(--space-1) 0 0;
+    padding: 0 0 0 2.5rem;
+    list-style: none;
+  }
+
+  /* External L-curve subtask tree descending cleanly out of the parent squircle card */
+  .cedar-task-subtasks--external {
+    margin: 0;
+    padding: 0.375rem 0 0.25rem 2.375rem;
+    gap: 0.25rem;
+  }
+
+  .cedar-task-subtasks__item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    padding: 0.4375rem 0.75rem;
+    border-radius: var(--radius-subcard, 1rem);
+    background-color: var(--bg-surface-low);
+    transition: background-color 150ms var(--ease-out);
+  }
+
+  .cedar-task-subtasks--external .cedar-task-subtasks__item {
+    background-color: transparent;
+    padding: 0.4375rem 0.75rem;
+  }
+
+  .cedar-task-subtasks__item::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1.25rem;
+    inset-block-start: -0.375rem;
+    inline-size: 1rem;
+    block-size: calc(50% + 0.375rem);
+    border-inline-start: 1px solid var(--border-strong);
+    border-block-end: 1px solid var(--border-strong);
+    border-end-start-radius: 10px;
+    pointer-events: none;
+  }
+
+  .cedar-task-subtasks--external .cedar-task-subtasks__item::before {
+    inset-inline-start: -1.25rem;
+    inset-block-start: -0.5rem;
+    inline-size: 0.9375rem;
+    block-size: calc(50% + 0.5rem);
+    border-inline-start-color: var(--border-pane);
+    border-block-end-color: var(--border-pane);
+    border-end-start-radius: 12px;
+  }
+
+  .cedar-task-subtasks__item:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1.25rem;
+    inset-block-start: 50%;
+    inset-block-end: -0.375rem;
+    border-inline-start: 1px solid var(--border-strong);
+    pointer-events: none;
+  }
+
+  .cedar-task-subtasks--external .cedar-task-subtasks__item:not(:last-child)::after {
+    border-inline-start-color: var(--border-pane);
+    inset-block-end: -0.5rem;
+  }
+
+  .cedar-task-subtasks__checkbox {
+    font-size: 0.8125rem;
+  }
+
+  .cedar-task-subtasks__checkbox .cedar-checkbox-label {
+    font-size: 0.8125rem;
+    line-height: 1.35;
+    font-weight: var(--font-weight-regular);
+    color: var(--text-secondary);
+  }
+
+  @media (pointer: coarse) {
+    .cedar-tasks-panel__icon-action,
+    .cedar-tasks-panel__add-btn,
+    .cedar-task-card__move-btn {
+      min-block-size: var(--tap-target-min);
+      min-inline-size: var(--tap-target-min);
+    }
+
+    .cedar-task-card__tools,
+    .cedar-task-row .cedar-task-card__tools {
+      opacity: 0.72;
+    }
+  }
+
+  /* ── Pointer-scoped hover states (zero sticky touch hover) ───── */
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-quiet-empty__cta:hover,
+    .cedar-tasks-panel__icon-action:hover,
+    .cedar-task-card__move-btn:hover,
+    .cedar-task-row__chevron-btn:hover {
+      background-color: var(--bg-surface-high);
+      color: var(--text-primary);
+    }
+
+    .cedar-tasks-panel__add-btn:hover {
+      background-color: var(--action-primary-hover);
+    }
+
+    .cedar-task-row:hover {
+      background-color: var(--bg-surface-low);
+      border-color: var(--border-strong);
+    }
+
+    .cedar-task-row:hover .cedar-task-card__tools,
+    .cedar-task-card:hover .cedar-task-card__tools {
+      opacity: 1;
+    }
+
+    .cedar-task-card:hover {
+      background-color: var(--bg-surface-low);
+      border-color: var(--border-strong);
+    }
+
+    .cedar-task-subtasks--external .cedar-task-subtasks__item:hover {
+      background-color: var(--bg-surface-low);
+    }
+  }
+
+  /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
+  @media (forced-colors: active) {
+    .cedar-task-card,
+    .cedar-task-row {
+      border: 1px solid CanvasText;
+    }
+  }
+}
+
+@starting-style {
+  .cedar-task-subtasks-grid[data-open="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+/* ── Reduced motion overrides (system + in-app preference) ──────── */
+[data-reduce-motion="true"] .cedar-quiet-empty__cta,
+[data-reduce-motion="true"] .cedar-tasks-panel__icon-action,
+[data-reduce-motion="true"] .cedar-tasks-panel__add-btn,
+[data-reduce-motion="true"] .cedar-task-row,
+[data-reduce-motion="true"] .cedar-task-row__chevron-btn,
+[data-reduce-motion="true"] .cedar-task-row__chevron-btn > svg,
+[data-reduce-motion="true"] .cedar-task-subtasks-grid,
+[data-reduce-motion="true"] .cedar-task-subtasks__item,
+[data-reduce-motion="true"] .cedar-task-card,
+[data-reduce-motion="true"] .cedar-task-card__tools,
+[data-reduce-motion="true"] .cedar-task-card__move-btn {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-quiet-empty__cta,
+  .cedar-tasks-panel__icon-action,
+  .cedar-tasks-panel__add-btn,
+  .cedar-task-row,
+  .cedar-task-row__chevron-btn,
+  .cedar-task-row__chevron-btn > svg,
+  .cedar-task-subtasks-grid,
+  .cedar-task-subtasks__item,
+  .cedar-task-card,
+  .cedar-task-card__tools,
+  .cedar-task-card__move-btn {
+    transition: none;
+  }
+}

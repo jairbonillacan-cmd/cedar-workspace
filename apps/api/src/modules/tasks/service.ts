@@ -478,6 +478,7 @@ export class TasksService {
         continue;
       }
       const subtaskId = crypto.randomUUID();
+      statements.push(this.prepareBumpSyncCursor(userId, nowIso));
       subtaskResultIndices.push(statements.length);
       statements.push(
         this.d1
@@ -625,7 +626,27 @@ export class TasksService {
 
     const currentSubtasks = (await this.loadSubtasksForTasks(userId, [taskId])).get(taskId) ?? [];
 
-    const statements: D1PreparedStatement[] = [this.prepareBumpSyncCursor(userId, nowIso)];
+    const taskGuardSql =
+      input.expectedVersion !== undefined
+        ? 'EXISTS (SELECT 1 FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?)'
+        : 'EXISTS (SELECT 1 FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NULL)';
+    const taskGuardParams: unknown[] =
+      input.expectedVersion !== undefined
+        ? [taskId, userId, input.expectedVersion]
+        : [taskId, userId];
+
+    const statements: D1PreparedStatement[] = [
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE ${taskGuardSql}
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, ...taskGuardParams),
+    ];
 
     if (input.expectedVersion !== undefined) {
       statements.push(
@@ -761,9 +782,62 @@ export class TasksService {
       throw new TasksError('NOT_FOUND', 404, 'Task not found');
     }
 
+    const activeSubtasks = await this.db
+      .select({ id: subtasks.id })
+      .from(subtasks)
+      .where(
+        and(eq(subtasks.taskId, taskId), eq(subtasks.userId, userId), isNull(subtasks.deletedAt)),
+      )
+      .orderBy(asc(subtasks.sortOrder), asc(subtasks.createdAt), asc(subtasks.id));
+
     const nowIso = this.now().toISOString();
-    const statements: D1PreparedStatement[] = [
-      this.prepareBumpSyncCursor(userId, nowIso),
+    const statements: D1PreparedStatement[] = [];
+
+    // Allocate a distinct sync_seq per deleted subtask so /v1/sync/pull pagination never sees
+    // shared sync_seq collisions across parent tasks and child subtasks.
+    for (const sub of activeSubtasks) {
+      statements.push(
+        this.d1
+          .prepare(
+            `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+             SELECT ?, 1, ?
+             WHERE EXISTS (
+               SELECT 1 FROM subtasks
+               WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL
+             )
+             ON CONFLICT(user_id) DO UPDATE SET
+               current_seq = user_sync_cursors.current_seq + 1,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(userId, nowIso, sub.id, taskId, userId),
+        this.d1
+          .prepare(
+            `UPDATE subtasks
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(nowIso, nowIso, userId, sub.id, taskId, userId),
+      );
+    }
+
+    // Safety net for any subtask inserted concurrently between the SELECT and this batch.
+    statements.push(
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE EXISTS (
+             SELECT 1 FROM subtasks
+             WHERE task_id = ? AND user_id = ? AND deleted_at IS NULL
+           )
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, taskId, userId),
       this.d1
         .prepare(
           `UPDATE subtasks
@@ -774,6 +848,23 @@ export class TasksService {
            WHERE task_id = ? AND user_id = ? AND deleted_at IS NULL`,
         )
         .bind(nowIso, nowIso, userId, taskId, userId),
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE EXISTS (
+             SELECT 1 FROM tasks
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+           )
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, taskId, userId),
+    );
+
+    const taskDeleteIdx = statements.length;
+    statements.push(
       this.d1
         .prepare(
           `UPDATE tasks
@@ -788,10 +879,10 @@ export class TasksService {
       this.d1
         .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
         .bind(taskId, userId, 'task'),
-    ];
+    );
 
     const results = await this.d1.batch(statements);
-    const deletedRow = results[2]?.results[0] as { sync_seq: number } | undefined;
+    const deletedRow = results[taskDeleteIdx]?.results[0] as { sync_seq: number } | undefined;
     if (!deletedRow) {
       throw new TasksError('NOT_FOUND', 404, 'Task not found');
     }
@@ -951,8 +1042,37 @@ export class TasksService {
       item.id === subtaskId ? nextTitle : item.title,
     );
 
-    const statements: D1PreparedStatement[] = [this.prepareBumpSyncCursor(userId, nowIso)];
+    const subtaskGuardSql =
+      input.expectedVersion !== undefined
+        ? 'EXISTS (SELECT 1 FROM subtasks WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?)'
+        : 'EXISTS (SELECT 1 FROM subtasks WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL)';
+    const subtaskGuardParams: unknown[] =
+      input.expectedVersion !== undefined
+        ? [subtaskId, taskId, userId, input.expectedVersion]
+        : [subtaskId, taskId, userId];
 
+    const statements: D1PreparedStatement[] = [
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE ${subtaskGuardSql}
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, ...subtaskGuardParams),
+      this.d1
+        .prepare(
+          `UPDATE tasks
+           SET updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+             AND ${subtaskGuardSql}`,
+        )
+        .bind(nowIso, taskId, userId, ...subtaskGuardParams),
+    ];
+
+    const updateStmtIdx = statements.length;
     if (input.expectedVersion !== undefined) {
       statements.push(
         this.d1
@@ -1010,16 +1130,8 @@ export class TasksService {
       );
     }
 
-    statements.push(
-      this.d1
-        .prepare(
-          'UPDATE tasks SET updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-        )
-        .bind(nowIso, taskId, userId),
-    );
-
     const results = await this.d1.batch(statements);
-    const updatedRow = results[1]?.results[0] as RawSubtaskRow | undefined;
+    const updatedRow = results[updateStmtIdx]?.results[0] as RawSubtaskRow | undefined;
     if (!updatedRow) {
       throw new TasksError(
         input.expectedVersion !== undefined ? 'CONFLICT' : 'NOT_FOUND',

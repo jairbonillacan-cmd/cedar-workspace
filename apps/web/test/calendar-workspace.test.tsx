@@ -20,6 +20,7 @@ import {
 } from '../src/features/calendar';
 import {
   type WorkspaceTaskItem,
+  readStoredWorkspaceTasks,
   writeStoredWorkspaceTasks,
 } from '../src/features/notes/useWorkspaceTasks';
 import { AuthProvider, useOptionalAuth } from '../src/lib/auth-context';
@@ -55,7 +56,12 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function SearchProbe(): ReactNode {
   const router = useRouter();
-  return <span data-testid="router-search">{router.search}</span>;
+  return (
+    <>
+      <span data-testid="router-route">{router.route}</span>
+      <span data-testid="router-search">{router.search}</span>
+    </>
+  );
 }
 
 interface RenderCalendarOptions {
@@ -208,19 +214,26 @@ describe('CalendarWorkspace', () => {
     // Whisper-quiet empty copy preserved on initial mount
     expect(screen.getByText('Tu agenda está despejada')).toBeInTheDocument();
 
+    // View switcher exposes accessible radiogroup semantics
+    const viewGroup = screen.getByRole('radiogroup', { name: 'Vista de calendario' });
+    expect(within(viewGroup).getByRole('radio', { name: 'Semana' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
     // Switch to Día view (single column for today)
-    fireEvent.click(screen.getByRole('tab', { name: 'Día' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Día' }));
     expect(screen.getByTestId('calendar-surface')).toHaveAttribute('data-view', 'day');
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
 
     // Switch to Agenda view (whisper-quiet empty state)
-    fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
-    expect(screen.getByTestId('calendar-agenda-view')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    expect(await screen.findByTestId('calendar-agenda-view')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).not.toBeInTheDocument();
     });
@@ -230,9 +243,9 @@ describe('CalendarWorkspace', () => {
     ).toBeInTheDocument();
 
     // Switch back to Semana view (7 day columns)
-    fireEvent.click(screen.getByRole('tab', { name: 'Semana' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Semana' }));
     expect(screen.getByTestId('calendar-surface')).toHaveAttribute('data-view', 'week');
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`)).toBeInTheDocument();
   });
 
   it('frames 07:30 on mount when current time is before 06:00 and renders early/late events at true slots without clamping', async () => {
@@ -286,7 +299,7 @@ describe('CalendarWorkspace', () => {
     expect(route).toHaveAttribute('data-dock-open', 'true');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    const dock = screen.getByTestId('calendar-event-dock');
+    const dock = await screen.findByTestId('calendar-event-dock');
     expect(within(dock).getByRole('heading', { name: 'Crear evento' })).toBeInTheDocument();
     expect(within(dock).getByRole('button', { name: /Fecha: Mañana/ })).toHaveAttribute(
       'data-date',
@@ -317,8 +330,8 @@ describe('CalendarWorkspace', () => {
     expect(eventButton).toHaveTextContent('Sala norte');
 
     // Event is also listed chronologically in Agenda view
-    fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
-    const agenda = screen.getByTestId('calendar-agenda-view');
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    const agenda = await screen.findByTestId('calendar-agenda-view');
     expect(within(agenda).getByText('Revisión de arquitectura')).toBeInTheDocument();
     expect(within(agenda).getByText('14:00 – 15:30')).toBeInTheDocument();
     expect(within(agenda).getByText('Sala norte')).toBeInTheDocument();
@@ -329,7 +342,7 @@ describe('CalendarWorkspace', () => {
 
     // Create initial event at today 11:00
     fireEvent.click(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-11`));
-    const createDock = screen.getByTestId('calendar-event-dock');
+    const createDock = await screen.findByTestId('calendar-event-dock');
     fireEvent.change(within(createDock).getByLabelText('Título'), {
       target: { value: 'Plan semanal' },
     });
@@ -337,7 +350,7 @@ describe('CalendarWorkspace', () => {
 
     // Click existing event to open Edit mode in inline dock
     fireEvent.click(screen.getByRole('button', { name: /Plan semanal/ }));
-    const editDock = screen.getByTestId('calendar-event-dock');
+    const editDock = await screen.findByTestId('calendar-event-dock');
     expect(within(editDock).getByRole('heading', { name: 'Editar evento' })).toBeInTheDocument();
     expect(within(editDock).getByLabelText('Título')).toHaveValue('Plan semanal');
 
@@ -353,7 +366,7 @@ describe('CalendarWorkspace', () => {
 
     // Re-open and delete in 1 click
     fireEvent.click(screen.getByRole('button', { name: /Plan semanal actualizado/ }));
-    const deleteDock = screen.getByTestId('calendar-event-dock');
+    const deleteDock = await screen.findByTestId('calendar-event-dock');
     fireEvent.click(within(deleteDock).getByRole('button', { name: 'Eliminar evento' }));
 
     expect(
@@ -379,7 +392,7 @@ describe('CalendarWorkspace', () => {
 
     // Step forward 1 week -> Mon Dec 14 - Sun Dec 20
     fireEvent.click(screen.getByRole('button', { name: 'Semana siguiente' }));
-    expect(screen.getByTestId('calendar-slot-2026-12-14-09')).toBeInTheDocument();
+    expect(await screen.findByTestId('calendar-slot-2026-12-14-09')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId('calendar-slot-2026-12-09-09')).not.toBeInTheDocument();
     });
@@ -393,32 +406,32 @@ describe('CalendarWorkspace', () => {
     // Jump directly back to Hoy
     fireEvent.click(screen.getByRole('button', { name: 'Hoy' }));
     expect(screen.getByTestId('calendar-period-label')).toHaveTextContent('Diciembre 2026');
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
 
     // Step backward 1 week -> Mon Nov 30 - Sun Dec 6
     fireEvent.click(screen.getByRole('button', { name: 'Semana anterior' }));
-    expect(screen.getByTestId('calendar-slot-2026-11-30-09')).toBeInTheDocument();
+    expect(await screen.findByTestId('calendar-slot-2026-11-30-09')).toBeInTheDocument();
 
     // Jump back to Hoy, switch to Day mode, and step next/previous day
     fireEvent.click(screen.getByRole('button', { name: 'Hoy' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Día' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Día' }));
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-10`)).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-10`),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-10`)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Día siguiente' }));
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-10`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-10`)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Día anterior' }));
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-10`)).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-10`),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-10`)).toBeInTheDocument();
   });
 
   it('displays timed tasks on the grid and all-day events + undated-time tasks in the All-Day strip and Agenda view', async () => {
@@ -518,7 +531,7 @@ describe('CalendarWorkspace', () => {
 
     // Clicking the scheduled task opens the inline dock and lets the user toggle completion
     fireEvent.click(todayTaskBlock);
-    const taskDock = screen.getByTestId('calendar-event-dock');
+    const taskDock = await screen.findByTestId('calendar-event-dock');
     expect(within(taskDock).getByText('Incluir cronograma actualizado')).toBeInTheDocument();
     fireEvent.click(within(taskDock).getByRole('button', { name: 'Marcar como hecha' }));
     expect(screen.getByRole('button', { name: /Enviar propuesta final/ })).toHaveAttribute(
@@ -528,13 +541,13 @@ describe('CalendarWorkspace', () => {
 
     // Clicking the undated task opens task dock showing "Sin hora"
     fireEvent.click(undatedTaskChip);
-    const undatedDock = screen.getByTestId('calendar-event-dock');
+    const undatedDock = await screen.findByTestId('calendar-event-dock');
     expect(within(undatedDock).getByText('Tarea sin horario')).toBeInTheDocument();
     expect(within(undatedDock).getByText('Sin hora')).toBeInTheDocument();
 
     // Switching to Agenda view displays both all-day events and undated-time tasks
-    fireEvent.click(screen.getByRole('tab', { name: 'Agenda' }));
-    const agenda = screen.getByTestId('calendar-agenda-view');
+    fireEvent.click(screen.getByRole('radio', { name: 'Agenda' }));
+    const agenda = await screen.findByTestId('calendar-agenda-view');
     expect(within(agenda).getByText('Conferencia anual')).toBeInTheDocument();
     expect(within(agenda).getByText('Guardia de soporte')).toBeInTheDocument();
     expect(within(agenda).getByText('Tarea sin horario')).toBeInTheDocument();
@@ -559,14 +572,14 @@ describe('CalendarWorkspace', () => {
 
     // ] -> Next day (Dec 10)
     fireEvent.keyDown(window, { key: ']' });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).not.toBeInTheDocument();
     });
 
     // [ -> Previous day (Dec 9)
     fireEvent.keyDown(window, { key: '[' });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByTestId(`calendar-slot-${FIXED_TOMORROW_ISO}-09`),
@@ -580,11 +593,12 @@ describe('CalendarWorkspace', () => {
       expect(screen.queryByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).not.toBeInTheDocument();
     });
     fireEvent.keyDown(window, { key: 't' });
-    expect(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`calendar-slot-${FIXED_TODAY_ISO}-09`)).toBeInTheDocument();
 
     // A -> Agenda view, W -> Week view
     fireEvent.keyDown(window, { key: 'a' });
     expect(surface).toHaveAttribute('data-view', 'agenda');
+    expect(await screen.findByTestId('calendar-agenda-view')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'w' });
     expect(surface).toHaveAttribute('data-view', 'week');
     await waitFor(() => {
@@ -596,7 +610,7 @@ describe('CalendarWorkspace', () => {
     newBtn.focus();
     fireEvent.keyDown(window, { key: 'c' });
 
-    const dock = screen.getByTestId('calendar-event-dock');
+    const dock = await screen.findByTestId('calendar-event-dock');
     const titleInput = within(dock).getByLabelText('Título');
     await waitFor(() => {
       expect(document.activeElement).toBe(titleInput);
@@ -636,8 +650,8 @@ describe('CalendarWorkspace', () => {
     await waitFor(() => {
       expect(screen.getByTestId('calendar-route')).toHaveAttribute('data-dock-open', 'true');
     });
-    expect(screen.getByTestId('calendar-slot-2026-12-22-15')).toBeInTheDocument();
-    const dock = screen.getByTestId('calendar-event-dock');
+    expect(await screen.findByTestId('calendar-slot-2026-12-22-15')).toBeInTheDocument();
+    const dock = await screen.findByTestId('calendar-event-dock');
     expect(within(dock).getByRole('heading', { name: 'Editar evento' })).toBeInTheDocument();
     expect(within(dock).getByLabelText('Título')).toHaveValue('Revisión trimestral remota');
 
@@ -887,7 +901,7 @@ describe('CalendarWorkspace', () => {
 
     // Create event via circular + button inside StrictMode
     fireEvent.click(screen.getByRole('button', { name: 'Nuevo evento' }));
-    const dock = screen.getByTestId('calendar-event-dock');
+    const dock = await screen.findByTestId('calendar-event-dock');
     fireEvent.change(within(dock).getByLabelText('Título'), {
       target: { value: 'Sesión de enfoque profundo' },
     });
@@ -953,5 +967,238 @@ describe('CalendarWorkspace', () => {
     const sanitized = readStoredWorkspaceEvents('user-test');
     expect(sanitized).toHaveLength(1);
     expect(sanitized[0]?.title).toBe('Reunión válida');
+  });
+
+  it('shows collapsible Overdue tasks strip in Agenda & Day views, reschedules tasks inline, and opens tasks in /tasks', async () => {
+    const overdueTasks: WorkspaceTaskItem[] = [
+      {
+        id: 'task-overdue-1',
+        noteId: null,
+        title: 'Renovar certificado SSL',
+        description: 'Verificar dominio principal',
+        status: 'pending',
+        dueLabel: 'Ayer',
+        dueTime: '09:30',
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-07T08:00:00.000Z',
+        updatedAt: '2026-12-07T08:00:00.000Z',
+      },
+      {
+        id: 'task-overdue-done',
+        noteId: null,
+        title: 'Tarea vencida completada',
+        status: 'done',
+        dueLabel: 'Ayer',
+        dueTime: null,
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-07T08:00:00.000Z',
+        updatedAt: '2026-12-07T08:00:00.000Z',
+      },
+    ];
+    writeStoredWorkspaceTasks('local', overdueTasks);
+
+    await renderCalendarWorkspace({ initialUrl: '/calendar', props: { initialView: 'agenda' } });
+
+    // Only incomplete overdue tasks appear in Vencidas (1)
+    const overdueStrip = await screen.findByTestId('calendar-overdue-strip');
+    const toggleBtn = within(overdueStrip).getByRole('button', { name: 'Vencidas (1)' });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(within(overdueStrip).getByText('Renovar certificado SSL')).toBeInTheDocument();
+    expect(within(overdueStrip).queryByText('Tarea vencida completada')).not.toBeInTheDocument();
+
+    // Collapse and re-expand the overdue strip
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Also visible in Day view
+    fireEvent.click(screen.getByRole('radio', { name: 'Día' }));
+    const dayOverdueStrip = await screen.findByTestId('calendar-overdue-strip');
+    const overdueTaskBtn = within(dayOverdueStrip).getByRole('button', {
+      name: /Renovar certificado SSL/,
+    });
+
+    // Click overdue task -> opens CalendarEventDock in task mode
+    fireEvent.click(overdueTaskBtn);
+    const taskDock = await screen.findByTestId('calendar-event-dock');
+    expect(within(taskDock).getByText('Renovar certificado SSL')).toBeInTheDocument();
+
+    // Reschedule task time inline via TimePickerPopover
+    const timeTrigger = within(taskDock).getByRole('button', { name: 'Hora: 09:30' });
+    fireEvent.click(timeTrigger);
+    const hourSpin = await screen.findByRole('spinbutton', { name: 'Hora' });
+    fireEvent.keyDown(hourSpin, { key: 'ArrowUp' }); // 09:30 -> 10:30
+    fireEvent.keyDown(hourSpin, { key: 'Enter' });
+
+    await waitFor(() => {
+      const updated = readStoredWorkspaceTasks('local').find((t) => t.id === 'task-overdue-1');
+      expect(updated?.dueTime).toBe('10:30');
+    });
+
+    // Reschedule task date inline via DatePickerPopover
+    const dateTrigger = within(taskDock).getByRole('button', { name: /Fecha: Ayer/ });
+    fireEvent.click(dateTrigger);
+    const daysGrid = await screen.findByTestId('calendar-days-grid');
+    const targetDayButton = daysGrid.querySelector<HTMLButtonElement>(
+      'button[data-date="2026-12-10"]',
+    );
+    expect(targetDayButton).not.toBeNull();
+    if (targetDayButton) {
+      fireEvent.click(targetDayButton);
+    }
+
+    await waitFor(() => {
+      const updated = readStoredWorkspaceTasks('local').find((t) => t.id === 'task-overdue-1');
+      expect(updated?.dueLabel).not.toBe('Ayer');
+      expect(screen.queryByTestId('calendar-overdue-strip')).not.toBeInTheDocument();
+    });
+
+    // "Abrir tarea" navigates cleanly to /tasks?task=task-overdue-1
+    fireEvent.click(within(taskDock).getByRole('button', { name: 'Abrir tarea' }));
+    expect(screen.getByTestId('router-route')).toHaveTextContent('/tasks');
+    expect(screen.getByTestId('router-search')).toHaveTextContent('?task=task-overdue-1');
+  });
+
+  it('emits success toast on manual Google sync, bounds hydration to ±180d, and offers Connect Google CTA when unconnected', async () => {
+    let capturedEventsUrl = '';
+    const firstRender = await renderCalendarWorkspace({
+      authenticated: true,
+      initialUrl: '/calendar',
+      fetchOverride: async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/api/auth/get-session')) {
+          return jsonResponse({
+            session: {
+              id: 'sess-cal-sync',
+              userId: SAMPLE_USER.id,
+              expiresAt: '2026-12-20T00:00:00.000Z',
+            },
+            user: SAMPLE_USER,
+          });
+        }
+        if (url.includes('/v1/calendar/connections') && method === 'GET') {
+          return jsonResponse({
+            connections: [
+              {
+                id: 'conn-g-ok',
+                userId: SAMPLE_USER.id,
+                providerId: 'google',
+                externalAccountEmail: 'clara@example.com',
+                externalCalendarId: 'primary',
+                calendarName: 'Principal',
+                status: 'active',
+                lastSyncedAt: '2026-12-09T10:00:00.000Z',
+                watchExpiresAt: null,
+                createdAt: '2026-12-01T10:00:00.000Z',
+                updatedAt: '2026-12-09T10:00:00.000Z',
+              },
+            ],
+            googleConfigured: true,
+          });
+        }
+        if (url.includes('/v1/calendar/connections/conn-g-ok/sync') && method === 'POST') {
+          return jsonResponse({
+            connectionId: 'conn-g-ok',
+            syncedEvents: 2,
+            deletedEvents: 0,
+            lastSyncedAt: '2026-12-09T10:35:00.000Z',
+            status: 'active',
+          });
+        }
+        if (url.includes('/v1/calendar/events') && method === 'GET') {
+          capturedEventsUrl = url;
+          return jsonResponse({ events: [], nextCursor: null, hasMore: false });
+        }
+        if (url.includes('/v1/tasks')) {
+          return jsonResponse({ tasks: [], nextCursor: null, hasMore: false });
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+
+    const syncButton = await screen.findByTestId('calendar-google-sync-btn');
+    expect(screen.queryByTestId('calendar-google-connect-btn')).not.toBeInTheDocument();
+
+    // Verify bounded ±180-day ISO window query params on hydration
+    const parsedUrl = new URL(capturedEventsUrl);
+    const fromParam = parsedUrl.searchParams.get('from');
+    const toParam = parsedUrl.searchParams.get('to');
+    expect(fromParam).toBeTruthy();
+    expect(toParam).toBeTruthy();
+    const spanDays =
+      (Date.parse(toParam ?? '') - Date.parse(fromParam ?? '')) / (24 * 60 * 60 * 1000);
+    expect(spanDays).toBeGreaterThanOrEqual(359);
+    expect(spanDays).toBeLessThanOrEqual(361);
+
+    fireEvent.click(syncButton);
+    expect(await screen.findByText('Calendario sincronizado')).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    // Authenticated without any Google connection shows quiet Connect Google CTA -> /settings?tab=preferences
+    await renderCalendarWorkspace({
+      authenticated: true,
+      initialUrl: '/calendar',
+      fetchOverride: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/auth/get-session')) {
+          return jsonResponse({
+            session: {
+              id: 'sess-cal-connect',
+              userId: SAMPLE_USER.id,
+              expiresAt: '2026-12-20T00:00:00.000Z',
+            },
+            user: SAMPLE_USER,
+          });
+        }
+        if (url.includes('/v1/calendar/connections')) {
+          return jsonResponse({ connections: [], googleConfigured: true });
+        }
+        if (url.includes('/v1/calendar/events')) {
+          return jsonResponse({ events: [], nextCursor: null, hasMore: false });
+        }
+        if (url.includes('/v1/tasks')) {
+          return jsonResponse({ tasks: [], nextCursor: null, hasMore: false });
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+
+    const connectBtn = await screen.findByTestId('calendar-google-connect-btn');
+    expect(connectBtn).toHaveTextContent('Conectar Google');
+    fireEvent.click(connectBtn);
+    expect(screen.getByTestId('router-route')).toHaveTextContent('/settings');
+    expect(screen.getByTestId('router-search')).toHaveTextContent('?tab=preferences');
+  });
+
+  it('honors /calendar?new=1 deep link and skips title auto-focus on coarse touch pointers', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    await renderCalendarWorkspace({ initialUrl: '/calendar?new=1' });
+
+    const dock = await screen.findByTestId('calendar-event-dock');
+    expect(within(dock).getByRole('heading', { name: 'Crear evento' })).toBeInTheDocument();
+    expect(screen.getByTestId('router-search')).toHaveTextContent('');
+
+    // Wait a couple animation frames to ensure coarse-pointer guard prevented auto-focusing Title
+    await new Promise((resolve) => window.setTimeout(resolve, 40));
+    expect(document.activeElement).not.toBe(within(dock).getByLabelText('Título'));
   });
 });

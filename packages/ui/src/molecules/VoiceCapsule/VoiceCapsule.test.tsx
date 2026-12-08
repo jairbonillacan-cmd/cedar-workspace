@@ -200,7 +200,14 @@ describe('VoiceCapsule', () => {
     expect(screen.getByRole('button', { name: 'Retry recording' })).toBeInTheDocument();
 
     rerender(
-      <VoiceCapsule state="recorded" locale="en" durationSeconds={60} playbackSeconds={15} />,
+      <VoiceCapsule
+        state="recorded"
+        locale="en"
+        durationSeconds={60}
+        playbackSeconds={15}
+        onSeek={vi.fn()}
+        onPlaybackRateChange={vi.fn()}
+      />,
     );
     expect(screen.getByRole('slider', { name: 'Playback position' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Playback speed 1x' })).toBeInTheDocument();
@@ -300,5 +307,58 @@ describe('VoiceCapsule', () => {
     expect(rateButton).toHaveTextContent('1x');
     expect(audio?.playbackRate).toBe(1);
     expect(onPlaybackRateChange).toHaveBeenLastCalledWith(1);
+  });
+
+  it('omits slider semantics and playback-rate pill when neither audioUrl nor callbacks are wired', () => {
+    const { rerender } = render(
+      <VoiceCapsule state="recorded" durationSeconds={60} playbackSeconds={10} />,
+    );
+
+    expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Velocidad de reproducción/ }),
+    ).not.toBeInTheDocument();
+
+    // Also hides slider when duration is 0 even if onSeek is wired
+    rerender(
+      <VoiceCapsule
+        state="recorded"
+        durationSeconds={0}
+        onSeek={vi.fn()}
+        onPlaybackRateChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Velocidad de reproducción 1x' }),
+    ).toBeInTheDocument();
+  });
+
+  it('enables slider scrubbing and playback-rate cycling when external callbacks are wired without audioUrl', () => {
+    const onSeek = vi.fn();
+    const onPlaybackRateChange = vi.fn();
+
+    render(
+      <VoiceCapsule
+        state="playing"
+        durationSeconds={80}
+        playbackSeconds={20}
+        playbackRate={1.5}
+        onSeek={onSeek}
+        onPlaybackRateChange={onPlaybackRateChange}
+      />,
+    );
+
+    const slider = screen.getByRole('slider', { name: 'Posición de reproducción' });
+    expect(slider).toHaveAttribute('data-scrubbable', 'true');
+    expect(slider).toHaveAttribute('aria-valuenow', '20');
+
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(onSeek).toHaveBeenCalledWith(25);
+
+    const rateButton = screen.getByRole('button', { name: 'Velocidad de reproducción 1.5x' });
+    expect(rateButton).toHaveTextContent('1.5x');
+    fireEvent.click(rateButton);
+    expect(onPlaybackRateChange).toHaveBeenCalledWith(2);
   });
 });

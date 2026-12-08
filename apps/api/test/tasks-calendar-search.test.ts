@@ -10,13 +10,16 @@ import {
   TaskSchema,
 } from '@cedar/domain';
 import { Hono } from 'hono';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
+  DEFAULT_LIST_EVENTS_LIMIT,
   type FreeBusyResult,
   type ListEventsResult,
+  MAX_LIST_EVENTS_LIMIT,
   createCalendarRoutes,
+  createCalendarService,
   mergeBusySlots,
 } from '../src/modules/calendar';
 import { createNotesRoutes } from '../src/modules/notes';
@@ -1228,5 +1231,248 @@ describe('Tasks, Calendar, and FTS5 Search backend modules', () => {
     });
     const searchBody = (await searchRes.json()) as SearchResponse;
     expect(searchBody.results.map((item) => item.entityId)).toContain('task-undo-1');
+  });
+
+  it('allocates distinct sync_seq values across parent tasks and subtasks on createTask and deleteTask', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-seq', 'seq@cedar.local');
+
+    const createRes = await h.request('/v1/tasks', {
+      method: 'POST',
+      userId: 'user-seq',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Planificar lanzamiento',
+        subtasks: [
+          { title: 'Revisar QA', completed: false },
+          { title: 'Actualizar changelog', completed: false },
+          { title: 'Publicar release', completed: false },
+        ],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as TaskRecord;
+    const createSeqs = [created.syncSeq, ...created.subtasks.map((s) => s.syncSeq)];
+    expect(new Set(createSeqs).size).toBe(4);
+    expect(createSeqs).toEqual([1, 2, 3, 4]);
+
+    const delRes = await h.request(`/v1/tasks/${created.id}`, {
+      method: 'DELETE',
+      userId: 'user-seq',
+    });
+    expect(delRes.status).toBe(200);
+    const deleted = (await delRes.json()) as { deleted: boolean; syncSeq: number };
+
+    const deletedSubtasks = await h.d1
+      .prepare('SELECT sync_seq FROM subtasks WHERE task_id = ? ORDER BY sync_seq ASC')
+      .bind(created.id)
+      .all<{ sync_seq: number }>();
+    const deletedTaskRow = await h.d1
+      .prepare('SELECT sync_seq FROM tasks WHERE id = ?')
+      .bind(created.id)
+      .first<{ sync_seq: number }>();
+
+    const deleteSeqs = [
+      ...deletedSubtasks.results.map((r) => Number(r.sync_seq)),
+      Number(deletedTaskRow?.sync_seq),
+    ];
+    expect(new Set(deleteSeqs).size).toBe(4);
+    expect(deleted.syncSeq).toBe(Math.max(...deleteSeqs));
+  });
+
+  it('restores soft-deleted calendar events on undo-delete POST with same id and bounds listEvents', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-cal-a', 'cala@cedar.local');
+    await seedUser(h.d1, 'user-cal-b', 'calb@cedar.local');
+
+    // 1. Create event with explicit client id
+    const createRes = await h.request('/v1/calendar/events', {
+      method: 'POST',
+      userId: 'user-cal-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'evt-undo-1',
+        title: 'Reunión de arquitectura',
+        startAt: '2026-12-10T15:00:00.000Z',
+        endAt: '2026-12-10T16:00:00.000Z',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = CalendarEventSchema.parse(await createRes.json());
+    expect(created.version).toBe(1);
+
+    // 2. Duplicate while active still returns 409 CONFLICT
+    const dupRes = await h.request('/v1/calendar/events', {
+      method: 'POST',
+      userId: 'user-cal-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'evt-undo-1',
+        title: 'Duplicado activo',
+        startAt: '2026-12-10T15:00:00.000Z',
+        endAt: '2026-12-10T16:00:00.000Z',
+      }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // 3. Soft-delete the event
+    h.advanceMs(1_000);
+    const delRes = await h.request('/v1/calendar/events/evt-undo-1', {
+      method: 'DELETE',
+      userId: 'user-cal-a',
+    });
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { deleted: boolean; syncSeq: number };
+
+    // 4. Another user cannot hijack the soft-deleted id
+    const crossUserRes = await h.request('/v1/calendar/events', {
+      method: 'POST',
+      userId: 'user-cal-b',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'evt-undo-1',
+        title: 'Intento ajeno',
+        startAt: '2026-12-10T15:00:00.000Z',
+        endAt: '2026-12-10T16:00:00.000Z',
+      }),
+    });
+    expect(crossUserRes.status).toBe(409);
+
+    // 5. Same user posting the same id restores cleanly (Undo Delete)
+    h.advanceMs(1_000);
+    const restoreRes = await h.request('/v1/calendar/events', {
+      method: 'POST',
+      userId: 'user-cal-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'evt-undo-1',
+        title: 'Reunión restaurada',
+        description: 'Agenda recuperada',
+        startAt: '2026-12-10T17:00:00.000Z',
+        endAt: '2026-12-10T18:00:00.000Z',
+      }),
+    });
+    expect(restoreRes.status).toBe(201);
+    const restored = CalendarEventSchema.parse(await restoreRes.json());
+    expect(restored.id).toBe('evt-undo-1');
+    expect(restored.title).toBe('Reunión restaurada');
+    expect(restored.deletedAt).toBeNull();
+    expect(restored.version).toBe(3);
+    expect(restored.syncSeq).toBeGreaterThan(delBody.syncSeq);
+
+    // Restored event is searchable again via FTS5
+    const searchRes = await h.request('/v1/search?q=restaurada&type=event', {
+      method: 'GET',
+      userId: 'user-cal-a',
+    });
+    const searchBody = (await searchRes.json()) as SearchResponse;
+    expect(searchBody.results.map((item) => item.entityId)).toContain('evt-undo-1');
+
+    // 6. listEvents applies default 500 cap and rejects limit > 1000
+    const seedStatements: D1PreparedStatement[] = [];
+    const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
+    for (let i = 0; i < DEFAULT_LIST_EVENTS_LIMIT + 15; i += 1) {
+      const startIso = new Date(baseMs + i * 3_600_000).toISOString();
+      const endIso = new Date(baseMs + i * 3_600_000 + 1_800_000).toISOString();
+      seedStatements.push(
+        h.d1
+          .prepare(
+            `INSERT INTO calendar_events (
+               id, user_id, title, start_at, end_at, status, sync_status,
+               version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (?, 'user-cal-b', ?, ?, ?, 'confirmed', 'local_only', 1, ?, ?, ?, NULL)`,
+          )
+          .bind(`bulk-evt-${i}`, `Event ${i}`, startIso, endIso, i + 1, startIso, startIso),
+      );
+    }
+    await h.d1.batch(seedStatements);
+
+    const calService = createCalendarService({ d1: h.d1 });
+    const defaultBounded = await calService.listEvents('user-cal-b');
+    expect(defaultBounded.events).toHaveLength(DEFAULT_LIST_EVENTS_LIMIT);
+
+    const explicitBounded = await calService.listEvents('user-cal-b', {
+      limit: DEFAULT_LIST_EVENTS_LIMIT + 15,
+    });
+    expect(explicitBounded.events).toHaveLength(DEFAULT_LIST_EVENTS_LIMIT + 15);
+
+    const overMaxRes = await h.request(`/v1/calendar/events?limit=${MAX_LIST_EVENTS_LIMIT + 1}`, {
+      method: 'GET',
+      userId: 'user-cal-b',
+    });
+    expect(overMaxRes.status).toBe(400);
+    expect(((await overMaxRes.json()) as ApiErrorResponse).error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('dispatches live SYNC_HINT on direct REST task, subtask, and calendar event write routes', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-live', 'live@cedar.local');
+
+    const notifySyncHint = vi.fn(async (seq: number, _entityType?: string) => ({
+      delivered: 1,
+      seq,
+    }));
+    const getByName = vi.fn(() => ({ notifySyncHint }));
+    const envWithHub: AppEnv = {
+      ...h.env,
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    };
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const taskRes = await h.app.fetch(
+      new Request('https://api.cedar.local/v1/tasks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-live' },
+        body: JSON.stringify({ title: 'Live task' }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    const task = (await taskRes.json()) as TaskRecord;
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(task.syncSeq, 'task');
+
+    notifySyncHint.mockClear();
+    waitUntilPromises.length = 0;
+
+    const subRes = await h.app.fetch(
+      new Request(`https://api.cedar.local/v1/tasks/${task.id}/subtasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-live' },
+        body: JSON.stringify({ title: 'Live subtask' }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    const sub = SubtaskSchema.parse(await subRes.json());
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(sub.syncSeq, 'subtask');
+
+    notifySyncHint.mockClear();
+    waitUntilPromises.length = 0;
+
+    const evtRes = await h.app.fetch(
+      new Request('https://api.cedar.local/v1/calendar/events', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-live' },
+        body: JSON.stringify({
+          title: 'Live event',
+          startAt: '2026-12-10T10:00:00.000Z',
+          endAt: '2026-12-10T11:00:00.000Z',
+        }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    const evt = CalendarEventSchema.parse(await evtRes.json());
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(evt.syncSeq, 'calendar_event');
   });
 });

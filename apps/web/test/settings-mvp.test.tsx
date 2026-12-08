@@ -802,6 +802,163 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
       await within(notifCard).findByRole('button', { name: 'Activar avisos push' }),
     ).toBeDisabled();
   });
+
+  it('uses radiogroup roles for non-panel segmented controls and avoids dangling aria-controls on inactive tabs', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/credits/ledger')) {
+        return jsonResponse({ items: [], nextCursor: null, hasMore: false });
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/preferences')) {
+        return jsonResponse(SAMPLE_PREFS);
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings',
+      children: <SettingsView />,
+    });
+
+    const navTablist = await screen.findByRole('tablist', { name: 'Secciones de ajustes' });
+    const accountTab = within(navTablist).getByRole('tab', { name: 'Cuenta' });
+    const creditsTab = within(navTablist).getByRole('tab', { name: 'Uso y créditos' });
+    const prefsTab = within(navTablist).getByRole('tab', { name: 'Preferencias e IA' });
+
+    // Only the active tab emits aria-controls, referencing a mounted tabpanel
+    const accountPanel = screen.getByRole('tabpanel');
+    expect(accountTab).toHaveAttribute('aria-controls', accountPanel.id);
+    expect(creditsTab).not.toHaveAttribute('aria-controls');
+    expect(prefsTab).not.toHaveAttribute('aria-controls');
+
+    // Switch to Preferencias e IA: active tabpanel controls swap cleanly
+    fireEvent.click(prefsTab);
+    const prefsPanel = screen.getByRole('tabpanel');
+    expect(prefsTab).toHaveAttribute('aria-controls', prefsPanel.id);
+    expect(accountTab).not.toHaveAttribute('aria-controls');
+    expect(creditsTab).not.toHaveAttribute('aria-controls');
+
+    // Non-panel SegmentedTabs expose accessible radiogroup/radio roles
+    const aiSyncGroup = screen.getByRole('radiogroup', { name: 'Modo de sincronización IA' });
+    expect(within(aiSyncGroup).getByRole('radio', { name: 'Automático' })).toBeInTheDocument();
+    expect(within(aiSyncGroup).getByRole('radio', { name: 'Revisar' })).toBeInTheDocument();
+
+    const languageGroup = screen.getByRole('radiogroup', { name: 'Idioma' });
+    expect(within(languageGroup).getByRole('radio', { name: 'Español' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(within(languageGroup).getByRole('radio', { name: 'English' })).toBeInTheDocument();
+
+    const themeGroup = screen.getByRole('radiogroup', { name: 'Apariencia' });
+    expect(within(themeGroup).getByRole('radio', { name: 'Claro' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(within(themeGroup).getByRole('radio', { name: 'Oscuro OLED' })).toBeInTheDocument();
+    expect(within(themeGroup).getByRole('radio', { name: 'Sistema' })).toBeInTheDocument();
+  });
+
+  it('auto-saves Morning Digest toggle immediately on change and rolls back with error alert on failure', async () => {
+    let currentPrefs: NotificationPreferences = { ...SAMPLE_PREFS };
+    let patchCalls = 0;
+    let shouldFailNextPatch = false;
+    const capturedPatches: Array<Record<string, unknown>> = [];
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/credits/ledger')) {
+        return jsonResponse({ items: [], nextCursor: null, hasMore: false });
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'GET') {
+        return jsonResponse(currentPrefs);
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'PATCH') {
+        patchCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        capturedPatches.push(body);
+        if (shouldFailNextPatch) {
+          return jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Failed' } }, 500);
+        }
+        currentPrefs = {
+          ...currentPrefs,
+          morningDigestEmailEnabled:
+            (body.morningDigestEmailEnabled as boolean | undefined) ??
+            currentPrefs.morningDigestEmailEnabled,
+        };
+        return jsonResponse(currentPrefs);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    const notifCard = await screen.findByTestId('settings-notifications-card');
+    const digestToggle = await within(notifCard).findByRole('switch', {
+      name: 'Resumen matutino',
+    });
+    expect(digestToggle).toHaveAttribute('aria-checked', 'false');
+
+    // Wait for initial preferences fetch to settle
+    await waitFor(() => {
+      expect(within(notifCard).getByText('America/Mexico_City')).toBeInTheDocument();
+    });
+
+    // Toggling Morning Digest immediately persists without clicking Save and never marks Quiet Hours unsaved
+    fireEvent.click(digestToggle);
+    expect(digestToggle).toHaveAttribute('aria-checked', 'true');
+    expect(within(notifCard).queryByText('Cambios sin guardar')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(patchCalls).toBe(1);
+      expect(capturedPatches[0]).toEqual({ morningDigestEmailEnabled: true });
+      expect(within(notifCard).getByTestId('morning-digest-notice')).toHaveTextContent(
+        'Resumen matutino activado.',
+      );
+    });
+
+    // Failure rolls back toggle to previous confirmed value and shows inline error alert
+    shouldFailNextPatch = true;
+    fireEvent.click(digestToggle);
+    expect(digestToggle).toHaveAttribute('aria-checked', 'false');
+
+    await waitFor(() => {
+      expect(patchCalls).toBe(2);
+      expect(digestToggle).toHaveAttribute('aria-checked', 'true');
+      expect(within(notifCard).getByTestId('morning-digest-error')).toBeInTheDocument();
+    });
+  });
 });
 
 describe('CalendarWorkspace Google Calendar sync control & needs_reauth banner', () => {

@@ -8,6 +8,7 @@ import {
   type GoogleCalendarAdapter,
   verifyOAuthState,
 } from '../../integrations/calendar';
+import { safeWaitUntil } from '../../lib/sync-hint';
 import { parseAllowedOrigins, resolveAppEnv } from '../../middleware/security';
 import { createAuth, requireAuth } from '../auth';
 import {
@@ -300,6 +301,8 @@ export function createCalendarConnectionRoutes(
       const service = createCalendarConnectionsService({
         d1: c.env.DB,
         env: c.env,
+        userHub: c.env.USER_HUB,
+        waitUntil: (promise) => safeWaitUntil(c, promise),
         fetch: options.fetch,
         googleAdapter: options.googleAdapter,
         now: options.now,
@@ -449,6 +452,8 @@ export function createGoogleCalendarPublicRoutes(
       const service = createCalendarConnectionsService({
         d1: c.env.DB,
         env: c.env,
+        userHub: c.env.USER_HUB,
+        waitUntil: (promise) => safeWaitUntil(c, promise),
         fetch: options.fetch,
         googleAdapter: options.googleAdapter,
         now: options.now,
@@ -490,6 +495,8 @@ export function createGoogleCalendarPublicRoutes(
       const service = createCalendarConnectionsService({
         d1: c.env.DB,
         env: c.env,
+        userHub: c.env.USER_HUB,
+        waitUntil: (promise) => safeWaitUntil(c, promise),
         fetch: options.fetch,
         googleAdapter: options.googleAdapter,
         now: options.now,

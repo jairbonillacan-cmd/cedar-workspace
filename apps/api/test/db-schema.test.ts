@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 
@@ -30,6 +33,12 @@ const EXPECTED_TABLES = [
 ] as const;
 
 const EXPECTED_TRIGGERS = ['notes_fts_insert', 'notes_fts_update', 'notes_fts_delete'] as const;
+
+const EXPECTED_PERF_INDEXES = [
+  'idx_calendar_connections_watch_renewal',
+  'idx_notification_jobs_user_kind_status_sent',
+  'idx_calendar_events_user_end',
+] as const;
 
 interface PlanRow {
   code: string;
@@ -74,6 +83,23 @@ describe('Cedar D1 schema, initial migration, FTS5 triggers, and test-d1 shim', 
     for (const expectedTrigger of EXPECTED_TRIGGERS) {
       expect(triggerNames.has(expectedTrigger), `missing trigger: ${expectedTrigger}`).toBe(true);
     }
+
+    const indexesResult = await d1
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .all<{ name: string }>();
+    const indexNames = new Set(indexesResult.results.map((row) => row.name));
+
+    for (const expectedIndex of EXPECTED_PERF_INDEXES) {
+      expect(indexNames.has(expectedIndex), `missing index: ${expectedIndex}`).toBe(true);
+    }
+
+    // Re-executing 0001_perf_indexes.sql must be completely idempotent
+    const migrationPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../drizzle/0001_perf_indexes.sql',
+    );
+    const perfSql = fs.readFileSync(migrationPath, 'utf8');
+    await expect(d1.exec(perfSql)).resolves.toMatchObject({ count: 3 });
   });
 
   it('seeds beta_free and pro plan definitions with exact quota values', async () => {

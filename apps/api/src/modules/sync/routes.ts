@@ -2,6 +2,7 @@ import { type ApiErrorCode, SyncPushRequestSchema } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { HUB_SESSION_EXPIRES_AT_HEADER, scheduleSyncHint } from '../../lib/sync-hint';
 import { resolveAllowedOrigin, resolveAppEnv } from '../../middleware/security';
 import { createSyncService, resolveSyncHintEntityType } from './service';
 
@@ -64,20 +65,6 @@ function parseClampedLimitParam(raw: string | undefined): number | null {
   return Math.min(MAX_PULL_LIMIT, Math.max(MIN_PULL_LIMIT, parsed));
 }
 
-function safeWaitUntil(c: Context<AppContextEnv>, promise: Promise<unknown>): void {
-  const swallowed = promise.catch(() => undefined);
-  try {
-    const executionCtx = c.executionCtx;
-    if (executionCtx && typeof executionCtx.waitUntil === 'function') {
-      executionCtx.waitUntil(swallowed);
-      return;
-    }
-  } catch {
-    // Hono throws when accessing c.executionCtx outside Workers runtime (e.g., unit tests).
-  }
-  void swallowed;
-}
-
 export function createSyncRoutes(): Hono<AppContextEnv> {
   const app = new Hono<AppContextEnv>();
 
@@ -111,15 +98,9 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
         item.status === 'quota_blocked',
     );
 
-    if (hasPersistedChange && c.env.USER_HUB !== undefined) {
-      try {
-        const hintEntityType = resolveSyncHintEntityType(resp.results);
-        const hubStub = c.env.USER_HUB.getByName(userId);
-        const hintPromise = Promise.resolve(hubStub.notifySyncHint(resp.latestSeq, hintEntityType));
-        safeWaitUntil(c, hintPromise);
-      } catch {
-        // Never fail a persisted sync push if the live-hint hub is temporarily unavailable.
-      }
+    if (hasPersistedChange) {
+      const hintEntityType = resolveSyncHintEntityType(resp.results);
+      scheduleSyncHint(c, userId, resp.latestSeq, hintEntityType);
     }
 
     return c.json(resp, 200);
@@ -181,7 +162,19 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
       return jsonError(c, 503, 'INTERNAL_ERROR', 'Live sync hub binding is unavailable');
     }
 
-    return c.env.USER_HUB.getByName(userId).fetch(c.req.raw);
+    const forwardHeaders = new Headers(c.req.raw.headers);
+    forwardHeaders.delete(HUB_SESSION_EXPIRES_AT_HEADER);
+    const sessionExpiresAt = c.get('sessionExpiresAt');
+    if (typeof sessionExpiresAt === 'string' && sessionExpiresAt.length > 0) {
+      forwardHeaders.set(HUB_SESSION_EXPIRES_AT_HEADER, sessionExpiresAt);
+    }
+
+    const forwardedRequest = new Request(c.req.raw.url, {
+      method: c.req.raw.method,
+      headers: forwardHeaders,
+    });
+
+    return c.env.USER_HUB.getByName(userId).fetch(forwardedRequest);
   });
 
   return app;

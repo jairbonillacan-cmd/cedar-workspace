@@ -1,8 +1,6 @@
 import {
   type ApiErrorCode,
   CalendarEventStatusSchema,
-  CalendarProviderIdSchema,
-  CalendarSyncStatusSchema,
   IdSchema,
   InMindStatusSchema,
   IsoDateTimeSchema,
@@ -29,7 +27,6 @@ import {
   calendarEvents,
   creditBalances,
   inMindItems,
-  noteConflictCopies,
   noteTags,
   notes,
   planDefinitions,
@@ -118,11 +115,6 @@ const CalendarEventUpsertPayloadSchema = z.object({
   timezone: z.string().trim().min(1).max(64).optional(),
   location: z.string().max(240).nullable().optional(),
   status: CalendarEventStatusSchema.optional(),
-  syncStatus: CalendarSyncStatusSchema.optional(),
-  providerId: CalendarProviderIdSchema.nullable().optional(),
-  externalCalendarId: z.string().min(1).nullable().optional(),
-  externalEventId: z.string().min(1).nullable().optional(),
-  externalEtag: z.string().min(1).nullable().optional(),
   recurrenceRule: z.string().max(255).nullable().optional(),
   sourceNoteId: IdSchema.nullable().optional(),
   sourceQuote: z.string().max(500).nullable().optional(),
@@ -174,6 +166,78 @@ function makeRejectedResult(
     errorCode,
     errorMessage,
   };
+}
+
+function makeDuplicateResult(
+  mutation: SyncMutation,
+  existingLog: { resultVersion: number | null; syncSeq: number },
+): SyncPushServiceItemResult {
+  return {
+    mutationId: mutation.mutationId,
+    entityType: mutation.entityType,
+    entityId: mutation.entityId,
+    status: 'duplicate',
+    ...(existingLog.resultVersion !== null ? { serverVersion: existingLog.resultVersion } : {}),
+    syncSeq: existingLog.syncSeq,
+  };
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof current === 'string'
+          ? current
+          : typeof current === 'object' &&
+              'message' in current &&
+              typeof current.message === 'string'
+            ? current.message
+            : '';
+    if (
+      /UNIQUE constraint failed|PRIMARY KEY constraint failed|SQLITE_CONSTRAINT_UNIQUE|SQLITE_CONSTRAINT_PRIMARYKEY|SQLITE_CONSTRAINT/i.test(
+        message,
+      )
+    ) {
+      return true;
+    }
+    current =
+      typeof current === 'object' && 'cause' in current
+        ? (current as { cause?: unknown }).cause
+        : undefined;
+  }
+  return false;
+}
+
+function isStaleTombstoneUpsert(
+  existing: { deletedAt: string | null; version: number },
+  mutation: SyncMutation,
+): boolean {
+  if (existing.deletedAt === null) {
+    return false;
+  }
+  const hasStaleVersion =
+    mutation.baseVersion !== undefined && mutation.baseVersion < existing.version;
+  const deletedAtMs = Date.parse(existing.deletedAt);
+  const clientUpdatedAtMs = Date.parse(mutation.clientUpdatedAt);
+  const isOlderThanDeletedAt =
+    Number.isFinite(deletedAtMs) &&
+    Number.isFinite(clientUpdatedAtMs) &&
+    clientUpdatedAtMs < deletedAtMs;
+
+  return hasStaleVersion || isOlderThanDeletedAt;
+}
+
+function compareSyncPullChanges(a: SyncPullChange, b: SyncPullChange): number {
+  if (a.syncSeq !== b.syncSeq) {
+    return a.syncSeq - b.syncSeq;
+  }
+  const entityCmp = a.entityType.localeCompare(b.entityType);
+  if (entityCmp !== 0) {
+    return entityCmp;
+  }
+  return a.entityId.localeCompare(b.entityId);
 }
 
 function formatZodIssues(issues: readonly z.ZodIssue[]): string {
@@ -390,8 +454,8 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     return row?.currentSeq ?? 0;
   }
 
-  async function allocateSyncSeq(userId: string, nowIso: string): Promise<number> {
-    const row = await d1
+  function prepareBumpSyncCursor(userId: string, nowIso: string): D1PreparedStatement {
+    return d1
       .prepare(
         `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
          VALUES (?, 1, ?)
@@ -400,39 +464,165 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
            updated_at = excluded.updated_at
          RETURNING current_seq`,
       )
-      .bind(userId, nowIso)
-      .first<{ current_seq: number }>();
-
-    if (row === null || typeof row.current_seq !== 'number') {
-      throw new Error('Failed to allocate monotonic sync_seq');
-    }
-    return row.current_seq;
+      .bind(userId, nowIso);
   }
 
-  async function recordMutationLog(input: {
+  async function lookupMutationLog(
+    userId: string,
+    mutationId: string,
+  ): Promise<{ resultVersion: number | null; syncSeq: number } | undefined> {
+    return db
+      .select({
+        resultVersion: syncMutationsLog.resultVersion,
+        syncSeq: syncMutationsLog.syncSeq,
+      })
+      .from(syncMutationsLog)
+      .where(and(eq(syncMutationsLog.userId, userId), eq(syncMutationsLog.mutationId, mutationId)))
+      .get();
+  }
+
+  function prepareMutationLogInsert(input: {
     userId: string;
     mutation: SyncMutation;
     clientId: string | null;
     status: SyncPushItemStatus;
     resultVersion: number | null;
-    syncSeq: number;
+    useCursorSeq: boolean;
+    fixedSyncSeq?: number;
     processedAt: string;
-  }): Promise<void> {
-    await db
-      .insert(syncMutationsLog)
-      .values({
+  }): D1PreparedStatement {
+    if (input.useCursorSeq) {
+      return d1
+        .prepare(
+          `INSERT INTO sync_mutations_log (
+             user_id, mutation_id, client_id, entity_type, entity_id,
+             op, status, result_version, sync_seq, processed_at
+           ) VALUES (
+             ?, ?, ?, ?, ?,
+             ?, ?, ?,
+             (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+             ?
+           )`,
+        )
+        .bind(
+          input.userId,
+          input.mutation.mutationId,
+          input.clientId,
+          input.mutation.entityType,
+          input.mutation.entityId,
+          input.mutation.op,
+          input.status,
+          input.resultVersion,
+          input.userId,
+          input.processedAt,
+        );
+    }
+
+    return d1
+      .prepare(
+        `INSERT INTO sync_mutations_log (
+           user_id, mutation_id, client_id, entity_type, entity_id,
+           op, status, result_version, sync_seq, processed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.userId,
+        input.mutation.mutationId,
+        input.clientId,
+        input.mutation.entityType,
+        input.mutation.entityId,
+        input.mutation.op,
+        input.status,
+        input.resultVersion,
+        input.fixedSyncSeq ?? 0,
+        input.processedAt,
+      );
+  }
+
+  async function executeAtomicMutationBatch(input: {
+    userId: string;
+    mutation: SyncMutation;
+    clientId: string | null;
+    status: SyncPushItemStatus;
+    resultVersion: number;
+    nowIso: string;
+    entityStatements: readonly D1PreparedStatement[];
+  }): Promise<
+    { duplicate: true; result: SyncPushServiceItemResult } | { duplicate: false; syncSeq: number }
+  > {
+    const statements: D1PreparedStatement[] = [
+      prepareBumpSyncCursor(input.userId, input.nowIso),
+      prepareMutationLogInsert({
         userId: input.userId,
-        mutationId: input.mutation.mutationId,
+        mutation: input.mutation,
         clientId: input.clientId,
-        entityType: input.mutation.entityType,
-        entityId: input.mutation.entityId,
-        op: input.mutation.op,
         status: input.status,
         resultVersion: input.resultVersion,
-        syncSeq: input.syncSeq,
-        processedAt: input.processedAt,
-      })
-      .run();
+        useCursorSeq: true,
+        processedAt: input.nowIso,
+      }),
+      ...input.entityStatements,
+    ];
+
+    try {
+      const batchResults = await d1.batch(statements);
+      const cursorRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
+      const syncSeq = Number(cursorRow?.current_seq);
+      if (!Number.isFinite(syncSeq) || syncSeq <= 0) {
+        throw new Error('Failed to allocate monotonic sync_seq');
+      }
+      return { duplicate: false, syncSeq };
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const existingLog = await lookupMutationLog(input.userId, input.mutation.mutationId);
+        if (existingLog !== undefined) {
+          return {
+            duplicate: true,
+            result: makeDuplicateResult(input.mutation, existingLog),
+          };
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function recordTombstoneConflict(input: {
+    userId: string;
+    mutation: SyncMutation;
+    clientId: string | null;
+    existingVersion: number;
+    existingSyncSeq: number;
+    nowIso: string;
+  }): Promise<SyncPushServiceItemResult> {
+    try {
+      await prepareMutationLogInsert({
+        userId: input.userId,
+        mutation: input.mutation,
+        clientId: input.clientId,
+        status: 'conflict_resolved',
+        resultVersion: input.existingVersion,
+        useCursorSeq: false,
+        fixedSyncSeq: input.existingSyncSeq,
+        processedAt: input.nowIso,
+      }).run();
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const existingLog = await lookupMutationLog(input.userId, input.mutation.mutationId);
+        if (existingLog !== undefined) {
+          return makeDuplicateResult(input.mutation, existingLog);
+        }
+      }
+      throw error;
+    }
+
+    return {
+      mutationId: input.mutation.mutationId,
+      entityType: input.mutation.entityType,
+      entityId: input.mutation.entityId,
+      status: 'conflict_resolved',
+      serverVersion: input.existingVersion,
+      syncSeq: input.existingSyncSeq,
+    };
   }
 
   async function getAvailableCredits(userId: string, now: Date): Promise<number> {
@@ -484,15 +674,15 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }).totalRemaining;
   }
 
-  async function syncNoteTags(
+  function appendNoteTagSyncStatements(
+    statements: D1PreparedStatement[],
     userId: string,
     noteId: string,
     rawTagSlugs: readonly string[],
     nowIso: string,
     clearExisting: boolean,
-  ): Promise<void> {
+  ): void {
     const normalizedSlugs = normalizeTagSlugs(rawTagSlugs);
-    const statements: D1PreparedStatement[] = [];
     if (clearExisting) {
       statements.push(
         d1.prepare('DELETE FROM note_tags WHERE note_id = ? AND user_id = ?').bind(noteId, userId),
@@ -519,9 +709,6 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
           )
           .bind(noteId, userId, nowIso, userId, slug),
       );
-    }
-    if (statements.length > 0) {
-      await d1.batch(statements);
     }
   }
 
@@ -583,29 +770,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const nextVersion = existing.version + 1;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const deletedAt = existing.deletedAt ?? nowIso;
 
-      await db
-        .update(notes)
-        .set({
-          deletedAt,
-          updatedAt: nowIso,
-          version: nextVersion,
-          syncSeq,
-        })
-        .where(and(eq(notes.id, existing.id), eq(notes.userId, userId)))
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: nextVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `UPDATE notes
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = ?,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -613,7 +802,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: existing.id,
         status: 'applied',
         serverVersion: nextVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
@@ -644,46 +833,66 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         }
       }
 
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const serverVersion = 1;
-
-      await db
-        .insert(notes)
-        .values({
-          id: mutation.entityId,
-          userId,
-          title: payload.title ?? null,
-          body: payload.body ?? '',
-          transcript: payload.transcript ?? null,
-          summary: payload.summary ?? null,
-          captureType: payload.captureType ?? 'text',
-          aiEnabled,
-          aiStatus,
-          aiErrorCode,
-          conflictCopyBody: payload.conflictCopyBody ?? null,
-          pinned: payload.pinned ?? false,
-          archived: payload.archived ?? false,
-          version: serverVersion,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        })
-        .run();
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `INSERT INTO notes (
+               id, user_id, title, body, transcript, summary, capture_type,
+               ai_enabled, ai_status, ai_error_code, conflict_copy_body,
+               pinned, archived, version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?,
+               ?, ?, ?,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )`,
+          )
+          .bind(
+            mutation.entityId,
+            userId,
+            payload.title ?? null,
+            payload.body ?? '',
+            payload.transcript ?? null,
+            payload.summary ?? null,
+            payload.captureType ?? 'text',
+            aiEnabled ? 1 : 0,
+            aiStatus,
+            aiErrorCode,
+            payload.conflictCopyBody ?? null,
+            payload.pinned ? 1 : 0,
+            payload.archived ? 1 : 0,
+            serverVersion,
+            userId,
+            nowIso,
+            nowIso,
+          ),
+      ];
 
       if (payload.tagSlugs !== undefined && payload.tagSlugs.length > 0) {
-        await syncNoteTags(userId, mutation.entityId, payload.tagSlugs, nowIso, false);
+        appendNoteTagSyncStatements(
+          entityStatements,
+          userId,
+          mutation.entityId,
+          payload.tagSlugs,
+          nowIso,
+          false,
+        );
       }
 
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: itemStatus,
         resultVersion: serverVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements,
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       if (itemStatus === 'quota_blocked') {
         return {
@@ -692,7 +901,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
           entityId: mutation.entityId,
           status: 'quota_blocked',
           serverVersion,
-          syncSeq,
+          syncSeq: batchOutcome.syncSeq,
           errorCode: 'INSUFFICIENT_CREDITS',
           errorMessage: 'Insufficient credits for AI processing; note was saved without AI.',
         };
@@ -704,41 +913,20 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: mutation.entityId,
         status: 'applied',
         serverVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
     // Guard against stale upserts silently resurrecting remotely deleted notes.
-    if (existing.deletedAt !== null) {
-      const hasStaleVersion =
-        mutation.baseVersion !== undefined && mutation.baseVersion < existing.version;
-      const deletedAtMs = Date.parse(existing.deletedAt);
-      const clientUpdatedAtMs = Date.parse(mutation.clientUpdatedAt);
-      const isOlderThanDeletedAt =
-        Number.isFinite(deletedAtMs) &&
-        Number.isFinite(clientUpdatedAtMs) &&
-        clientUpdatedAtMs < deletedAtMs;
-
-      if (hasStaleVersion || isOlderThanDeletedAt) {
-        await recordMutationLog({
-          userId,
-          mutation,
-          clientId,
-          status: 'conflict_resolved',
-          resultVersion: existing.version,
-          syncSeq: existing.syncSeq,
-          processedAt: nowIso,
-        });
-
-        return {
-          mutationId: mutation.mutationId,
-          entityType: 'note',
-          entityId: existing.id,
-          status: 'conflict_resolved',
-          serverVersion: existing.version,
-          syncSeq: existing.syncSeq,
-        };
-      }
+    if (isStaleTombstoneUpsert(existing, mutation)) {
+      return recordTombstoneConflict({
+        userId,
+        mutation,
+        clientId,
+        existingVersion: existing.version,
+        existingSyncSeq: existing.syncSeq,
+        nowIso,
+      });
     }
 
     // Existing note owned by userId -> evaluate LWW conflict and AI credits
@@ -778,25 +966,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const nextVersion = existing.version + 1;
-    const syncSeq = await allocateSyncSeq(userId, nowIso);
     let conflictCopyId: string | undefined;
+    const entityStatements: D1PreparedStatement[] = [];
 
     if (hasBodyConflict && mutation.baseVersion !== undefined) {
       conflictCopyId = generateId();
-      await db
-        .insert(noteConflictCopies)
-        .values({
-          id: conflictCopyId,
-          noteId: existing.id,
-          userId,
-          baseVersion: mutation.baseVersion,
-          serverVersion: nextVersion,
-          title: existing.title,
-          body: existing.body,
-          clientUpdatedAt: mutation.clientUpdatedAt,
-          createdAt: nowIso,
-        })
-        .run();
+      entityStatements.push(
+        d1
+          .prepare(
+            `INSERT INTO note_conflict_copies (
+               id, note_id, user_id, base_version, server_version,
+               title, body, client_updated_at, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            conflictCopyId,
+            existing.id,
+            userId,
+            mutation.baseVersion,
+            nextVersion,
+            existing.title,
+            existing.body,
+            mutation.clientUpdatedAt,
+            nowIso,
+          ),
+      );
     }
 
     const nextConflictCopyBody = hasBodyConflict
@@ -805,30 +999,56 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         ? payload.conflictCopyBody
         : existing.conflictCopyBody;
 
-    await db
-      .update(notes)
-      .set({
-        title: payload.title !== undefined ? payload.title : existing.title,
-        body: payload.body !== undefined ? payload.body : existing.body,
-        transcript: payload.transcript !== undefined ? payload.transcript : existing.transcript,
-        summary: payload.summary !== undefined ? payload.summary : existing.summary,
-        captureType: payload.captureType ?? existing.captureType,
-        aiEnabled: nextAiEnabled,
-        aiStatus: nextAiStatus,
-        aiErrorCode: nextAiErrorCode,
-        conflictCopyBody: nextConflictCopyBody,
-        pinned: payload.pinned ?? existing.pinned,
-        archived: payload.archived ?? existing.archived,
-        version: nextVersion,
-        syncSeq,
-        updatedAt: nowIso,
-        deletedAt: null,
-      })
-      .where(and(eq(notes.id, existing.id), eq(notes.userId, userId)))
-      .run();
+    entityStatements.push(
+      d1
+        .prepare(
+          `UPDATE notes
+           SET title = ?,
+               body = ?,
+               transcript = ?,
+               summary = ?,
+               capture_type = ?,
+               ai_enabled = ?,
+               ai_status = ?,
+               ai_error_code = ?,
+               conflict_copy_body = ?,
+               pinned = ?,
+               archived = ?,
+               version = ?,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?,
+               deleted_at = NULL
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(
+          payload.title !== undefined ? payload.title : existing.title,
+          payload.body !== undefined ? payload.body : existing.body,
+          payload.transcript !== undefined ? payload.transcript : existing.transcript,
+          payload.summary !== undefined ? payload.summary : existing.summary,
+          payload.captureType ?? existing.captureType,
+          nextAiEnabled ? 1 : 0,
+          nextAiStatus,
+          nextAiErrorCode,
+          nextConflictCopyBody,
+          (payload.pinned ?? existing.pinned) ? 1 : 0,
+          (payload.archived ?? existing.archived) ? 1 : 0,
+          nextVersion,
+          userId,
+          nowIso,
+          existing.id,
+          userId,
+        ),
+    );
 
     if (payload.tagSlugs !== undefined) {
-      await syncNoteTags(userId, existing.id, payload.tagSlugs, nowIso, true);
+      appendNoteTagSyncStatements(
+        entityStatements,
+        userId,
+        existing.id,
+        payload.tagSlugs,
+        nowIso,
+        true,
+      );
     }
 
     const itemStatus: SyncPushItemStatus = hasBodyConflict
@@ -837,15 +1057,20 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         ? 'quota_blocked'
         : 'applied';
 
-    await recordMutationLog({
+    const batchOutcome = await executeAtomicMutationBatch({
       userId,
       mutation,
       clientId,
       status: itemStatus,
       resultVersion: nextVersion,
-      syncSeq,
-      processedAt: nowIso,
+      nowIso,
+      entityStatements,
     });
+    if (batchOutcome.duplicate) {
+      return batchOutcome.result;
+    }
+
+    const syncSeq = batchOutcome.syncSeq;
 
     if (hasBodyConflict) {
       return {
@@ -908,29 +1133,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const nextVersion = existing.version + 1;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const deletedAt = existing.deletedAt ?? nowIso;
 
-      await db
-        .update(tasks)
-        .set({
-          deletedAt,
-          updatedAt: nowIso,
-          version: nextVersion,
-          syncSeq,
-        })
-        .where(and(eq(tasks.id, existing.id), eq(tasks.userId, userId)))
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: nextVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `UPDATE tasks
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = ?,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -938,7 +1165,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: existing.id,
         status: 'applied',
         serverVersion: nextVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
@@ -965,44 +1192,58 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       const status = payload.status ?? 'todo';
       const completedAt =
         payload.completedAt !== undefined ? payload.completedAt : status === 'done' ? nowIso : null;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const serverVersion = 1;
 
-      await db
-        .insert(tasks)
-        .values({
-          id: mutation.entityId,
-          userId,
-          title: payload.title,
-          description: payload.description ?? null,
-          status,
-          priority: payload.priority ?? 'medium',
-          dueAt: payload.dueAt ?? null,
-          scheduledStartAt: payload.scheduledStartAt ?? null,
-          scheduledEndAt: payload.scheduledEndAt ?? null,
-          estimatedMinutes: payload.estimatedMinutes ?? null,
-          sourceNoteId: payload.sourceNoteId ?? null,
-          sourceQuote: payload.sourceQuote ?? null,
-          embeddedNote: payload.embeddedNote ?? null,
-          sortOrder: payload.sortOrder ?? 0,
-          completedAt,
-          version: serverVersion,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        })
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: serverVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `INSERT INTO tasks (
+                 id, user_id, title, description, status, priority,
+                 due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
+                 source_note_id, source_quote, embedded_note, sort_order, completed_at,
+                 version, sync_seq, created_at, updated_at, deleted_at
+               ) VALUES (
+                 ?, ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?,
+                 ?, ?, ?, ?, ?,
+                 ?,
+                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 ?, ?, NULL
+               )`,
+            )
+            .bind(
+              mutation.entityId,
+              userId,
+              payload.title,
+              payload.description ?? null,
+              status,
+              payload.priority ?? 'medium',
+              payload.dueAt ?? null,
+              payload.scheduledStartAt ?? null,
+              payload.scheduledEndAt ?? null,
+              payload.estimatedMinutes ?? null,
+              payload.sourceNoteId ?? null,
+              payload.sourceQuote ?? null,
+              payload.embeddedNote ?? null,
+              payload.sortOrder ?? 0,
+              completedAt,
+              serverVersion,
+              userId,
+              nowIso,
+              nowIso,
+            ),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1010,8 +1251,20 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: mutation.entityId,
         status: 'applied',
         serverVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
+    }
+
+    // Guard against stale upserts silently resurrecting remotely deleted tasks.
+    if (isStaleTombstoneUpsert(existing, mutation)) {
+      return recordTombstoneConflict({
+        userId,
+        mutation,
+        clientId,
+        existingVersion: existing.version,
+        existingSyncSeq: existing.syncSeq,
+        nowIso,
+      });
     }
 
     const nextStatus = payload.status ?? existing.status;
@@ -1025,50 +1278,66 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const nextVersion = existing.version + 1;
-    const syncSeq = await allocateSyncSeq(userId, nowIso);
 
-    await db
-      .update(tasks)
-      .set({
-        title: payload.title ?? existing.title,
-        description: payload.description !== undefined ? payload.description : existing.description,
-        status: nextStatus,
-        priority: payload.priority ?? existing.priority,
-        dueAt: payload.dueAt !== undefined ? payload.dueAt : existing.dueAt,
-        scheduledStartAt:
-          payload.scheduledStartAt !== undefined
-            ? payload.scheduledStartAt
-            : existing.scheduledStartAt,
-        scheduledEndAt:
-          payload.scheduledEndAt !== undefined ? payload.scheduledEndAt : existing.scheduledEndAt,
-        estimatedMinutes:
-          payload.estimatedMinutes !== undefined
-            ? payload.estimatedMinutes
-            : existing.estimatedMinutes,
-        sourceNoteId:
-          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-        sourceQuote: payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-        embeddedNote:
-          payload.embeddedNote !== undefined ? payload.embeddedNote : existing.embeddedNote,
-        sortOrder: payload.sortOrder ?? existing.sortOrder,
-        completedAt: nextCompletedAt,
-        version: nextVersion,
-        syncSeq,
-        updatedAt: nowIso,
-        deletedAt: null,
-      })
-      .where(and(eq(tasks.id, existing.id), eq(tasks.userId, userId)))
-      .run();
-
-    await recordMutationLog({
+    const batchOutcome = await executeAtomicMutationBatch({
       userId,
       mutation,
       clientId,
       status: 'applied',
       resultVersion: nextVersion,
-      syncSeq,
-      processedAt: nowIso,
+      nowIso,
+      entityStatements: [
+        d1
+          .prepare(
+            `UPDATE tasks
+             SET title = ?,
+                 description = ?,
+                 status = ?,
+                 priority = ?,
+                 due_at = ?,
+                 scheduled_start_at = ?,
+                 scheduled_end_at = ?,
+                 estimated_minutes = ?,
+                 source_note_id = ?,
+                 source_quote = ?,
+                 embedded_note = ?,
+                 sort_order = ?,
+                 completed_at = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            payload.title ?? existing.title,
+            payload.description !== undefined ? payload.description : existing.description,
+            nextStatus,
+            payload.priority ?? existing.priority,
+            payload.dueAt !== undefined ? payload.dueAt : existing.dueAt,
+            payload.scheduledStartAt !== undefined
+              ? payload.scheduledStartAt
+              : existing.scheduledStartAt,
+            payload.scheduledEndAt !== undefined ? payload.scheduledEndAt : existing.scheduledEndAt,
+            payload.estimatedMinutes !== undefined
+              ? payload.estimatedMinutes
+              : existing.estimatedMinutes,
+            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
+            payload.embeddedNote !== undefined ? payload.embeddedNote : existing.embeddedNote,
+            payload.sortOrder ?? existing.sortOrder,
+            nextCompletedAt,
+            nextVersion,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+      ],
     });
+    if (batchOutcome.duplicate) {
+      return batchOutcome.result;
+    }
 
     return {
       mutationId: mutation.mutationId,
@@ -1076,7 +1345,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       entityId: existing.id,
       status: 'applied',
       serverVersion: nextVersion,
-      syncSeq,
+      syncSeq: batchOutcome.syncSeq,
     };
   }
 
@@ -1102,29 +1371,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const nextVersion = existing.version + 1;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const deletedAt = existing.deletedAt ?? nowIso;
 
-      await db
-        .update(subtasks)
-        .set({
-          deletedAt,
-          updatedAt: nowIso,
-          version: nextVersion,
-          syncSeq,
-        })
-        .where(and(eq(subtasks.id, existing.id), eq(subtasks.userId, userId)))
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: nextVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `UPDATE subtasks
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = ?,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1132,7 +1403,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: existing.id,
         status: 'applied',
         serverVersion: nextVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
@@ -1173,35 +1444,45 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         );
       }
 
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const serverVersion = 1;
 
-      await db
-        .insert(subtasks)
-        .values({
-          id: mutation.entityId,
-          taskId: targetTaskId,
-          userId,
-          title: payload.title,
-          completed: payload.completed ?? false,
-          sortOrder: payload.sortOrder ?? 0,
-          version: serverVersion,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        })
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: serverVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `INSERT INTO subtasks (
+                 id, task_id, user_id, title, completed, sort_order,
+                 version, sync_seq, created_at, updated_at, deleted_at
+               ) VALUES (
+                 ?, ?, ?, ?, ?, ?,
+                 ?,
+                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 ?, ?, NULL
+               )`,
+            )
+            .bind(
+              mutation.entityId,
+              targetTaskId,
+              userId,
+              payload.title,
+              payload.completed ? 1 : 0,
+              payload.sortOrder ?? 0,
+              serverVersion,
+              userId,
+              nowIso,
+              nowIso,
+            ),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1209,37 +1490,61 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: mutation.entityId,
         status: 'applied',
         serverVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
+    // Guard against stale upserts silently resurrecting remotely deleted subtasks.
+    if (isStaleTombstoneUpsert(existing, mutation)) {
+      return recordTombstoneConflict({
+        userId,
+        mutation,
+        clientId,
+        existingVersion: existing.version,
+        existingSyncSeq: existing.syncSeq,
+        nowIso,
+      });
+    }
+
     const nextVersion = existing.version + 1;
-    const syncSeq = await allocateSyncSeq(userId, nowIso);
 
-    await db
-      .update(subtasks)
-      .set({
-        taskId: targetTaskId,
-        title: payload.title ?? existing.title,
-        completed: payload.completed ?? existing.completed,
-        sortOrder: payload.sortOrder ?? existing.sortOrder,
-        version: nextVersion,
-        syncSeq,
-        updatedAt: nowIso,
-        deletedAt: null,
-      })
-      .where(and(eq(subtasks.id, existing.id), eq(subtasks.userId, userId)))
-      .run();
-
-    await recordMutationLog({
+    const batchOutcome = await executeAtomicMutationBatch({
       userId,
       mutation,
       clientId,
       status: 'applied',
       resultVersion: nextVersion,
-      syncSeq,
-      processedAt: nowIso,
+      nowIso,
+      entityStatements: [
+        d1
+          .prepare(
+            `UPDATE subtasks
+             SET task_id = ?,
+                 title = ?,
+                 completed = ?,
+                 sort_order = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            targetTaskId,
+            payload.title ?? existing.title,
+            (payload.completed ?? existing.completed) ? 1 : 0,
+            payload.sortOrder ?? existing.sortOrder,
+            nextVersion,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+      ],
     });
+    if (batchOutcome.duplicate) {
+      return batchOutcome.result;
+    }
 
     return {
       mutationId: mutation.mutationId,
@@ -1247,7 +1552,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       entityId: existing.id,
       status: 'applied',
       serverVersion: nextVersion,
-      syncSeq,
+      syncSeq: batchOutcome.syncSeq,
     };
   }
 
@@ -1273,29 +1578,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const nextVersion = existing.version + 1;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const deletedAt = existing.deletedAt ?? nowIso;
 
-      await db
-        .update(calendarEvents)
-        .set({
-          deletedAt,
-          updatedAt: nowIso,
-          version: nextVersion,
-          syncSeq,
-        })
-        .where(and(eq(calendarEvents.id, existing.id), eq(calendarEvents.userId, userId)))
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: nextVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `UPDATE calendar_events
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = ?,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1303,7 +1610,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: existing.id,
         status: 'applied',
         serverVersion: nextVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
@@ -1340,49 +1647,68 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         );
       }
 
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
+      if (Date.parse(payload.endAt) <= Date.parse(payload.startAt)) {
+        return makeRejectedResult(
+          mutation,
+          'VALIDATION_ERROR',
+          'endAt must be strictly after startAt',
+        );
+      }
+
       const serverVersion = 1;
 
-      await db
-        .insert(calendarEvents)
-        .values({
-          id: mutation.entityId,
-          userId,
-          connectionId: payload.connectionId ?? null,
-          title: payload.title,
-          description: payload.description ?? null,
-          startAt: payload.startAt,
-          endAt: payload.endAt,
-          allDay: payload.allDay ?? false,
-          timezone: payload.timezone ?? 'UTC',
-          location: payload.location ?? null,
-          status: payload.status ?? 'confirmed',
-          syncStatus: payload.syncStatus ?? 'local_only',
-          providerId: payload.providerId ?? null,
-          externalCalendarId: payload.externalCalendarId ?? null,
-          externalEventId: payload.externalEventId ?? null,
-          externalEtag: payload.externalEtag ?? null,
-          recurrenceRule: payload.recurrenceRule ?? null,
-          sourceNoteId: payload.sourceNoteId ?? null,
-          sourceQuote: payload.sourceQuote ?? null,
-          reminderMinutesBefore: payload.reminderMinutesBefore ?? null,
-          version: serverVersion,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        })
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: serverVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `INSERT INTO calendar_events (
+                 id, user_id, connection_id, title, description, start_at, end_at,
+                 all_day, timezone, location, status, sync_status,
+                 provider_id, external_calendar_id, external_event_id, external_etag,
+                 recurrence_rule, source_note_id, source_quote, reminder_minutes_before,
+                 version, sync_seq, created_at, updated_at, deleted_at
+               ) VALUES (
+                 ?, ?, ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?, 'local_only',
+                 NULL, NULL, NULL, NULL,
+                 ?, ?, ?, ?,
+                 ?,
+                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 ?, ?, NULL
+               )`,
+            )
+            .bind(
+              mutation.entityId,
+              userId,
+              payload.connectionId ?? null,
+              payload.title,
+              payload.description ?? null,
+              payload.startAt,
+              payload.endAt,
+              payload.allDay ? 1 : 0,
+              payload.timezone ?? 'UTC',
+              payload.location ?? null,
+              payload.status ?? 'confirmed',
+              payload.recurrenceRule ?? null,
+              payload.sourceNoteId ?? null,
+              payload.sourceQuote ?? null,
+              payload.reminderMinutesBefore ?? null,
+              serverVersion,
+              userId,
+              nowIso,
+              nowIso,
+            ),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1390,64 +1716,93 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: mutation.entityId,
         status: 'applied',
         serverVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
+    // Guard against stale upserts silently resurrecting remotely deleted calendar events.
+    if (isStaleTombstoneUpsert(existing, mutation)) {
+      return recordTombstoneConflict({
+        userId,
+        mutation,
+        clientId,
+        existingVersion: existing.version,
+        existingSyncSeq: existing.syncSeq,
+        nowIso,
+      });
+    }
+
+    const nextStartAt = payload.startAt ?? existing.startAt;
+    const nextEndAt = payload.endAt ?? existing.endAt;
+    if (Date.parse(nextEndAt) <= Date.parse(nextStartAt)) {
+      return makeRejectedResult(
+        mutation,
+        'VALIDATION_ERROR',
+        'endAt must be strictly after startAt',
+      );
+    }
+
     const nextVersion = existing.version + 1;
-    const syncSeq = await allocateSyncSeq(userId, nowIso);
 
-    await db
-      .update(calendarEvents)
-      .set({
-        connectionId:
-          payload.connectionId !== undefined ? payload.connectionId : existing.connectionId,
-        title: payload.title ?? existing.title,
-        description: payload.description !== undefined ? payload.description : existing.description,
-        startAt: payload.startAt ?? existing.startAt,
-        endAt: payload.endAt ?? existing.endAt,
-        allDay: payload.allDay ?? existing.allDay,
-        timezone: payload.timezone ?? existing.timezone,
-        location: payload.location !== undefined ? payload.location : existing.location,
-        status: payload.status ?? existing.status,
-        syncStatus: payload.syncStatus ?? existing.syncStatus,
-        providerId: payload.providerId !== undefined ? payload.providerId : existing.providerId,
-        externalCalendarId:
-          payload.externalCalendarId !== undefined
-            ? payload.externalCalendarId
-            : existing.externalCalendarId,
-        externalEventId:
-          payload.externalEventId !== undefined
-            ? payload.externalEventId
-            : existing.externalEventId,
-        externalEtag:
-          payload.externalEtag !== undefined ? payload.externalEtag : existing.externalEtag,
-        recurrenceRule:
-          payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule,
-        sourceNoteId:
-          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-        sourceQuote: payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-        reminderMinutesBefore:
-          payload.reminderMinutesBefore !== undefined
-            ? payload.reminderMinutesBefore
-            : existing.reminderMinutesBefore,
-        version: nextVersion,
-        syncSeq,
-        updatedAt: nowIso,
-        deletedAt: null,
-      })
-      .where(and(eq(calendarEvents.id, existing.id), eq(calendarEvents.userId, userId)))
-      .run();
-
-    await recordMutationLog({
+    // Server-managed Google Calendar sync columns (sync_status, provider_id, external_calendar_id,
+    // external_event_id, external_etag) are intentionally excluded from client sync upserts.
+    const batchOutcome = await executeAtomicMutationBatch({
       userId,
       mutation,
       clientId,
       status: 'applied',
       resultVersion: nextVersion,
-      syncSeq,
-      processedAt: nowIso,
+      nowIso,
+      entityStatements: [
+        d1
+          .prepare(
+            `UPDATE calendar_events
+             SET connection_id = ?,
+                 title = ?,
+                 description = ?,
+                 start_at = ?,
+                 end_at = ?,
+                 all_day = ?,
+                 timezone = ?,
+                 location = ?,
+                 status = ?,
+                 recurrence_rule = ?,
+                 source_note_id = ?,
+                 source_quote = ?,
+                 reminder_minutes_before = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            payload.connectionId !== undefined ? payload.connectionId : existing.connectionId,
+            payload.title ?? existing.title,
+            payload.description !== undefined ? payload.description : existing.description,
+            nextStartAt,
+            nextEndAt,
+            (payload.allDay ?? existing.allDay) ? 1 : 0,
+            payload.timezone ?? existing.timezone,
+            payload.location !== undefined ? payload.location : existing.location,
+            payload.status ?? existing.status,
+            payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule,
+            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
+            payload.reminderMinutesBefore !== undefined
+              ? payload.reminderMinutesBefore
+              : existing.reminderMinutesBefore,
+            nextVersion,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+      ],
     });
+    if (batchOutcome.duplicate) {
+      return batchOutcome.result;
+    }
 
     return {
       mutationId: mutation.mutationId,
@@ -1455,7 +1810,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       entityId: existing.id,
       status: 'applied',
       serverVersion: nextVersion,
-      syncSeq,
+      syncSeq: batchOutcome.syncSeq,
     };
   }
 
@@ -1481,29 +1836,31 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const nextVersion = existing.version + 1;
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const deletedAt = existing.deletedAt ?? nowIso;
 
-      await db
-        .update(inMindItems)
-        .set({
-          deletedAt,
-          updatedAt: nowIso,
-          version: nextVersion,
-          syncSeq,
-        })
-        .where(and(eq(inMindItems.id, existing.id), eq(inMindItems.userId, userId)))
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: nextVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `UPDATE in_mind_items
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = ?,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1511,7 +1868,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: existing.id,
         status: 'applied',
         serverVersion: nextVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
@@ -1539,40 +1896,53 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         );
       }
 
-      const syncSeq = await allocateSyncSeq(userId, nowIso);
       const serverVersion = 1;
 
-      await db
-        .insert(inMindItems)
-        .values({
-          id: mutation.entityId,
-          userId,
-          title: payload.title,
-          context: payload.context ?? null,
-          status: payload.status ?? 'active',
-          nudgeIntervalDays: payload.nudgeIntervalDays ?? 3,
-          nextNudgeAt: payload.nextNudgeAt ?? null,
-          nudgeCount: payload.nudgeCount ?? 0,
-          ignoredNudgeCount: payload.ignoredNudgeCount ?? 0,
-          sourceNoteId: payload.sourceNoteId ?? null,
-          sourceQuote: payload.sourceQuote ?? null,
-          version: serverVersion,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        })
-        .run();
-
-      await recordMutationLog({
+      const batchOutcome = await executeAtomicMutationBatch({
         userId,
         mutation,
         clientId,
         status: 'applied',
         resultVersion: serverVersion,
-        syncSeq,
-        processedAt: nowIso,
+        nowIso,
+        entityStatements: [
+          d1
+            .prepare(
+              `INSERT INTO in_mind_items (
+                 id, user_id, title, context, status,
+                 nudge_interval_days, next_nudge_at, nudge_count, ignored_nudge_count,
+                 source_note_id, source_quote, version, sync_seq,
+                 created_at, updated_at, deleted_at
+               ) VALUES (
+                 ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?,
+                 ?, ?, ?,
+                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 ?, ?, NULL
+               )`,
+            )
+            .bind(
+              mutation.entityId,
+              userId,
+              payload.title,
+              payload.context ?? null,
+              payload.status ?? 'active',
+              payload.nudgeIntervalDays ?? 3,
+              payload.nextNudgeAt ?? null,
+              payload.nudgeCount ?? 0,
+              payload.ignoredNudgeCount ?? 0,
+              payload.sourceNoteId ?? null,
+              payload.sourceQuote ?? null,
+              serverVersion,
+              userId,
+              nowIso,
+              nowIso,
+            ),
+        ],
       });
+      if (batchOutcome.duplicate) {
+        return batchOutcome.result;
+      }
 
       return {
         mutationId: mutation.mutationId,
@@ -1580,43 +1950,71 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: mutation.entityId,
         status: 'applied',
         serverVersion,
-        syncSeq,
+        syncSeq: batchOutcome.syncSeq,
       };
     }
 
+    // Guard against stale upserts silently resurrecting remotely deleted in-mind items.
+    if (isStaleTombstoneUpsert(existing, mutation)) {
+      return recordTombstoneConflict({
+        userId,
+        mutation,
+        clientId,
+        existingVersion: existing.version,
+        existingSyncSeq: existing.syncSeq,
+        nowIso,
+      });
+    }
+
     const nextVersion = existing.version + 1;
-    const syncSeq = await allocateSyncSeq(userId, nowIso);
 
-    await db
-      .update(inMindItems)
-      .set({
-        title: payload.title ?? existing.title,
-        context: payload.context !== undefined ? payload.context : existing.context,
-        status: payload.status ?? existing.status,
-        nudgeIntervalDays: payload.nudgeIntervalDays ?? existing.nudgeIntervalDays,
-        nextNudgeAt: payload.nextNudgeAt !== undefined ? payload.nextNudgeAt : existing.nextNudgeAt,
-        nudgeCount: payload.nudgeCount ?? existing.nudgeCount,
-        ignoredNudgeCount: payload.ignoredNudgeCount ?? existing.ignoredNudgeCount,
-        sourceNoteId:
-          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-        sourceQuote: payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-        version: nextVersion,
-        syncSeq,
-        updatedAt: nowIso,
-        deletedAt: null,
-      })
-      .where(and(eq(inMindItems.id, existing.id), eq(inMindItems.userId, userId)))
-      .run();
-
-    await recordMutationLog({
+    const batchOutcome = await executeAtomicMutationBatch({
       userId,
       mutation,
       clientId,
       status: 'applied',
       resultVersion: nextVersion,
-      syncSeq,
-      processedAt: nowIso,
+      nowIso,
+      entityStatements: [
+        d1
+          .prepare(
+            `UPDATE in_mind_items
+             SET title = ?,
+                 context = ?,
+                 status = ?,
+                 nudge_interval_days = ?,
+                 next_nudge_at = ?,
+                 nudge_count = ?,
+                 ignored_nudge_count = ?,
+                 source_note_id = ?,
+                 source_quote = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(
+            payload.title ?? existing.title,
+            payload.context !== undefined ? payload.context : existing.context,
+            payload.status ?? existing.status,
+            payload.nudgeIntervalDays ?? existing.nudgeIntervalDays,
+            payload.nextNudgeAt !== undefined ? payload.nextNudgeAt : existing.nextNudgeAt,
+            payload.nudgeCount ?? existing.nudgeCount,
+            payload.ignoredNudgeCount ?? existing.ignoredNudgeCount,
+            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
+            nextVersion,
+            userId,
+            nowIso,
+            existing.id,
+            userId,
+          ),
+      ],
     });
+    if (batchOutcome.duplicate) {
+      return batchOutcome.result;
+    }
 
     return {
       mutationId: mutation.mutationId,
@@ -1624,7 +2022,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       entityId: existing.id,
       status: 'applied',
       serverVersion: nextVersion,
-      syncSeq,
+      syncSeq: batchOutcome.syncSeq,
     };
   }
 
@@ -1639,34 +2037,13 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     let highestSeq = 0;
 
     for (const mutation of request.mutations) {
-      const existingLog = await db
-        .select({
-          resultVersion: syncMutationsLog.resultVersion,
-          syncSeq: syncMutationsLog.syncSeq,
-        })
-        .from(syncMutationsLog)
-        .where(
-          and(
-            eq(syncMutationsLog.userId, userId),
-            eq(syncMutationsLog.mutationId, mutation.mutationId),
-          ),
-        )
-        .get();
+      const existingLog = await lookupMutationLog(userId, mutation.mutationId);
 
       if (existingLog !== undefined) {
         if (existingLog.syncSeq > highestSeq) {
           highestSeq = existingLog.syncSeq;
         }
-        results.push({
-          mutationId: mutation.mutationId,
-          entityType: mutation.entityType,
-          entityId: mutation.entityId,
-          status: 'duplicate',
-          ...(existingLog.resultVersion !== null
-            ? { serverVersion: existingLog.resultVersion }
-            : {}),
-          syncSeq: existingLog.syncSeq,
-        });
+        results.push(makeDuplicateResult(mutation, existingLog));
         continue;
       }
 
@@ -1820,19 +2197,279 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       });
     }
 
-    merged.sort((a, b) => {
-      if (a.syncSeq !== b.syncSeq) {
-        return a.syncSeq - b.syncSeq;
-      }
-      const entityCmp = a.entityType.localeCompare(b.entityType);
-      if (entityCmp !== 0) {
-        return entityCmp;
-      }
-      return a.entityId.localeCompare(b.entityId);
-    });
+    merged.sort(compareSyncPullChanges);
 
-    const hasMore = merged.length > safeLimit;
-    const changes = hasMore ? merged.slice(0, safeLimit) : merged;
+    let changes: SyncPullChange[];
+    let hasMore: boolean;
+
+    if (merged.length <= safeLimit) {
+      changes = merged;
+      hasMore = false;
+    } else {
+      const boundaryItem = merged[safeLimit - 1];
+      const nextItem = merged[safeLimit];
+      const boundarySeq = boundaryItem?.syncSeq ?? safeCursor;
+
+      if (nextItem !== undefined && nextItem.syncSeq === boundarySeq) {
+        const firstItem = merged[0];
+        if (firstItem !== undefined && firstItem.syncSeq < boundarySeq) {
+          // Trim back to the previous complete distinct syncSeq so rows sharing boundarySeq
+          // are never split across cursor pages.
+          const cutIndex = merged.findIndex((item) => item.syncSeq === boundarySeq);
+          changes = merged.slice(0, cutIndex);
+          hasMore = true;
+        } else {
+          // All items on this page share boundarySeq -> return every row at boundarySeq so the
+          // cursor advances cleanly without dropping any co-sequenced entities.
+          const notesTruncated =
+            noteRows.length === fetchLimit &&
+            noteRows[noteRows.length - 1]?.syncSeq === boundarySeq;
+          const tasksTruncated =
+            taskRows.length === fetchLimit &&
+            taskRows[taskRows.length - 1]?.syncSeq === boundarySeq;
+          const subtasksTruncated =
+            subtaskRows.length === fetchLimit &&
+            subtaskRows[subtaskRows.length - 1]?.syncSeq === boundarySeq;
+          const eventsTruncated =
+            eventRows.length === fetchLimit &&
+            eventRows[eventRows.length - 1]?.syncSeq === boundarySeq;
+          const inMindTruncated =
+            inMindRows.length === fetchLimit &&
+            inMindRows[inMindRows.length - 1]?.syncSeq === boundarySeq;
+
+          if (
+            !notesTruncated &&
+            !tasksTruncated &&
+            !subtasksTruncated &&
+            !eventsTruncated &&
+            !inMindTruncated
+          ) {
+            changes = merged.filter((item) => item.syncSeq === boundarySeq);
+            hasMore = merged.some((item) => item.syncSeq > boundarySeq);
+          } else {
+            const [fullNotes, fullTasks, fullSubtasks, fullEvents, fullInMind] = await Promise.all([
+              notesTruncated
+                ? db
+                    .select()
+                    .from(notes)
+                    .where(and(eq(notes.userId, userId), eq(notes.syncSeq, boundarySeq)))
+                    .all()
+                : Promise.resolve(null),
+              tasksTruncated
+                ? db
+                    .select()
+                    .from(tasks)
+                    .where(and(eq(tasks.userId, userId), eq(tasks.syncSeq, boundarySeq)))
+                    .all()
+                : Promise.resolve(null),
+              subtasksTruncated
+                ? db
+                    .select()
+                    .from(subtasks)
+                    .where(and(eq(subtasks.userId, userId), eq(subtasks.syncSeq, boundarySeq)))
+                    .all()
+                : Promise.resolve(null),
+              eventsTruncated
+                ? db
+                    .select()
+                    .from(calendarEvents)
+                    .where(
+                      and(
+                        eq(calendarEvents.userId, userId),
+                        eq(calendarEvents.syncSeq, boundarySeq),
+                      ),
+                    )
+                    .all()
+                : Promise.resolve(null),
+              inMindTruncated
+                ? db
+                    .select()
+                    .from(inMindItems)
+                    .where(
+                      and(eq(inMindItems.userId, userId), eq(inMindItems.syncSeq, boundarySeq)),
+                    )
+                    .all()
+                : Promise.resolve(null),
+            ]);
+
+            const boundaryChanges: SyncPullChange[] = [];
+
+            if (fullNotes !== null) {
+              const fullActiveNoteIds = fullNotes
+                .filter((row) => row.deletedAt === null)
+                .map((row) => row.id);
+              const fullNoteTagMap = await loadTagSlugsForNotes(userId, fullActiveNoteIds);
+              for (const row of fullNotes) {
+                boundaryChanges.push({
+                  syncSeq: row.syncSeq,
+                  entityType: 'note',
+                  entityId: row.id,
+                  op: row.deletedAt !== null ? 'delete' : 'upsert',
+                  version: row.version,
+                  data:
+                    row.deletedAt !== null
+                      ? null
+                      : serializeNoteRow(row, fullNoteTagMap.get(row.id) ?? []),
+                  updatedAt: row.updatedAt,
+                  deletedAt: row.deletedAt,
+                });
+              }
+            } else {
+              for (const item of merged) {
+                if (item.entityType === 'note' && item.syncSeq === boundarySeq) {
+                  boundaryChanges.push(item);
+                }
+              }
+            }
+
+            if (fullTasks !== null) {
+              for (const row of fullTasks) {
+                boundaryChanges.push({
+                  syncSeq: row.syncSeq,
+                  entityType: 'task',
+                  entityId: row.id,
+                  op: row.deletedAt !== null ? 'delete' : 'upsert',
+                  version: row.version,
+                  data: row.deletedAt !== null ? null : serializeTaskRow(row),
+                  updatedAt: row.updatedAt,
+                  deletedAt: row.deletedAt,
+                });
+              }
+            } else {
+              for (const item of merged) {
+                if (item.entityType === 'task' && item.syncSeq === boundarySeq) {
+                  boundaryChanges.push(item);
+                }
+              }
+            }
+
+            if (fullSubtasks !== null) {
+              for (const row of fullSubtasks) {
+                boundaryChanges.push({
+                  syncSeq: row.syncSeq,
+                  entityType: 'subtask',
+                  entityId: row.id,
+                  op: row.deletedAt !== null ? 'delete' : 'upsert',
+                  version: row.version,
+                  data: row.deletedAt !== null ? null : serializeSubtaskRow(row),
+                  updatedAt: row.updatedAt,
+                  deletedAt: row.deletedAt,
+                });
+              }
+            } else {
+              for (const item of merged) {
+                if (item.entityType === 'subtask' && item.syncSeq === boundarySeq) {
+                  boundaryChanges.push(item);
+                }
+              }
+            }
+
+            if (fullEvents !== null) {
+              for (const row of fullEvents) {
+                boundaryChanges.push({
+                  syncSeq: row.syncSeq,
+                  entityType: 'calendar_event',
+                  entityId: row.id,
+                  op: row.deletedAt !== null ? 'delete' : 'upsert',
+                  version: row.version,
+                  data: row.deletedAt !== null ? null : serializeCalendarEventRow(row),
+                  updatedAt: row.updatedAt,
+                  deletedAt: row.deletedAt,
+                });
+              }
+            } else {
+              for (const item of merged) {
+                if (item.entityType === 'calendar_event' && item.syncSeq === boundarySeq) {
+                  boundaryChanges.push(item);
+                }
+              }
+            }
+
+            if (fullInMind !== null) {
+              for (const row of fullInMind) {
+                boundaryChanges.push({
+                  syncSeq: row.syncSeq,
+                  entityType: 'in_mind',
+                  entityId: row.id,
+                  op: row.deletedAt !== null ? 'delete' : 'upsert',
+                  version: row.version,
+                  data: row.deletedAt !== null ? null : serializeInMindRow(row),
+                  updatedAt: row.updatedAt,
+                  deletedAt: row.deletedAt,
+                });
+              }
+            } else {
+              for (const item of merged) {
+                if (item.entityType === 'in_mind' && item.syncSeq === boundarySeq) {
+                  boundaryChanges.push(item);
+                }
+              }
+            }
+
+            boundaryChanges.sort(compareSyncPullChanges);
+            changes = boundaryChanges;
+
+            hasMore = merged.some((item) => item.syncSeq > boundarySeq);
+            if (!hasMore) {
+              const moreChecks = await Promise.all([
+                notesTruncated
+                  ? db
+                      .select({ id: notes.id })
+                      .from(notes)
+                      .where(and(eq(notes.userId, userId), gt(notes.syncSeq, boundarySeq)))
+                      .limit(1)
+                      .get()
+                  : Promise.resolve(undefined),
+                tasksTruncated
+                  ? db
+                      .select({ id: tasks.id })
+                      .from(tasks)
+                      .where(and(eq(tasks.userId, userId), gt(tasks.syncSeq, boundarySeq)))
+                      .limit(1)
+                      .get()
+                  : Promise.resolve(undefined),
+                subtasksTruncated
+                  ? db
+                      .select({ id: subtasks.id })
+                      .from(subtasks)
+                      .where(and(eq(subtasks.userId, userId), gt(subtasks.syncSeq, boundarySeq)))
+                      .limit(1)
+                      .get()
+                  : Promise.resolve(undefined),
+                eventsTruncated
+                  ? db
+                      .select({ id: calendarEvents.id })
+                      .from(calendarEvents)
+                      .where(
+                        and(
+                          eq(calendarEvents.userId, userId),
+                          gt(calendarEvents.syncSeq, boundarySeq),
+                        ),
+                      )
+                      .limit(1)
+                      .get()
+                  : Promise.resolve(undefined),
+                inMindTruncated
+                  ? db
+                      .select({ id: inMindItems.id })
+                      .from(inMindItems)
+                      .where(
+                        and(eq(inMindItems.userId, userId), gt(inMindItems.syncSeq, boundarySeq)),
+                      )
+                      .limit(1)
+                      .get()
+                  : Promise.resolve(undefined),
+              ]);
+              hasMore = moreChecks.some((row) => row !== undefined);
+            }
+          }
+        }
+      } else {
+        changes = merged.slice(0, safeLimit);
+        hasMore = true;
+      }
+    }
+
     const lastChange = changes[changes.length - 1];
     const nextCursor = lastChange !== undefined ? lastChange.syncSeq : safeCursor;
 

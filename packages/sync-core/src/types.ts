@@ -64,6 +64,21 @@ export interface QueuedAttachment {
   lastErrorMessage?: string;
 }
 
+export interface QueuedAttachmentDelete {
+  attachmentId: string;
+  noteId: string;
+  createdAt: string;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface SyncCompletedBroadcastMessage {
+  type: 'SYNC_COMPLETED';
+  sourceId: string;
+  cursor: number;
+  syncedAt: string;
+}
+
 export interface LocalConflictCopy {
   id: string;
   noteId: string;
@@ -77,6 +92,8 @@ export interface ListNotesOptions {
 }
 
 export interface SyncStorageAdapter {
+  readonly dbName?: string;
+
   getNote(id: string): Promise<Note | null>;
   listNotes(options?: ListNotesOptions): Promise<Note[]>;
   putNote(note: Note): Promise<void>;
@@ -96,6 +113,11 @@ export interface SyncStorageAdapter {
   listOutboxAttachments(): Promise<QueuedAttachment[]>;
   putOutboxAttachment(attachment: QueuedAttachment): Promise<void>;
   removeOutboxAttachment(id: string): Promise<void>;
+
+  getOutboxAttachmentDelete(attachmentId: string): Promise<QueuedAttachmentDelete | null>;
+  listOutboxAttachmentDeletes(): Promise<QueuedAttachmentDelete[]>;
+  putOutboxAttachmentDelete(entry: QueuedAttachmentDelete): Promise<void>;
+  removeOutboxAttachmentDelete(attachmentId: string): Promise<void>;
 
   getConflictCopy(id: string): Promise<LocalConflictCopy | null>;
   listConflictCopies(noteId?: string): Promise<LocalConflictCopy[]>;
@@ -117,6 +139,7 @@ export interface SyncTransport {
     headers: Record<string, string>,
   ): Promise<void>;
   confirmAttachment(id: string, input: ConfirmAttachmentInput): Promise<NoteAttachment>;
+  deleteAttachment?(id: string): Promise<unknown>;
 }
 
 export interface SaveNoteLocalInput {
@@ -179,6 +202,7 @@ export interface CreateSyncEngineOptions {
   storage: SyncStorageAdapter;
   transport: SyncTransport;
   clientId?: string;
+  lockName?: string;
   maxOfflineAttachments?: number;
   batchSize?: number;
   syncHintDebounceMs?: number;
@@ -198,6 +222,7 @@ export interface SyncEngine {
   deleteNoteLocal(noteId: string): Promise<DeleteNoteLocalResult>;
   enqueueMutation(input: EnqueueMutationInput): Promise<QueuedMutation>;
   enqueueAttachment(input: EnqueueAttachmentInput): Promise<QueuedAttachment>;
+  enqueueAttachmentDelete(noteId: string, attachmentId: string): Promise<void>;
   retryQuotaBlocked(): Promise<SyncSnapshot>;
   retryFailedMutations(): Promise<SyncSnapshot>;
   discardFailedMutations(): Promise<SyncSnapshot>;

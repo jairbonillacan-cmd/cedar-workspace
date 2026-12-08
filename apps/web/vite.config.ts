@@ -1,7 +1,6 @@
 import { fileURLToPath } from 'node:url';
-import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { type Plugin, defineConfig, loadEnv } from 'vite';
+import { type HtmlTagDescriptor, type Plugin, defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const DEFAULT_APP_NAME = 'Cedar';
@@ -33,6 +32,41 @@ function createHtmlBrandPlugin(appName: string, appShortName: string): Plugin {
   };
 }
 
+function createFontPreloadPlugin(): Plugin {
+  return {
+    name: 'cedar-font-preload',
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        if (!ctx.bundle) {
+          return [];
+        }
+        const tags: HtmlTagDescriptor[] = [];
+        for (const fileName of Object.keys(ctx.bundle)) {
+          if (
+            fileName.endsWith('.woff2') &&
+            (fileName.includes('dm-sans-latin-400-normal') ||
+              fileName.includes('dm-sans-latin-500-normal'))
+          ) {
+            tags.push({
+              tag: 'link',
+              attrs: {
+                rel: 'preload',
+                as: 'font',
+                type: 'font/woff2',
+                href: `/${fileName}`,
+                crossorigin: true,
+              },
+              injectTo: 'head',
+            });
+          }
+        }
+        return tags;
+      },
+    },
+  };
+}
+
 function resolveManualChunk(id: string): string | undefined {
   const normalized = id.replaceAll('\\', '/');
   if (!normalized.includes('/node_modules/')) {
@@ -47,13 +81,8 @@ function resolveManualChunk(id: string): string | undefined {
     return 'vendor-react';
   }
 
-  if (
-    normalized.includes('/node_modules/motion/') ||
-    normalized.includes('/node_modules/framer-motion/')
-  ) {
-    return 'vendor-motion';
-  }
-
+  // Keep motion/framer-motion un-grouped so Rollup splits async domMax features
+  // out of the eagerly preloaded boot shell chunk.
   if (normalized.includes('/node_modules/lucide-react/')) {
     return 'vendor-icons';
   }
@@ -93,8 +122,8 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       react(),
-      tailwindcss(),
       createHtmlBrandPlugin(appName, appShortName),
+      createFontPreloadPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
         includeManifestIcons: false,
@@ -119,7 +148,29 @@ export default defineConfig(({ mode }) => {
         workbox: {
           importScripts: ['/sw-push.js'],
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
+          globPatterns: [
+            'index.html',
+            'icon.svg',
+            'theme-init.js',
+            'assets/index-*.{js,css}',
+            'assets/vendor-react-*.js',
+            'assets/dm-sans-latin-400-normal-*.woff2',
+            'assets/dm-sans-latin-500-normal-*.woff2',
+          ],
+          globIgnores: [
+            '**/sw-push.js',
+            '**/registerSW.js',
+            '**/SettingsView-*',
+            '**/CalendarWorkspace-*',
+            '**/AuthScreen-*',
+            '**/DateTimePickers-*',
+            '**/TaskDetailModal-*',
+            '**/CommandPalette-*',
+            '**/Ai*',
+            '**/Agent*',
+            '**/CreditMeter-*',
+            '**/compressImage-*',
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/v1\//, /^\/health$/],
           runtimeCaching: [
@@ -129,6 +180,21 @@ export default defineConfig(({ mode }) => {
                 url.pathname.startsWith('/v1/') ||
                 url.pathname === '/health',
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                url.pathname.startsWith('/assets/') && request.method === 'GET',
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cedar-hashed-assets-v1',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
           ],
         },

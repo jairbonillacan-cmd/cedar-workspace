@@ -1,4 +1,5 @@
-import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, useReducedMotionConfig } from 'motion/react';
+import * as m from 'motion/react-m';
 import { type ReactNode, useState } from 'react';
 import './RollingNumber.css';
 
@@ -62,7 +63,7 @@ export function RollingNumber({
       aria-label={ariaLabel}
     >
       <AnimatePresence mode="popLayout" initial={false} custom={direction}>
-        <motion.span
+        <m.span
           key={display}
           custom={direction}
           className="cedar-rolling-num__digit"
@@ -72,7 +73,7 @@ export function RollingNumber({
           transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
         >
           {display}
-        </motion.span>
+        </m.span>
       </AnimatePresence>
     </span>
   );

@@ -28,10 +28,9 @@ import { appEnv } from './env';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 
-export interface AuthContextValue {
+export interface AuthStateValue {
   readonly status: AuthStatus;
   readonly user: AuthUser | null;
-  readonly credits: CreditSummary | null;
   readonly isAuthenticated: boolean;
   readonly isLoading: boolean;
   readonly refreshSession: () => Promise<AuthUser | null>;
@@ -40,6 +39,10 @@ export interface AuthContextValue {
   readonly signUpEmail: (input: SignUpEmailInput) => Promise<AuthActionResponse>;
   readonly signInWithGoogle: (callbackURL?: string) => Promise<string>;
   readonly signOut: () => Promise<void>;
+}
+
+export interface AuthContextValue extends AuthStateValue {
+  readonly credits: CreditSummary | null;
 }
 
 export interface AuthProviderProps {
@@ -51,6 +54,7 @@ export interface AuthProviderProps {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const AuthStateContext = createContext<AuthStateValue | null>(null);
 const CreditsContext = createContext<CreditSummary | null>(null);
 
 export const SYNC_OWNER_STORAGE_KEY = 'cedar-sync-owner';
@@ -753,11 +757,10 @@ export function AuthProvider({
     }
   }, [apiClient, closeSyncWebSocket, runClearLocalSyncData, setAuthState]);
 
-  const value = useMemo<AuthContextValue>(
+  const authStateValue = useMemo<AuthStateValue>(
     () => ({
       status,
       user,
-      credits,
       isAuthenticated: status === 'authenticated',
       isLoading: status === 'loading',
       refreshSession,
@@ -770,7 +773,6 @@ export function AuthProvider({
     [
       status,
       user,
-      credits,
       refreshSession,
       refreshCredits,
       signInEmail,
@@ -780,15 +782,37 @@ export function AuthProvider({
     ],
   );
 
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      ...authStateValue,
+      credits,
+    }),
+    [authStateValue, credits],
+  );
+
   return (
-    <AuthContext.Provider value={value}>
-      <CreditsContext.Provider value={credits}>{children}</CreditsContext.Provider>
-    </AuthContext.Provider>
+    <AuthStateContext.Provider value={authStateValue}>
+      <AuthContext.Provider value={value}>
+        <CreditsContext.Provider value={credits}>{children}</CreditsContext.Provider>
+      </AuthContext.Provider>
+    </AuthStateContext.Provider>
   );
 }
 
 export function useCredits(): CreditSummary | null {
   return useContext(CreditsContext);
+}
+
+export function useOptionalAuthState(): AuthStateValue | null {
+  return useContext(AuthStateContext);
+}
+
+export function useAuthState(): AuthStateValue {
+  const context = useContext(AuthStateContext);
+  if (!context) {
+    throw new Error('useAuthState must be used within an AuthProvider');
+  }
+  return context;
 }
 
 export function useOptionalAuth(): AuthContextValue | null {

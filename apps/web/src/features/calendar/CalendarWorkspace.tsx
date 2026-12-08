@@ -18,29 +18,35 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  Link2,
   MapPin,
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import { AnimatePresence, type Variants, motion } from 'motion/react';
+import { AnimatePresence, type Variants } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   type CSSProperties,
+  type ComponentType,
   type ReactNode,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { isReduceMotionPreferred, sharedAxisSlideVariants } from '../../components/morph-motion';
-import { useAuth } from '../../lib/auth-context';
+import { useAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import { type RouterContextValue, useRouter } from '../../lib/router';
-import { CalendarPickerSurface } from '../notes/DateTimePickers';
+import type { CalendarPickerSurfaceProps } from '../notes/DateTimePickers';
 import { useWorkspaceTasks } from '../notes/useWorkspaceTasks';
-import { CalendarEventDock } from './CalendarEventDock';
+import type { CalendarEventDockProps, TaskReschedulePatch } from './CalendarEventDock';
 import './CalendarWorkspace.css';
 import { CurrentTimeIndicator } from './CurrentTimeIndicator';
 import {
@@ -55,6 +61,7 @@ import {
   buildSingleDayDescriptor,
   buildWeekDays,
   formatAgendaDayHeading,
+  formatCompactDateLabel,
   formatMonthYearHeading,
   formatTimeRange,
   layoutDayItems,
@@ -74,6 +81,35 @@ import {
 } from './useWorkspaceEvents';
 
 export { resolveTaskDueDateIso, type CalendarViewMode } from './calendar-format';
+
+let calendarEventDockPromise: Promise<{ default: ComponentType<CalendarEventDockProps> }> | null =
+  null;
+
+const loadCalendarEventDock = () => {
+  if (!calendarEventDockPromise) {
+    calendarEventDockPromise = import('./CalendarEventDock').then((module) => ({
+      default: module.CalendarEventDock,
+    }));
+  }
+  return calendarEventDockPromise;
+};
+
+const LazyCalendarEventDock = lazy(loadCalendarEventDock);
+
+let calendarPickerSurfacePromise: Promise<{
+  default: ComponentType<CalendarPickerSurfaceProps>;
+}> | null = null;
+
+const loadCalendarPickerSurface = () => {
+  if (!calendarPickerSurfacePromise) {
+    calendarPickerSurfacePromise = import('../notes/DateTimePickers').then((module) => ({
+      default: module.CalendarPickerSurface,
+    }));
+  }
+  return calendarPickerSurfacePromise;
+};
+
+const LazyCalendarPickerSurface = lazy(loadCalendarPickerSurface);
 
 export interface CalendarWorkspaceProps {
   /** Optional reference clock for deterministic testing; defaults to live local clock. */
@@ -95,19 +131,32 @@ const viewSwitchVariants: Variants = {
   enter: () => (isReduceMotionPreferred() ? { opacity: 0 } : { opacity: 0, scale: 0.985 }),
   center: () =>
     isReduceMotionPreferred()
-      ? { opacity: 1, transition: { duration: 0.14 } }
+      ? { opacity: 1, transition: { duration: 0.12 } }
       : {
           opacity: 1,
           scale: 1,
-          transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+          transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] },
         },
   exit: () =>
     isReduceMotionPreferred()
-      ? { opacity: 0, transition: { duration: 0.1 } }
+      ? { opacity: 0, transition: { duration: 0.08 } }
       : {
           opacity: 0,
           scale: 0.985,
-          transition: { duration: 0.15, ease: [0.4, 0, 1, 1] },
+          transition: { duration: 0.12, ease: [0.4, 0, 1, 1] },
+        },
+};
+
+const periodSlideVariants: Variants = {
+  ...sharedAxisSlideVariants,
+  exit: (direction: number) =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.08 } }
+      : {
+          opacity: 0,
+          x: direction * -24,
+          filter: 'blur(4px)',
+          transition: { duration: 0.12, ease: [0.4, 0, 1, 1] },
         },
 };
 
@@ -181,7 +230,7 @@ export function CalendarWorkspace({
   className,
 }: CalendarWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
-  const { user, status } = useAuth();
+  const { user, status } = useAuthState();
   const clients = useOptionalClients();
   const apiClient = clients?.apiClient ?? null;
   const router = useOptionalRouter();
@@ -190,12 +239,18 @@ export function CalendarWorkspace({
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 5 });
 
   const { events, addEvent, updateEvent, deleteEvent, reinsertEvent } = useWorkspaceEvents(userId);
-  const { tasks, toggleTaskDone } = useWorkspaceTasks(userId);
+  const { tasks, toggleTaskDone, updateTask } = useWorkspaceTasks(userId);
 
   const [calendarConnections, setCalendarConnections] = useState<
     readonly CalendarConnectionSummary[]
   >([]);
+  const [googleCalendarConfigured, setGoogleCalendarConfigured] = useState<boolean | undefined>(
+    undefined,
+  );
+  const [hasLoadedConnections, setHasLoadedConnections] = useState(false);
   const [isSyncingGoogle, setIsSyncingGoogle] = useState(false);
+  const [overdueExpanded, setOverdueExpanded] = useState(true);
+  const overdueListId = useId();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -208,6 +263,8 @@ export function CalendarWorkspace({
   useEffect(() => {
     if (status !== 'authenticated' || apiClient === null) {
       setCalendarConnections([]);
+      setGoogleCalendarConfigured(undefined);
+      setHasLoadedConnections(false);
       return;
     }
 
@@ -217,6 +274,8 @@ export function CalendarWorkspace({
       .then((response) => {
         if (!cancelled && mountedRef.current) {
           setCalendarConnections(response.connections);
+          setGoogleCalendarConfigured(response.googleConfigured);
+          setHasLoadedConnections(true);
         }
       })
       .catch(() => {
@@ -228,18 +287,29 @@ export function CalendarWorkspace({
     };
   }, [apiClient, status]);
 
-  const activeGoogleConnection = useMemo(
+  const googleConnections = useMemo(
     () =>
-      calendarConnections.find(
-        (conn) => conn.providerId === 'google' && conn.status === 'active',
-      ) ?? null,
+      calendarConnections.filter(
+        (conn) => conn.providerId === 'google' && conn.status !== 'disconnected',
+      ),
     [calendarConnections],
+  );
+
+  const activeGoogleConnection = useMemo(
+    () => googleConnections.find((conn) => conn.status === 'active') ?? null,
+    [googleConnections],
   );
 
   const needsReauthConnection = useMemo(
     () => calendarConnections.find((conn) => conn.status === 'needs_reauth') ?? null,
     [calendarConnections],
   );
+
+  const showConnectGoogleCta =
+    status === 'authenticated' &&
+    hasLoadedConnections &&
+    googleCalendarConfigured !== false &&
+    googleConnections.length === 0;
 
   const handleNavigateReconnect = useCallback(() => {
     if (router) {
@@ -299,6 +369,7 @@ export function CalendarWorkspace({
   const [transitionKind, setTransitionKind] = useState<'period' | 'view'>('period');
   const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
   const [dock, setDock] = useState<DockState>(null);
+  const [dockMounted, setDockMounted] = useState(false);
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const prevWasGridRef = useRef(false);
@@ -326,10 +397,13 @@ export function CalendarWorkspace({
             slotLabelPrefix: 'Create event',
             dayButtonPrefix: 'Focus day',
             syncGoogleCalendar: 'Sync Google Calendar',
+            connectGoogle: 'Connect Google',
             googleReauthBanner: 'Your Google Calendar connection expired',
             googleReconnect: 'Reconnect',
+            googleSyncSuccessTitle: 'Calendar synced',
             googleSyncErrorTitle: 'Could not sync Google Calendar',
             googleSyncErrorBody: 'Check your connection and try again.',
+            overdueLabel: (count: number) => `Overdue (${count})`,
             eventDeleted: 'Event deleted',
             undoAction: 'Undo',
             notificationsLabel: 'Notifications',
@@ -352,10 +426,13 @@ export function CalendarWorkspace({
             slotLabelPrefix: 'Crear evento',
             dayButtonPrefix: 'Ver día',
             syncGoogleCalendar: 'Sincronizar Google Calendar',
+            connectGoogle: 'Conectar Google',
             googleReauthBanner: 'Tu conexión con Google Calendar venció',
             googleReconnect: 'Reconectar',
+            googleSyncSuccessTitle: 'Calendario sincronizado',
             googleSyncErrorTitle: 'No se pudo sincronizar Google Calendar',
             googleSyncErrorBody: 'Revisa tu conexión e inténtalo de nuevo.',
+            overdueLabel: (count: number) => `Vencidas (${count})`,
             eventDeleted: 'Evento eliminado',
             undoAction: 'Deshacer',
             notificationsLabel: 'Notificaciones',
@@ -392,6 +469,10 @@ export function CalendarWorkspace({
           }),
         );
       }
+      pushToast({
+        title: copy.googleSyncSuccessTitle,
+        tone: 'success',
+      });
     } catch {
       if (mountedRef.current) {
         pushToast({
@@ -410,6 +491,7 @@ export function CalendarWorkspace({
     apiClient,
     copy.googleSyncErrorBody,
     copy.googleSyncErrorTitle,
+    copy.googleSyncSuccessTitle,
     isSyncingGoogle,
     pushToast,
   ]);
@@ -480,6 +562,20 @@ export function CalendarWorkspace({
     }
     return entries;
   }, [todayIso, tasks]);
+
+  const overdueTasks = useMemo<readonly CalendarTaskEntry[]>(() => {
+    return calendarTasks
+      .filter((entry) => entry.task.status !== 'done' && entry.dateIso < todayIso)
+      .sort((a, b) => {
+        const dateDiff = a.dateIso.localeCompare(b.dateIso);
+        if (dateDiff !== 0) {
+          return dateDiff;
+        }
+        const aMinutes = a.hasTime ? a.startHour * 60 + a.startMinute : -1;
+        const bMinutes = b.hasTime ? b.startHour * 60 + b.startMinute : -1;
+        return aMinutes - bMinutes;
+      });
+  }, [calendarTasks, todayIso]);
 
   const { allDayEventsByDay, timedEventsByDay } = useMemo(() => {
     const allDayMap = new Map<string, WorkspaceCalendarEvent[]>();
@@ -629,6 +725,7 @@ export function CalendarWorkspace({
     (dateIso: string, startHour: number, startMinute: CalendarEventMinute = 0) => {
       captureTriggerFocus();
       const clamped = clampHour(startHour);
+      setDockMounted(true);
       setDock({ mode: 'create', dateIso, startHour: clamped, startMinute });
     },
     [captureTriggerFocus],
@@ -637,6 +734,7 @@ export function CalendarWorkspace({
   const openEditDock = useCallback(
     (event: WorkspaceCalendarEvent) => {
       captureTriggerFocus();
+      setDockMounted(true);
       setDock({ mode: 'edit', eventId: event.id });
     },
     [captureTriggerFocus],
@@ -645,6 +743,7 @@ export function CalendarWorkspace({
   const openTaskDock = useCallback(
     (taskId: string) => {
       captureTriggerFocus();
+      setDockMounted(true);
       setDock({ mode: 'task', taskId });
     },
     [captureTriggerFocus],
@@ -663,7 +762,32 @@ export function CalendarWorkspace({
     }
   }, []);
 
+  const handleRescheduleTask = useCallback(
+    (taskId: string, patch: TaskReschedulePatch) => {
+      updateTask(taskId, patch);
+    },
+    [updateTask],
+  );
+
   // Frame working day immediately on mount and when switching into Day/Week grid view
+  const scrollWorkingDayIntoView = useCallback(() => {
+    const surface = surfaceRef.current;
+    if (!surface) {
+      return;
+    }
+    const currentNow = controlledNow ?? new Date();
+    const currentHour = currentNow.getHours();
+    const targetHour = currentHour < 6 ? 7.5 : Math.max(0, currentHour - 2);
+    const firstCell = surface.querySelector<HTMLElement>('.cedar-cal-gutter__cell');
+    const measuredHeight = firstCell?.getBoundingClientRect().height ?? 0;
+    const rootFontSize =
+      typeof window !== 'undefined'
+        ? Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16
+        : 16;
+    const hourPx = measuredHeight > 0 ? measuredHeight : 3.5 * rootFontSize;
+    surface.scrollTop = Math.round(targetHour * hourPx);
+  }, [controlledNow]);
+
   useLayoutEffect(() => {
     const isGridView = viewMode !== 'agenda';
     const surface = surfaceRef.current;
@@ -677,19 +801,22 @@ export function CalendarWorkspace({
     if (prevWasGridRef.current || !surface) {
       return;
     }
+    if (!surface.querySelector('.cedar-cal-grid-wrap')) {
+      return;
+    }
     prevWasGridRef.current = true;
-    const currentNow = controlledNow ?? new Date();
-    const currentHour = currentNow.getHours();
-    const targetHour = currentHour < 6 ? 7.5 : Math.max(0, currentHour - 2);
-    const firstCell = surface.querySelector<HTMLElement>('.cedar-cal-gutter__cell');
-    const measuredHeight = firstCell?.getBoundingClientRect().height ?? 0;
-    const rootFontSize =
-      typeof window !== 'undefined'
-        ? Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16
-        : 16;
-    const hourPx = measuredHeight > 0 ? measuredHeight : 3.5 * rootFontSize;
-    surface.scrollTop = Math.round(targetHour * hourPx);
-  }, [controlledNow, viewMode]);
+    scrollWorkingDayIntoView();
+  }, [scrollWorkingDayIntoView, viewMode]);
+
+  const handleGridWrapRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node && surfaceRef.current && viewMode !== 'agenda' && !prevWasGridRef.current) {
+        prevWasGridRef.current = true;
+        scrollWorkingDayIntoView();
+      }
+    },
+    [scrollWorkingDayIntoView, viewMode],
+  );
 
   // Deep-link support: /calendar?event=<id> jumps anchor to the event's day and opens it in the dock
   const deepLinkEventId = router?.query.get('event')?.trim() || null;
@@ -722,6 +849,36 @@ export function CalendarWorkspace({
       );
     }
   }, [deepLinkEventId, events, openEditDock, router]);
+
+  // Deep-link support: /calendar?new=1 opens the create event dock for today and clears the query param
+  const deepLinkNew = router?.query.get('new') === '1';
+  const handledNewParamRef = useRef(false);
+
+  useEffect(() => {
+    if (!deepLinkNew) {
+      handledNewParamRef.current = false;
+      return;
+    }
+    if (handledNewParamRef.current) {
+      return;
+    }
+    handledNewParamRef.current = true;
+    const currentNow = controlledNow ?? new Date();
+    const defaultHour = Math.max(GRID_START_HOUR, Math.min(GRID_END_HOUR, currentNow.getHours()));
+    setTransitionKind('period');
+    setAnchorDateIso(todayIso);
+    openCreateDock(todayIso, defaultHour, 0);
+
+    if (router) {
+      const nextQuery = new URLSearchParams(router.query);
+      nextQuery.delete('new');
+      const hasRemaining = Array.from(nextQuery.keys()).length > 0;
+      router.replace(
+        router.route === '/calendar' ? '/calendar' : router.route,
+        hasRemaining ? { query: nextQuery } : undefined,
+      );
+    }
+  }, [controlledNow, deepLinkNew, openCreateDock, router, todayIso]);
 
   const handleViewModeChange = useCallback((nextView: CalendarViewMode) => {
     setTransitionKind('view');
@@ -859,7 +1016,71 @@ export function CalendarWorkspace({
     viewMode === 'agenda'
       ? `agenda-${weekDays[0]?.dateIso ?? anchorDateIso}`
       : `${viewMode}-${visibleDays[0]?.dateIso ?? anchorDateIso}`;
-  const stageVariants = transitionKind === 'view' ? viewSwitchVariants : sharedAxisSlideVariants;
+  const stageVariants = transitionKind === 'view' ? viewSwitchVariants : periodSlideVariants;
+
+  const renderOverdueStrip = (): ReactNode => {
+    if (overdueTasks.length === 0) {
+      return null;
+    }
+    return (
+      <div
+        className="cedar-cal-overdue"
+        data-testid="calendar-overdue-strip"
+        data-expanded={overdueExpanded ? 'true' : undefined}
+      >
+        <button
+          type="button"
+          className="cedar-cal-overdue__toggle"
+          aria-expanded={overdueExpanded}
+          aria-controls={overdueListId}
+          onClick={() => setOverdueExpanded((prev) => !prev)}
+        >
+          <ChevronDown
+            size={14}
+            strokeWidth={1.7}
+            className="cedar-cal-overdue__chevron"
+            aria-hidden="true"
+          />
+          <span className="cedar-cal-overdue__dot" aria-hidden="true" />
+          <span className="cedar-cal-overdue__label">{copy.overdueLabel(overdueTasks.length)}</span>
+        </button>
+
+        <div id={overdueListId} className="cedar-cal-overdue__body" hidden={!overdueExpanded}>
+          <ul className="cedar-cal-overdue__list">
+            {overdueTasks.map((entry) => {
+              const isSelected = dock?.mode === 'task' && dock.taskId === entry.id;
+              const compactDate = formatCompactDateLabel(entry.dateIso, todayIso, locale);
+              const dueMeta = entry.hasTime
+                ? `${compactDate} · ${formatEventTime24(entry.startHour, entry.startMinute)}`
+                : compactDate;
+              return (
+                <li key={`overdue:${entry.id}`} className="cedar-cal-overdue__item">
+                  <button
+                    type="button"
+                    data-item-kind="task"
+                    data-overdue="true"
+                    data-task-id={entry.id}
+                    data-selected={isSelected ? 'true' : undefined}
+                    className="cedar-cal-overdue__task cedar-pressable"
+                    onClick={() => openTaskDock(entry.id)}
+                  >
+                    <Circle
+                      size={12}
+                      strokeWidth={1.7}
+                      className="cedar-cal-overdue__task-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="cedar-cal-overdue__task-title">{entry.task.title}</span>
+                    <span className="cedar-cal-overdue__task-date cedar-tabular">{dueMeta}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section
@@ -880,6 +1101,8 @@ export function CalendarWorkspace({
                   className="cedar-cal-topbar__period cedar-tabular cedar-pressable"
                   data-testid="calendar-period-label"
                   aria-label={monthHeading}
+                  onPointerEnter={() => void loadCalendarPickerSurface()}
+                  onFocus={() => void loadCalendarPickerSurface()}
                 >
                   <span>{monthHeading}</span>
                   <ChevronDown size={12} strokeWidth={1.7} aria-hidden="true" />
@@ -893,13 +1116,17 @@ export function CalendarWorkspace({
                 aria-label={monthHeading}
                 className="cedar-date-popover"
               >
-                <CalendarPickerSurface
-                  key={periodJumpOpen ? `${anchorDateIso}-jump` : 'closed'}
-                  selectedDate={parseLocalDateIso(anchorDateIso)}
-                  today={referenceNow}
-                  locale={locale}
-                  onSelectDate={handleJumpToDate}
-                />
+                {periodJumpOpen ? (
+                  <Suspense fallback={null}>
+                    <LazyCalendarPickerSurface
+                      key={`${anchorDateIso}-jump`}
+                      selectedDate={parseLocalDateIso(anchorDateIso)}
+                      today={referenceNow}
+                      locale={locale}
+                      onSelectDate={handleJumpToDate}
+                    />
+                  </Suspense>
+                ) : null}
               </PopoverContent>
             </Popover>
           </div>
@@ -934,6 +1161,7 @@ export function CalendarWorkspace({
 
             <SegmentedTabs
               aria-label={copy.viewSwitchLabel}
+              mode="radiogroup"
               size="sm"
               options={viewOptions}
               value={viewMode}
@@ -963,6 +1191,16 @@ export function CalendarWorkspace({
                   aria-hidden="true"
                 />
               </button>
+            ) : showConnectGoogleCta ? (
+              <button
+                type="button"
+                data-testid="calendar-google-connect-btn"
+                className="cedar-cal-connect-btn cedar-pressable"
+                onClick={handleNavigateReconnect}
+              >
+                <Link2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.connectGoogle}</span>
+              </button>
             ) : null}
 
             <button
@@ -970,6 +1208,8 @@ export function CalendarWorkspace({
               aria-label={copy.newEvent}
               aria-expanded={dock?.mode === 'create'}
               className="cedar-cal-add-btn cedar-pressable"
+              onPointerEnter={() => void loadCalendarEventDock()}
+              onFocus={() => void loadCalendarEventDock()}
               onClick={handleQuickAddClick}
             >
               <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
@@ -1005,485 +1245,512 @@ export function CalendarWorkspace({
           data-testid="calendar-surface"
           data-view={viewMode}
         >
-          {viewMode === 'agenda' ? (
-            <motion.div
-              key={stageKey}
-              className="cedar-cal-agenda"
-              data-testid="calendar-agenda-view"
-              custom={periodDirection}
-              variants={stageVariants}
-              initial="enter"
-              animate="center"
-            >
-              {agendaGroups.length === 0 ? (
-                <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
-                  <CalendarIcon size={18} strokeWidth={1.5} aria-hidden="true" />
-                  <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
-                  <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
-                  <button
-                    type="button"
-                    className="cedar-quiet-empty__cta cedar-pressable"
-                    onClick={() => openCreateDock(anchorDateIso, 10, 0)}
-                  >
-                    <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
-                    <span>{copy.newEvent}</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="cedar-cal-agenda__groups">
-                  {agendaGroups.map((group, groupIndex) => {
-                    const style: StaggerStyle = { '--stagger-index': Math.min(groupIndex, 6) };
-                    return (
-                      <section
-                        key={group.dateIso}
-                        style={style}
-                        aria-label={group.heading}
-                        className="cedar-cal-agenda__group cedar-flow-in"
-                      >
-                        <header className="cedar-cal-agenda__group-header">
-                          <h2
-                            className="cedar-cal-agenda__day-heading"
-                            data-today={group.isToday ? 'true' : undefined}
-                          >
-                            {group.heading}
-                          </h2>
-                          <span className="cedar-cal-agenda__count cedar-tabular">
-                            {group.items.length}
-                          </span>
-                        </header>
+          <AnimatePresence mode="wait" initial={false} custom={periodDirection}>
+            {viewMode === 'agenda' ? (
+              <m.div
+                key={stageKey}
+                className="cedar-cal-agenda"
+                data-testid="calendar-agenda-view"
+                custom={periodDirection}
+                variants={stageVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+              >
+                {renderOverdueStrip()}
 
-                        <ul className="cedar-cal-agenda__list">
-                          {group.items.map((item) => {
-                            if (item.kind === 'event') {
-                              const { event } = item;
-                              const allDay = isAllDayEvent(event);
-                              const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
-                              return (
-                                <li key={item.key} className="cedar-cal-agenda__list-item">
-                                  <button
-                                    type="button"
-                                    data-tone={event.colorTone ?? 'accent'}
-                                    data-all-day={allDay ? 'true' : undefined}
-                                    data-selected={isSelected ? 'true' : undefined}
-                                    data-item-kind="event"
-                                    className="cedar-cal-agenda__row cedar-pressable"
-                                    onClick={() => openEditDock(event)}
-                                  >
-                                    <span
-                                      className="cedar-cal-agenda__rail"
+                {agendaGroups.length === 0 ? (
+                  <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
+                    <span className="cedar-quiet-empty__icon" aria-hidden="true">
+                      <CalendarIcon size={18} strokeWidth={1.5} />
+                    </span>
+                    <p className="cedar-quiet-empty__title">{t('calendar.emptyTitle')}</p>
+                    <p className="cedar-quiet-empty__body">{t('calendar.emptyBody')}</p>
+                    <button
+                      type="button"
+                      className="cedar-quiet-empty__cta cedar-pressable"
+                      onClick={() => openCreateDock(anchorDateIso, 10, 0)}
+                    >
+                      <Plus size={14} strokeWidth={1.6} aria-hidden="true" />
+                      <span>{copy.newEvent}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="cedar-cal-agenda__groups">
+                    {agendaGroups.map((group, groupIndex) => {
+                      const style: StaggerStyle = { '--stagger-index': Math.min(groupIndex, 6) };
+                      return (
+                        <section
+                          key={group.dateIso}
+                          style={style}
+                          aria-label={group.heading}
+                          className="cedar-cal-agenda__group cedar-flow-in"
+                        >
+                          <header className="cedar-cal-agenda__group-header">
+                            <h2
+                              className="cedar-cal-agenda__day-heading"
+                              data-today={group.isToday ? 'true' : undefined}
+                            >
+                              {group.heading}
+                            </h2>
+                            <span className="cedar-cal-agenda__count cedar-tabular">
+                              {group.items.length}
+                            </span>
+                          </header>
+
+                          <ul className="cedar-cal-agenda__list">
+                            {group.items.map((item) => {
+                              if (item.kind === 'event') {
+                                const { event } = item;
+                                const allDay = isAllDayEvent(event);
+                                const isSelected =
+                                  dock?.mode === 'edit' && dock.eventId === event.id;
+                                return (
+                                  <li key={item.key} className="cedar-cal-agenda__list-item">
+                                    <button
+                                      type="button"
                                       data-tone={event.colorTone ?? 'accent'}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="cedar-cal-agenda__time cedar-tabular">
-                                      {allDay
-                                        ? copy.allDayLabel
-                                        : formatTimeRange(
-                                            event.startHour,
-                                            event.startMinute,
-                                            event.durationMinutes,
-                                          )}
-                                    </span>
-                                    <span className="cedar-cal-agenda__copy">
-                                      <span className="cedar-cal-agenda__title">{event.title}</span>
-                                      {event.location ? (
-                                        <span className="cedar-cal-agenda__meta">
-                                          <MapPin size={12} strokeWidth={1.5} aria-hidden="true" />
-                                          <span>{event.location}</span>
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </button>
-                                </li>
-                              );
-                            }
-
-                            const { taskEntry } = item;
-                            const isDone = taskEntry.task.status === 'done';
-                            const isSelected =
-                              dock?.mode === 'task' && dock.taskId === taskEntry.id;
-                            return (
-                              <li key={item.key} className="cedar-cal-agenda__list-item">
-                                <div
-                                  data-item-kind="task"
-                                  data-all-day={!taskEntry.hasTime ? 'true' : undefined}
-                                  data-done={isDone ? 'true' : undefined}
-                                  data-selected={isSelected ? 'true' : undefined}
-                                  className="cedar-cal-agenda__row cedar-cal-agenda__row--task"
-                                >
-                                  <button
-                                    type="button"
-                                    aria-label={
-                                      isDone
-                                        ? `${copy.markPending}: ${taskEntry.task.title}`
-                                        : `${copy.markDone}: ${taskEntry.task.title}`
-                                    }
-                                    className="cedar-cal-agenda__task-toggle cedar-pressable"
-                                    onClick={() => toggleTaskDone(taskEntry.id)}
-                                  >
-                                    {isDone ? (
-                                      <CheckCircle2
-                                        size={15}
-                                        strokeWidth={1.6}
+                                      data-all-day={allDay ? 'true' : undefined}
+                                      data-selected={isSelected ? 'true' : undefined}
+                                      data-item-kind="event"
+                                      className="cedar-cal-agenda__row cedar-pressable"
+                                      onClick={() => openEditDock(event)}
+                                    >
+                                      <span
+                                        className="cedar-cal-agenda__rail"
+                                        data-tone={event.colorTone ?? 'accent'}
                                         aria-hidden="true"
                                       />
-                                    ) : (
-                                      <Circle size={15} strokeWidth={1.6} aria-hidden="true" />
-                                    )}
-                                  </button>
-                                  <span className="cedar-cal-agenda__time cedar-tabular">
-                                    {taskEntry.hasTime
-                                      ? formatEventTime24(
-                                          taskEntry.startHour,
-                                          taskEntry.startMinute,
-                                        )
-                                      : copy.anytimeLabel}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="cedar-cal-agenda__task-open"
-                                    onClick={() => openTaskDock(taskEntry.id)}
+                                      <span className="cedar-cal-agenda__time cedar-tabular">
+                                        {allDay
+                                          ? copy.allDayLabel
+                                          : formatTimeRange(
+                                              event.startHour,
+                                              event.startMinute,
+                                              event.durationMinutes,
+                                            )}
+                                      </span>
+                                      <span className="cedar-cal-agenda__copy">
+                                        <span className="cedar-cal-agenda__title">
+                                          {event.title}
+                                        </span>
+                                        {event.location ? (
+                                          <span className="cedar-cal-agenda__meta">
+                                            <MapPin
+                                              size={12}
+                                              strokeWidth={1.5}
+                                              aria-hidden="true"
+                                            />
+                                            <span>{event.location}</span>
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                    </button>
+                                  </li>
+                                );
+                              }
+
+                              const { taskEntry } = item;
+                              const isDone = taskEntry.task.status === 'done';
+                              const isSelected =
+                                dock?.mode === 'task' && dock.taskId === taskEntry.id;
+                              return (
+                                <li key={item.key} className="cedar-cal-agenda__list-item">
+                                  <div
+                                    data-item-kind="task"
+                                    data-all-day={!taskEntry.hasTime ? 'true' : undefined}
+                                    data-done={isDone ? 'true' : undefined}
+                                    data-selected={isSelected ? 'true' : undefined}
+                                    className="cedar-cal-agenda__row cedar-cal-agenda__row--task"
                                   >
-                                    <span
-                                      className={cn(
-                                        'cedar-cal-agenda__title',
-                                        isDone && 'cedar-cal-agenda__title--done',
-                                      )}
+                                    <button
+                                      type="button"
+                                      aria-label={
+                                        isDone
+                                          ? `${copy.markPending}: ${taskEntry.task.title}`
+                                          : `${copy.markDone}: ${taskEntry.task.title}`
+                                      }
+                                      className="cedar-cal-agenda__task-toggle cedar-pressable"
+                                      onClick={() => toggleTaskDone(taskEntry.id)}
                                     >
-                                      {taskEntry.task.title}
+                                      {isDone ? (
+                                        <CheckCircle2
+                                          size={15}
+                                          strokeWidth={1.6}
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <Circle size={15} strokeWidth={1.6} aria-hidden="true" />
+                                      )}
+                                    </button>
+                                    <span className="cedar-cal-agenda__time cedar-tabular">
+                                      {taskEntry.hasTime
+                                        ? formatEventTime24(
+                                            taskEntry.startHour,
+                                            taskEntry.startMinute,
+                                          )
+                                        : copy.anytimeLabel}
                                     </span>
-                                    <span className="cedar-cal-agenda__task-tag">
-                                      {copy.taskBadge}
-                                    </span>
-                                  </button>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </section>
-                    );
-                  })}
-                </div>
-              )}
-            </motion.div>
-          ) : (
-            <motion.div
-              key={stageKey}
-              className="cedar-cal-grid-wrap"
-              data-view={viewMode}
-              custom={periodDirection}
-              variants={stageVariants}
-              initial="enter"
-              animate="center"
-              exit="exit"
-            >
-              {/* Sticky Top Stack: Day Headers + Calm All-Day & Undated Tasks Strip */}
-              <div className="cedar-cal-sticky-top">
-                <div className="cedar-cal-days-header" data-view={viewMode}>
-                  <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
-                  {visibleDays.map((day) => (
-                    <button
-                      key={day.dateIso}
-                      type="button"
-                      data-date={day.dateIso}
-                      data-today={day.isToday ? 'true' : undefined}
-                      aria-label={`${copy.dayButtonPrefix} ${day.weekdayShort} ${day.dayNumber}`}
-                      className="cedar-cal-day-header cedar-pressable"
-                      onClick={() => {
-                        setAnchorDateIso(day.dateIso);
-                        if (viewMode === 'week') {
-                          handleViewModeChange('day');
-                        }
-                      }}
-                    >
-                      <span className="cedar-cal-day-header__name">{day.weekdayShort}</span>
-                      <span
-                        className="cedar-cal-day-header__num cedar-tabular"
-                        data-today={day.isToday ? 'true' : undefined}
-                      >
-                        {day.dayNumber}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {hasVisibleAllDayItems ? (
-                  <div
-                    className="cedar-cal-allday-strip"
-                    data-testid="calendar-allday-strip"
-                    data-view={viewMode}
-                  >
-                    <div className="cedar-cal-allday-strip__gutter">
-                      <span className="cedar-cal-allday-strip__label">{copy.allDayLabel}</span>
-                    </div>
-                    {visibleDays.map((day) => {
-                      const dayAllDayEvents = allDayEventsByDay.get(day.dateIso) ?? [];
-                      const dayUndatedTasks = undatedTasksByDay.get(day.dateIso) ?? [];
-                      return (
-                        <div
-                          key={day.dateIso}
-                          data-date={day.dateIso}
-                          data-today={day.isToday ? 'true' : undefined}
-                          className="cedar-cal-allday-strip__cell"
-                        >
-                          {dayAllDayEvents.map((event) => {
-                            const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
-                            return (
-                              <button
-                                key={`allday-event:${event.id}`}
-                                type="button"
-                                data-item-kind="event"
-                                data-all-day="true"
-                                data-event-id={event.id}
-                                data-tone={event.colorTone ?? 'accent'}
-                                data-selected={isSelected ? 'true' : undefined}
-                                className="cedar-cal-allday-chip cedar-cal-allday-chip--event cedar-pressable"
-                                onClick={() => openEditDock(event)}
-                              >
-                                <span className="cedar-cal-allday-chip__title">{event.title}</span>
-                              </button>
-                            );
-                          })}
-
-                          {dayUndatedTasks.map((taskEntry) => {
-                            const isDone = taskEntry.task.status === 'done';
-                            const isSelected =
-                              dock?.mode === 'task' && dock.taskId === taskEntry.id;
-                            return (
-                              <button
-                                key={`allday-task:${taskEntry.id}`}
-                                type="button"
-                                data-item-kind="task"
-                                data-all-day="true"
-                                data-task-id={taskEntry.id}
-                                data-done={isDone ? 'true' : undefined}
-                                data-selected={isSelected ? 'true' : undefined}
-                                className="cedar-cal-allday-chip cedar-cal-allday-chip--task cedar-pressable"
-                                onClick={() => openTaskDock(taskEntry.id)}
-                              >
-                                {isDone ? (
-                                  <CheckCircle2
-                                    size={11}
-                                    strokeWidth={1.75}
-                                    className="cedar-cal-allday-chip__icon"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Circle
-                                    size={11}
-                                    strokeWidth={1.75}
-                                    className="cedar-cal-allday-chip__icon"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span
-                                  className={cn(
-                                    'cedar-cal-allday-chip__title',
-                                    isDone && 'cedar-cal-block__title--done',
-                                  )}
-                                >
-                                  {taskEntry.task.title}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
+                                    <button
+                                      type="button"
+                                      className="cedar-cal-agenda__task-open"
+                                      onClick={() => openTaskDock(taskEntry.id)}
+                                    >
+                                      <span
+                                        className={cn(
+                                          'cedar-cal-agenda__title',
+                                          isDone && 'cedar-cal-agenda__title--done',
+                                        )}
+                                      >
+                                        {taskEntry.task.title}
+                                      </span>
+                                      <span className="cedar-cal-agenda__task-tag">
+                                        {copy.taskBadge}
+                                      </span>
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </section>
                       );
                     })}
                   </div>
-                ) : null}
-              </div>
-
-              {/* Full 24h Time Grid Body (00:00 - 23:00) */}
-              <div className="cedar-cal-grid-body" data-view={viewMode}>
-                {/* Left Time Gutter */}
-                <div className="cedar-cal-gutter" aria-hidden="true">
-                  {GRID_HOURS.map((hour) => (
-                    <div key={hour} className="cedar-cal-gutter__cell">
-                      <span className="cedar-cal-gutter__label cedar-tabular">
-                        {formatEventTime24(hour, 0)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Day Columns */}
-                <div className="cedar-cal-columns" data-view={viewMode}>
-                  {visibleDays.map((day) => {
-                    const positionedItems = positionedItemsByDay.get(day.dateIso) ?? [];
-
-                    return (
-                      <div
+                )}
+              </m.div>
+            ) : (
+              <m.div
+                key={stageKey}
+                ref={handleGridWrapRef}
+                className="cedar-cal-grid-wrap"
+                data-view={viewMode}
+                custom={periodDirection}
+                variants={stageVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+              >
+                {/* Sticky Top Stack: Day Headers + Overdue Tasks (Day view) + Calm All-Day & Undated Tasks Strip */}
+                <div className="cedar-cal-sticky-top">
+                  <div className="cedar-cal-days-header" data-view={viewMode}>
+                    <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
+                    {visibleDays.map((day) => (
+                      <button
                         key={day.dateIso}
+                        type="button"
                         data-date={day.dateIso}
                         data-today={day.isToday ? 'true' : undefined}
-                        className="cedar-cal-day-col"
-                      >
-                        {/* Interactive Hour Slots (00:00..23:00) */}
-                        {GRID_HOURS.map((hour) => {
-                          const isCreatingSlot =
-                            dock?.mode === 'create' &&
-                            dock.dateIso === day.dateIso &&
-                            dock.startHour === hour;
-                          const hourLabel = formatEventTime24(hour, 0);
-                          return (
-                            <button
-                              key={hour}
-                              type="button"
-                              data-date={day.dateIso}
-                              data-hour={hour}
-                              data-selected={isCreatingSlot ? 'true' : undefined}
-                              data-testid={`calendar-slot-${day.dateIso}-${String(hour).padStart(2, '0')}`}
-                              aria-label={`${copy.slotLabelPrefix} ${day.weekdayShort} ${day.dayNumber} ${hourLabel}`}
-                              className="cedar-cal-slot"
-                              onClick={() => openCreateDock(day.dateIso, hour, 0)}
-                            >
-                              <span className="cedar-cal-slot__hint" aria-hidden="true">
-                                <Plus size={12} strokeWidth={1.6} />
-                              </span>
-                            </button>
-                          );
-                        })}
-
-                        {/* Isolated Live Current-Time Hairline Indicator */}
-                        {day.isToday ? (
-                          <CurrentTimeIndicator controlledNow={controlledNow} />
-                        ) : null}
-
-                        {/* Positioned Calendar Events & Scheduled Tasks */}
-                        {positionedItems.map((item) => {
-                          const gridStartMinutes = GRID_START_HOUR * 60;
-                          const gridEndMinutes = (GRID_END_HOUR + 1) * 60;
-                          const clampedStart = Math.max(
-                            gridStartMinutes,
-                            Math.min(gridEndMinutes - 30, item.startMinutes),
-                          );
-                          const clampedEnd = Math.min(
-                            gridEndMinutes,
-                            Math.max(clampedStart + 30, item.startMinutes + item.durationMinutes),
-                          );
-                          const offsetHours = (clampedStart - gridStartMinutes) / 60;
-                          const heightHours = (clampedEnd - clampedStart) / 60;
-
-                          const positionStyle: CSSProperties = {
-                            insetBlockStart: `calc(${offsetHours} * var(--cedar-cal-hour-height) + 2px)`,
-                            blockSize: `max(1.75rem, calc(${heightHours} * var(--cedar-cal-hour-height) - 4px))`,
-                            insetInlineStart: `calc(${(item.colIndex / item.colCount) * 100}% + 3px)`,
-                            inlineSize: `calc(${100 / item.colCount}% - 6px)`,
-                          };
-
-                          if (item.kind === 'event' && item.event) {
-                            const { event } = item;
-                            const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
-                            return (
-                              <button
-                                key={item.key}
-                                type="button"
-                                style={positionStyle}
-                                data-item-kind="event"
-                                data-event-id={event.id}
-                                data-tone={event.colorTone ?? 'accent'}
-                                data-selected={isSelected ? 'true' : undefined}
-                                className="cedar-cal-block cedar-cal-block--event cedar-pressable"
-                                onClick={() => openEditDock(event)}
-                              >
-                                <span className="cedar-cal-block__time cedar-tabular">
-                                  {formatEventTime24(event.startHour, event.startMinute)}
-                                </span>
-                                <span className="cedar-cal-block__title">{event.title}</span>
-                                {event.location && event.durationMinutes >= 60 ? (
-                                  <span className="cedar-cal-block__sub">{event.location}</span>
-                                ) : null}
-                              </button>
-                            );
+                        aria-label={`${copy.dayButtonPrefix} ${day.weekdayShort} ${day.dayNumber}`}
+                        className="cedar-cal-day-header cedar-pressable"
+                        onClick={() => {
+                          setAnchorDateIso(day.dateIso);
+                          if (viewMode === 'week') {
+                            handleViewModeChange('day');
                           }
+                        }}
+                      >
+                        <span className="cedar-cal-day-header__name">{day.weekdayShort}</span>
+                        <span
+                          className="cedar-cal-day-header__num cedar-tabular"
+                          data-today={day.isToday ? 'true' : undefined}
+                        >
+                          {day.dayNumber}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
 
-                          if (item.kind === 'task' && item.taskEntry) {
-                            const { taskEntry } = item;
-                            const isDone = taskEntry.task.status === 'done';
-                            const isSelected =
-                              dock?.mode === 'task' && dock.taskId === taskEntry.id;
-                            return (
-                              <button
-                                key={item.key}
-                                type="button"
-                                style={positionStyle}
-                                data-item-kind="task"
-                                data-task-id={taskEntry.id}
-                                data-done={isDone ? 'true' : undefined}
-                                data-selected={isSelected ? 'true' : undefined}
-                                className="cedar-cal-block cedar-cal-block--task cedar-pressable"
-                                onClick={() => openTaskDock(taskEntry.id)}
-                              >
-                                <span className="cedar-cal-block__task-head">
+                  {viewMode === 'day' ? renderOverdueStrip() : null}
+
+                  {hasVisibleAllDayItems ? (
+                    <div
+                      className="cedar-cal-allday-strip"
+                      data-testid="calendar-allday-strip"
+                      data-view={viewMode}
+                    >
+                      <div className="cedar-cal-allday-strip__gutter">
+                        <span className="cedar-cal-allday-strip__label">{copy.allDayLabel}</span>
+                      </div>
+                      {visibleDays.map((day) => {
+                        const dayAllDayEvents = allDayEventsByDay.get(day.dateIso) ?? [];
+                        const dayUndatedTasks = undatedTasksByDay.get(day.dateIso) ?? [];
+                        return (
+                          <div
+                            key={day.dateIso}
+                            data-date={day.dateIso}
+                            data-today={day.isToday ? 'true' : undefined}
+                            className="cedar-cal-allday-strip__cell"
+                          >
+                            {dayAllDayEvents.map((event) => {
+                              const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
+                              return (
+                                <button
+                                  key={`allday-event:${event.id}`}
+                                  type="button"
+                                  data-item-kind="event"
+                                  data-all-day="true"
+                                  data-event-id={event.id}
+                                  data-tone={event.colorTone ?? 'accent'}
+                                  data-selected={isSelected ? 'true' : undefined}
+                                  className="cedar-cal-allday-chip cedar-cal-allday-chip--event cedar-pressable"
+                                  onClick={() => openEditDock(event)}
+                                >
+                                  <span className="cedar-cal-allday-chip__title">
+                                    {event.title}
+                                  </span>
+                                </button>
+                              );
+                            })}
+
+                            {dayUndatedTasks.map((taskEntry) => {
+                              const isDone = taskEntry.task.status === 'done';
+                              const isSelected =
+                                dock?.mode === 'task' && dock.taskId === taskEntry.id;
+                              return (
+                                <button
+                                  key={`allday-task:${taskEntry.id}`}
+                                  type="button"
+                                  data-item-kind="task"
+                                  data-all-day="true"
+                                  data-task-id={taskEntry.id}
+                                  data-done={isDone ? 'true' : undefined}
+                                  data-selected={isSelected ? 'true' : undefined}
+                                  className="cedar-cal-allday-chip cedar-cal-allday-chip--task cedar-pressable"
+                                  onClick={() => openTaskDock(taskEntry.id)}
+                                >
                                   {isDone ? (
                                     <CheckCircle2
                                       size={11}
                                       strokeWidth={1.75}
-                                      className="cedar-cal-block__task-icon"
+                                      className="cedar-cal-allday-chip__icon"
                                       aria-hidden="true"
                                     />
                                   ) : (
                                     <Circle
                                       size={11}
                                       strokeWidth={1.75}
-                                      className="cedar-cal-block__task-icon"
+                                      className="cedar-cal-allday-chip__icon"
                                       aria-hidden="true"
                                     />
                                   )}
-                                  <span className="cedar-cal-block__time cedar-tabular">
-                                    {formatEventTime24(taskEntry.startHour, taskEntry.startMinute)}
+                                  <span
+                                    className={cn(
+                                      'cedar-cal-allday-chip__title',
+                                      isDone && 'cedar-cal-block__title--done',
+                                    )}
+                                  >
+                                    {taskEntry.task.title}
                                   </span>
-                                </span>
-                                <span
-                                  className={cn(
-                                    'cedar-cal-block__title',
-                                    isDone && 'cedar-cal-block__title--done',
-                                  )}
-                                >
-                                  {taskEntry.task.title}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Full 24h Time Grid Body (00:00 - 23:00) */}
+                <div className="cedar-cal-grid-body" data-view={viewMode}>
+                  {/* Left Time Gutter */}
+                  <div className="cedar-cal-gutter" aria-hidden="true">
+                    {GRID_HOURS.map((hour) => (
+                      <div key={hour} className="cedar-cal-gutter__cell">
+                        <span className="cedar-cal-gutter__label cedar-tabular">
+                          {formatEventTime24(hour, 0)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Day Columns */}
+                  <div className="cedar-cal-columns" data-view={viewMode}>
+                    {visibleDays.map((day) => {
+                      const positionedItems = positionedItemsByDay.get(day.dateIso) ?? [];
+
+                      return (
+                        <div
+                          key={day.dateIso}
+                          data-date={day.dateIso}
+                          data-today={day.isToday ? 'true' : undefined}
+                          className="cedar-cal-day-col"
+                        >
+                          {/* Interactive Hour Slots (00:00..23:00) */}
+                          {GRID_HOURS.map((hour) => {
+                            const isCreatingSlot =
+                              dock?.mode === 'create' &&
+                              dock.dateIso === day.dateIso &&
+                              dock.startHour === hour;
+                            const hourLabel = formatEventTime24(hour, 0);
+                            return (
+                              <button
+                                key={hour}
+                                type="button"
+                                data-date={day.dateIso}
+                                data-hour={hour}
+                                data-selected={isCreatingSlot ? 'true' : undefined}
+                                data-testid={`calendar-slot-${day.dateIso}-${String(hour).padStart(2, '0')}`}
+                                aria-label={`${copy.slotLabelPrefix} ${day.weekdayShort} ${day.dayNumber} ${hourLabel}`}
+                                className="cedar-cal-slot"
+                                onClick={() => openCreateDock(day.dateIso, hour, 0)}
+                              >
+                                <span className="cedar-cal-slot__hint" aria-hidden="true">
+                                  <Plus size={12} strokeWidth={1.6} />
                                 </span>
                               </button>
                             );
-                          }
+                          })}
 
-                          return null;
-                        })}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+                          {/* Isolated Live Current-Time Hairline Indicator */}
+                          {day.isToday ? (
+                            <CurrentTimeIndicator controlledNow={controlledNow} />
+                          ) : null}
 
-              {/* Whisper-quiet empty footer when schedule has no events or scheduled tasks */}
-              {!hasAnyScheduledItems ? (
-                <div className="cedar-cal-empty-strip" data-testid="calendar-quiet-empty">
-                  <span className="cedar-cal-empty-strip__title">{t('calendar.emptyTitle')}</span>
-                  <span className="cedar-cal-empty-strip__sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="cedar-cal-empty-strip__body">{t('calendar.emptyBody')}</span>
+                          {/* Positioned Calendar Events & Scheduled Tasks */}
+                          {positionedItems.map((item) => {
+                            const gridStartMinutes = GRID_START_HOUR * 60;
+                            const gridEndMinutes = (GRID_END_HOUR + 1) * 60;
+                            const clampedStart = Math.max(
+                              gridStartMinutes,
+                              Math.min(gridEndMinutes - 30, item.startMinutes),
+                            );
+                            const clampedEnd = Math.min(
+                              gridEndMinutes,
+                              Math.max(clampedStart + 30, item.startMinutes + item.durationMinutes),
+                            );
+                            const offsetHours = (clampedStart - gridStartMinutes) / 60;
+                            const heightHours = (clampedEnd - clampedStart) / 60;
+
+                            const positionStyle: CSSProperties = {
+                              insetBlockStart: `calc(${offsetHours} * var(--cedar-cal-hour-height) + 2px)`,
+                              blockSize: `max(1.75rem, calc(${heightHours} * var(--cedar-cal-hour-height) - 4px))`,
+                              insetInlineStart: `calc(${(item.colIndex / item.colCount) * 100}% + 3px)`,
+                              inlineSize: `calc(${100 / item.colCount}% - 6px)`,
+                            };
+
+                            if (item.kind === 'event' && item.event) {
+                              const { event } = item;
+                              const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
+                              return (
+                                <button
+                                  key={item.key}
+                                  type="button"
+                                  style={positionStyle}
+                                  data-item-kind="event"
+                                  data-event-id={event.id}
+                                  data-tone={event.colorTone ?? 'accent'}
+                                  data-selected={isSelected ? 'true' : undefined}
+                                  className="cedar-cal-block cedar-cal-block--event cedar-pressable"
+                                  onClick={() => openEditDock(event)}
+                                >
+                                  <span className="cedar-cal-block__time cedar-tabular">
+                                    {formatEventTime24(event.startHour, event.startMinute)}
+                                  </span>
+                                  <span className="cedar-cal-block__title">{event.title}</span>
+                                  {event.location && event.durationMinutes >= 60 ? (
+                                    <span className="cedar-cal-block__sub">{event.location}</span>
+                                  ) : null}
+                                </button>
+                              );
+                            }
+
+                            if (item.kind === 'task' && item.taskEntry) {
+                              const { taskEntry } = item;
+                              const isDone = taskEntry.task.status === 'done';
+                              const isSelected =
+                                dock?.mode === 'task' && dock.taskId === taskEntry.id;
+                              return (
+                                <button
+                                  key={item.key}
+                                  type="button"
+                                  style={positionStyle}
+                                  data-item-kind="task"
+                                  data-task-id={taskEntry.id}
+                                  data-done={isDone ? 'true' : undefined}
+                                  data-selected={isSelected ? 'true' : undefined}
+                                  className="cedar-cal-block cedar-cal-block--task cedar-pressable"
+                                  onClick={() => openTaskDock(taskEntry.id)}
+                                >
+                                  <span className="cedar-cal-block__task-head">
+                                    {isDone ? (
+                                      <CheckCircle2
+                                        size={11}
+                                        strokeWidth={1.75}
+                                        className="cedar-cal-block__task-icon"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <Circle
+                                        size={11}
+                                        strokeWidth={1.75}
+                                        className="cedar-cal-block__task-icon"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="cedar-cal-block__time cedar-tabular">
+                                      {formatEventTime24(
+                                        taskEntry.startHour,
+                                        taskEntry.startMinute,
+                                      )}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      'cedar-cal-block__title',
+                                      isDone && 'cedar-cal-block__title--done',
+                                    )}
+                                  >
+                                    {taskEntry.task.title}
+                                  </span>
+                                </button>
+                              );
+                            }
+
+                            return null;
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              ) : null}
-            </motion.div>
-          )}
+
+                {/* Whisper-quiet empty footer when schedule has no events or scheduled tasks */}
+                {!hasAnyScheduledItems ? (
+                  <div className="cedar-cal-empty-strip" data-testid="calendar-quiet-empty">
+                    <span className="cedar-cal-empty-strip__title">{t('calendar.emptyTitle')}</span>
+                    <span className="cedar-cal-empty-strip__sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="cedar-cal-empty-strip__body">{t('calendar.emptyBody')}</span>
+                  </div>
+                ) : null}
+              </m.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
 
       {/* ── Isolated Event & Task Dock (Desktop GPU Slide / Mobile BottomSheet) ── */}
-      <CalendarEventDock
-        dock={dock}
-        editingEvent={activeDockEvent}
-        activeTask={activeDockTask}
-        todayIso={todayIso}
-        locale={locale}
-        isNarrowViewport={isNarrowViewport}
-        onClose={closeDock}
-        onCreateEvent={addEvent}
-        onUpdateEvent={updateEvent}
-        onDeleteEvent={handleDeleteEvent}
-        onToggleTaskDone={toggleTaskDone}
-      />
+      {dockMounted || dock !== null ? (
+        <Suspense fallback={null}>
+          <LazyCalendarEventDock
+            dock={dock}
+            editingEvent={activeDockEvent}
+            activeTask={activeDockTask}
+            todayIso={todayIso}
+            locale={locale}
+            isNarrowViewport={isNarrowViewport}
+            onClose={closeDock}
+            onCreateEvent={addEvent}
+            onUpdateEvent={updateEvent}
+            onDeleteEvent={handleDeleteEvent}
+            onToggleTaskDone={toggleTaskDone}
+            onRescheduleTask={handleRescheduleTask}
+          />
+        </Suspense>
+      ) : null}
 
       <ToastStack
         toasts={toasts}

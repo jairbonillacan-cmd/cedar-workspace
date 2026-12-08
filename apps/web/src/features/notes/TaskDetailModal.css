@@ -1,0 +1,717 @@
+@layer components {
+  /* ── Draggable, Resizable Squircle-in-Squircle Task Inspector ── */
+  .cedar-task-inspector__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-dropdown, 30) - 2);
+    background-color: var(--scrim-subtle, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  }
+
+  .cedar-task-inspector {
+    position: fixed;
+    /* A non-modal floating window: above the dock, below the menus and
+       popovers its own chips open (Radix portals them to <body>). */
+    z-index: calc(var(--z-dropdown, 30) - 1);
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: 2.5rem;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+    box-shadow: var(--shadow-modal);
+    color: var(--text-primary);
+    overflow: hidden;
+    outline: none;
+  }
+
+  .cedar-task-inspector:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .cedar-task-inspector[data-dragging="true"],
+  .cedar-task-inspector[data-resizing="true"] {
+    user-select: none;
+  }
+
+  .cedar-task-inspector__body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    margin-block: 0.75rem;
+    margin-inline-end: 0.25rem;
+    padding: 0 0.5rem 0 0.625rem;
+  }
+
+  .cedar-task-inspector__body--sheet {
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Nested 32px hero card inside the 40px outer window */
+  .cedar-task-inspector__hero-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    padding: 1rem 1.125rem 1.125rem;
+    border-radius: 2rem;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+  }
+
+  .cedar-task-inspector__header {
+    padding: 0;
+    cursor: grab;
+    flex-shrink: 0;
+    touch-action: none;
+  }
+
+  .cedar-task-inspector[data-dragging="true"] .cedar-task-inspector__header {
+    cursor: grabbing;
+  }
+
+  .cedar-task-inspector__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .cedar-task-inspector__bar-start {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .cedar-task-inspector__grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    opacity: 0.65;
+    padding-inline: 0.125rem;
+  }
+
+  .cedar-task-inspector__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .cedar-task-inspector__action-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-block-size: 2.125rem;
+    padding-inline: 0.75rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__action-pill[data-active="true"] {
+    background-color: var(--bg-surface-high);
+    color: var(--text-primary);
+  }
+
+  .cedar-task-inspector__icon-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 2.125rem;
+    block-size: 2.125rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-full);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-task-inspector__icon-btn--danger {
+    color: var(--text-secondary);
+  }
+
+  /* Confirmation tints its surface so the morph out of the button is visible */
+  .cedar-task-inspector__confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    padding: 0.625rem 0.875rem;
+    background-color: var(--bg-surface-low);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .cedar-task-inspector__confirm[data-confirm-action="delete"] {
+    background-color: color-mix(in srgb, var(--status-danger) 10%, var(--bg-surface-low));
+    border-color: color-mix(in srgb, var(--status-danger) 28%, var(--border-subtle));
+  }
+
+  .cedar-task-inspector__confirm-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-inline-size: 0;
+  }
+
+  .cedar-task-inspector__confirm-title {
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .cedar-task-inspector__confirm-sub {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .cedar-task-inspector__confirm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .cedar-task-inspector__title-input {
+    width: 100%;
+    padding: 0.125rem 0.25rem;
+    margin: -0.125rem -0.25rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 1.375rem;
+    line-height: 1.25;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.025em;
+    outline: none;
+  }
+
+  .cedar-task-inspector__title-input:focus-visible,
+  .cedar-task-inspector__desc-input:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .cedar-task-inspector__chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  /* Filled metadata pills vs hollow hairline + hole pills */
+  .cedar-task-inspector__chips .cedar-picker-trigger {
+    gap: 0.3125rem;
+    min-block-size: 1.875rem;
+    padding: 0.25rem 0.6875rem;
+    border: 1px solid var(--border-pane, var(--border-subtle));
+    background-color: transparent;
+    color: var(--text-muted);
+  }
+
+  .cedar-task-inspector__chips .cedar-picker-trigger svg {
+    inline-size: 0.8125rem;
+    block-size: 0.8125rem;
+  }
+
+  .cedar-task-inspector__chips .cedar-picker-trigger[data-selected="true"] {
+    border-color: transparent;
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+  }
+
+  /* The status chip already carries a Badge: let the badge be the chip. */
+  .cedar-task-inspector__chips .cedar-picker-trigger:has(> .cedar-badge) {
+    padding: 0;
+    border-color: transparent;
+    background-color: transparent;
+  }
+
+  .cedar-task-inspector__tag-form {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+
+  .cedar-task-inspector__desc-input {
+    width: 100%;
+    padding: 0;
+    border: 0;
+    resize: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    outline: none;
+  }
+
+  .cedar-task-inspector__subtasks-grid {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 220ms var(--ease-smooth-out), opacity 180ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__subtasks-grid[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .cedar-task-inspector__subtasks-inner {
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  .cedar-task-inspector__subtasks {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0 0.5rem 0.25rem;
+  }
+
+  .cedar-task-inspector__subtasks-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    padding-block: 0.75rem;
+    border-radius: 1.25rem;
+    background-color: var(--bg-surface-low);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  /* Connected L-curve vertical tree rail emerging cleanly below the Hero Card */
+  .cedar-task-inspector__subtasks-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0.25rem 0 0 1.875rem;
+    list-style: none;
+  }
+
+  .cedar-task-inspector__subtask-row {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.875rem;
+    background-color: transparent;
+    border: 1px solid transparent;
+    transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__subtask-edit {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .cedar-task-inspector__subtask-edit-input {
+    padding: 0.125rem 0.375rem;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-surface-low);
+    font-size: var(--text-sm);
+  }
+
+  .cedar-task-inspector__subtask-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-task-inspector__subtask-row:focus-within .cedar-task-inspector__subtask-actions {
+    opacity: 1;
+  }
+
+  .cedar-task-inspector__subtask-row::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1rem;
+    inset-block-start: -0.5rem;
+    inline-size: 0.875rem;
+    block-size: calc(50% + 0.5rem);
+    border-inline-start: 1px solid var(--border-pane);
+    border-block-end: 1px solid var(--border-pane);
+    border-end-start-radius: 12px;
+    pointer-events: none;
+  }
+
+  .cedar-task-inspector__subtask-row:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: -1rem;
+    inset-block-start: 50%;
+    inset-block-end: -0.5rem;
+    border-inline-start: 1px solid var(--border-pane);
+    pointer-events: none;
+  }
+
+  .cedar-task-inspector__add-subtask {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0.375rem 0.5rem 0.375rem 0.875rem;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    border: 1px solid var(--border-pane);
+    transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+  }
+
+  .cedar-task-inspector__add-subtask:focus-within {
+    background-color: var(--bg-surface-low);
+    border-color: var(--border-strong);
+  }
+
+  .cedar-task-inspector__add-subtask:has(.cedar-task-inspector__subtask-input:focus-visible) {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-task-inspector__subtask-input {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    outline: none;
+  }
+
+  .cedar-task-inspector__subtask-submit {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 0.3125rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-high);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+  }
+
+  .cedar-task-inspector__subtask-submit:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Nested 28px embedded note card matching the top hero card */
+  .cedar-task-inspector__editor {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    gap: var(--space-2);
+    padding: 0.875rem 1rem 1rem;
+    border-radius: 1.75rem;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-pane);
+  }
+
+  .cedar-task-inspector__editor-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  /* Standalone trigger + rich-text typography so /tasks never needs NotesWorkspace.css */
+  .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-inline-size: 6.5rem;
+    min-block-size: 2.375rem;
+    padding-inline: 0.8125rem;
+    margin-inline-end: 0.125rem;
+    border-radius: 1.25rem;
+    border: 1px solid var(--bg-surface-high);
+    background-color: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out), transform 440ms
+      var(--ease-button-rebound);
+  }
+
+  .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-task-inspector__editor-icons {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .cedar-task-inspector__editor-icons .cedar-icon-button--sm {
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+  }
+
+  .cedar-task-inspector__editor-canvas {
+    min-block-size: 7rem;
+    padding: var(--space-2) 0;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap {
+    flex: 1 1 auto;
+    outline: none;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    caret-color: var(--text-primary);
+    word-break: break-word;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap > * + * {
+    margin-block-start: 0.5em;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap p {
+    margin: 0;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap h1 {
+    margin: 0 0 0.35em;
+    font-size: 1.5rem;
+    line-height: 1.2;
+    font-weight: var(--font-weight-bold, 700);
+    letter-spacing: -0.025em;
+    color: var(--text-primary);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap h2 {
+    margin: 0.4em 0 0.22em;
+    font-size: 1.25rem;
+    line-height: 1.25;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap h3 {
+    margin: 0.35em 0 0.18em;
+    font-size: 1.0625rem;
+    line-height: 1.32;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.015em;
+    color: var(--text-primary);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap strong {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap em {
+    font-style: italic;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap u {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1.5px;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap s {
+    text-decoration: line-through;
+    color: var(--text-secondary);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap ul,
+  .cedar-task-inspector__editor .cedar-tiptap ol {
+    margin: 0.35em 0;
+    padding-inline-start: 1.45rem;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap ul {
+    list-style-type: disc;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap ol {
+    list-style-type: decimal;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap li {
+    margin-block: 0.2em;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap li p {
+    margin: 0;
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap blockquote {
+    margin: 0.5em 0;
+    padding-inline-start: 1rem;
+    border-inline-start: 2px solid var(--border-strong);
+    color: var(--text-secondary);
+  }
+
+  .cedar-task-inspector__editor .cedar-tiptap .is-empty::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    color: var(--text-muted);
+    opacity: 0.58;
+    pointer-events: none;
+  }
+
+  .cedar-tiptap--mini {
+    min-block-size: 6rem;
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+
+  .cedar-task-inspector__resize-handle {
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block-end: 0;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    cursor: nwse-resize;
+    touch-action: none;
+  }
+
+  .cedar-task-inspector__resize-handle::after {
+    content: "";
+    position: absolute;
+    inset-inline-end: 0.375rem;
+    inset-block-end: 0.375rem;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-inline-end: 2px solid var(--border-strong);
+    border-block-end: 2px solid var(--border-strong);
+    border-end-end-radius: 3px;
+    opacity: 0.65;
+  }
+
+  @media (pointer: coarse), (max-width: 47.99rem) {
+    .cedar-task-inspector__editor .cedar-tiptap {
+      font-size: max(1rem, 16px);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .cedar-task-inspector__subtask-submit {
+      min-block-size: var(--tap-target-min);
+      min-inline-size: var(--tap-target-min);
+    }
+
+    .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger {
+      min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-task-inspector__subtask-actions {
+      opacity: 0.82;
+    }
+  }
+
+  /* ── Pointer-scoped hover states (zero sticky touch hover) ───── */
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-task-inspector__icon-btn:hover,
+    .cedar-task-inspector__action-pill:hover {
+      background-color: var(--bg-surface-high);
+      color: var(--text-primary);
+    }
+
+    .cedar-task-inspector__icon-btn--danger:hover {
+      background-color: var(--status-danger-soft);
+      color: var(--status-danger);
+    }
+
+    .cedar-task-inspector__chips .cedar-picker-trigger:hover {
+      background-color: var(--bg-surface-high);
+      border-color: transparent;
+      color: var(--text-primary);
+    }
+
+    .cedar-task-inspector__subtask-row:hover .cedar-task-inspector__subtask-actions {
+      opacity: 1;
+    }
+
+    .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger:hover {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
+  @media (forced-colors: active) {
+    .cedar-task-inspector,
+    .cedar-task-inspector__hero-card,
+    .cedar-task-inspector__editor {
+      border: 1px solid CanvasText;
+    }
+  }
+}
+
+/* ── Reduced motion overrides (system + in-app preference) ──────── */
+[data-reduce-motion="true"] .cedar-task-inspector__action-pill,
+[data-reduce-motion="true"] .cedar-task-inspector__icon-btn,
+[data-reduce-motion="true"] .cedar-task-inspector__subtasks-grid,
+[data-reduce-motion="true"] .cedar-task-inspector__subtask-row,
+[data-reduce-motion="true"] .cedar-task-inspector__subtask-actions,
+[data-reduce-motion="true"] .cedar-task-inspector__add-subtask,
+[data-reduce-motion="true"]
+  .cedar-task-inspector__editor-toolbar
+  .cedar-note-toolbar__format-trigger {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-task-inspector__action-pill,
+  .cedar-task-inspector__icon-btn,
+  .cedar-task-inspector__subtasks-grid,
+  .cedar-task-inspector__subtask-row,
+  .cedar-task-inspector__subtask-actions,
+  .cedar-task-inspector__add-subtask,
+  .cedar-task-inspector__editor-toolbar .cedar-note-toolbar__format-trigger {
+    transition: none;
+  }
+}

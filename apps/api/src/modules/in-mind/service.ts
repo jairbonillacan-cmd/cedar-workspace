@@ -436,8 +436,73 @@ export class InMindService {
 
     const pendingJobIds = shouldCancelJobs ? await this.loadPendingJobIds(userId, itemId) : [];
 
-    const statements: D1PreparedStatement[] = [this.prepareBumpSyncCursor(userId, nowIso)];
+    const itemGuardSql =
+      patch.expectedVersion !== undefined
+        ? 'EXISTS (SELECT 1 FROM in_mind_items WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?)'
+        : 'EXISTS (SELECT 1 FROM in_mind_items WHERE id = ? AND user_id = ? AND deleted_at IS NULL)';
+    const itemGuardParams: unknown[] =
+      patch.expectedVersion !== undefined
+        ? [itemId, userId, patch.expectedVersion]
+        : [itemId, userId];
 
+    // Gate cursor bump and notification_jobs mutations on the optimistic-lock predicate BEFORE
+    // bumping `in_mind_items.version` so a 409 CONFLICT / 404 NOT_FOUND race leaves D1 untouched.
+    const statements: D1PreparedStatement[] = [
+      this.d1
+        .prepare(
+          `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+           SELECT ?, 1, ?
+           WHERE ${itemGuardSql}
+           ON CONFLICT(user_id) DO UPDATE SET
+             current_seq = user_sync_cursors.current_seq + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, nowIso, ...itemGuardParams),
+    ];
+
+    if (shouldCancelJobs) {
+      statements.push(
+        this.d1
+          .prepare(
+            `UPDATE notification_jobs
+             SET status = ?, updated_at = ?
+             WHERE user_id = ? AND entity_type = 'in_mind' AND entity_id = ? AND status = 'pending'
+               AND ${itemGuardSql}`,
+          )
+          .bind('cancelled', nowIso, userId, itemId, ...itemGuardParams),
+      );
+    }
+
+    let replacementJobId: string | null = null;
+    let replacementPayloadJson: string | null = null;
+    if (shouldRescheduleJob && nextNudgeAt !== null) {
+      replacementJobId = crypto.randomUUID();
+      replacementPayloadJson = buildNudgeJobPayload(itemId, nextTitle, nextContext);
+      statements.push(
+        this.d1
+          .prepare(
+            `INSERT INTO notification_jobs (
+               id, user_id, kind, entity_type, entity_id,
+               scheduled_for_utc, status, attempt_count, payload_json,
+               last_error, sent_at, created_at, updated_at
+             )
+             SELECT ?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?
+             WHERE ${itemGuardSql}`,
+          )
+          .bind(
+            replacementJobId,
+            userId,
+            itemId,
+            nextNudgeAt,
+            replacementPayloadJson,
+            nowIso,
+            nowIso,
+            ...itemGuardParams,
+          ),
+      );
+    }
+
+    const updateStmtIdx = statements.length;
     if (patch.expectedVersion !== undefined) {
       statements.push(
         this.d1
@@ -505,38 +570,8 @@ export class InMindService {
       );
     }
 
-    if (shouldCancelJobs) {
-      statements.push(this.prepareCancelPendingJobs(userId, itemId, 'cancelled', nowIso));
-    }
-
-    let replacementJobId: string | null = null;
-    let replacementPayloadJson: string | null = null;
-    if (shouldRescheduleJob && nextNudgeAt !== null) {
-      replacementJobId = crypto.randomUUID();
-      replacementPayloadJson = buildNudgeJobPayload(itemId, nextTitle, nextContext);
-      statements.push(
-        this.d1
-          .prepare(
-            `INSERT INTO notification_jobs (
-               id, user_id, kind, entity_type, entity_id,
-               scheduled_for_utc, status, attempt_count, payload_json,
-               last_error, sent_at, created_at, updated_at
-             ) VALUES (?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?)`,
-          )
-          .bind(
-            replacementJobId,
-            userId,
-            itemId,
-            nextNudgeAt,
-            replacementPayloadJson,
-            nowIso,
-            nowIso,
-          ),
-      );
-    }
-
     const results = await this.d1.batch(statements);
-    const updatedRow = results[1]?.results[0] as RawInMindRow | undefined;
+    const updatedRow = results[updateStmtIdx]?.results[0] as RawInMindRow | undefined;
     if (!updatedRow) {
       throw new InMindError(
         patch.expectedVersion !== undefined ? 'CONFLICT' : 'NOT_FOUND',

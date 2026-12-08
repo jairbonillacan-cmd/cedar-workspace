@@ -37,6 +37,8 @@ import {
   verifyChannelTokenHash,
   verifyOAuthState,
 } from '../../integrations/calendar';
+import { chunkArray } from '../../lib/d1-utils';
+import { dispatchSyncHintToHub } from '../../lib/sync-hint';
 import { CalendarError } from './service';
 
 export const DEFAULT_CALENDAR_RETURN_URL = '/settings';
@@ -46,6 +48,8 @@ export const DEFAULT_GOOGLE_WEBHOOK_PATH = '/api/calendar/webhooks/google-calend
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
 const WATCH_RENEWAL_HORIZON_MS = 24 * 60 * 60 * 1000;
 const WATCH_RENEWAL_BATCH_LIMIT = 50;
+const WATCH_RENEWAL_CONCURRENCY = 5;
+const WATCH_RENEWAL_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 const FALLBACK_EVENT_DURATION_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RETURN_URL_LENGTH = 512;
@@ -60,11 +64,14 @@ export type CalendarConnectionsEnv = Pick<
   | 'GOOGLE_CLIENT_SECRET'
   | 'TOKEN_ENCRYPTION_KEY'
   | 'BETTER_AUTH_SECRET'
->;
+> &
+  Partial<Pick<AppEnv, 'USER_HUB'>>;
 
 export interface CalendarConnectionsServiceDeps {
   d1: D1Database;
   env: CalendarConnectionsEnv;
+  userHub?: AppEnv['USER_HUB'];
+  waitUntil?: (promise: Promise<unknown>) => void;
   fetch?: FetchLike;
   googleAdapter?: GoogleCalendarAdapter;
   now?: () => Date;
@@ -307,6 +314,8 @@ export class CalendarConnectionsService {
   private readonly d1: D1Database;
   private readonly db: CedarDb;
   private readonly env: CalendarConnectionsEnv;
+  private readonly userHub?: AppEnv['USER_HUB'];
+  private readonly waitUntil?: (promise: Promise<unknown>) => void;
   private readonly fetchFn: FetchLike;
   private readonly googleAdapter: GoogleCalendarAdapter;
   private readonly now: () => Date;
@@ -319,6 +328,8 @@ export class CalendarConnectionsService {
     this.d1 = deps.d1;
     this.db = createDb(deps.d1);
     this.env = deps.env;
+    this.userHub = deps.userHub ?? deps.env.USER_HUB;
+    this.waitUntil = deps.waitUntil;
     this.now = deps.now ?? (() => new Date());
     this.fetchFn = deps.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.googleAdapter =
@@ -685,10 +696,14 @@ export class CalendarConnectionsService {
     let updated = 0;
     let cancelled = 0;
     let skipped = 0;
+    let latestSyncSeq = 0;
 
     for (const extEvent of syncResult.events) {
-      const outcome = await this.applyPulledEvent(userId, connection, extEvent, nowIso);
-      switch (outcome) {
+      const result = await this.applyPulledEvent(userId, connection, extEvent, nowIso);
+      if (result.syncSeq !== undefined && result.syncSeq > latestSyncSeq) {
+        latestSyncSeq = result.syncSeq;
+      }
+      switch (result.outcome) {
         case 'created':
           created += 1;
           break;
@@ -716,6 +731,20 @@ export class CalendarConnectionsService {
       .where(
         and(eq(calendarConnections.id, connection.id), eq(calendarConnections.userId, userId)),
       );
+
+    if (latestSyncSeq > 0 && this.userHub !== undefined) {
+      const hintPromise = dispatchSyncHintToHub(
+        this.userHub,
+        userId,
+        latestSyncSeq,
+        'calendar_event',
+      );
+      if (this.waitUntil) {
+        this.waitUntil(hintPromise);
+      } else {
+        await hintPromise;
+      }
+    }
 
     return {
       connectionId: connection.id,
@@ -1247,25 +1276,63 @@ export class CalendarConnectionsService {
     let needsReauth = 0;
     let failed = 0;
 
-    for (const conn of expiringConnections) {
-      try {
-        const result = await this.registerWatchChannel(conn.userId, conn.id);
-        if (result.status === 'needs_reauth') {
-          needsReauth += 1;
-        } else {
-          renewed += 1;
-        }
-      } catch (error) {
-        failed += 1;
-        console.error(
-          JSON.stringify({
-            event: 'calendar.google.watch_renewal_failed',
-            userId: conn.userId,
-            connectionId: conn.id,
-            errorName: error instanceof Error ? error.name : 'Error',
-          }),
-        );
-      }
+    const nowIso = referenceNow.toISOString();
+    const backoffWatchExpiresAt = new Date(
+      referenceNow.getTime() + WATCH_RENEWAL_HORIZON_MS + WATCH_RENEWAL_RETRY_BACKOFF_MS,
+    ).toISOString();
+
+    for (const chunk of chunkArray(expiringConnections, WATCH_RENEWAL_CONCURRENCY)) {
+      await Promise.allSettled(
+        chunk.map(async (conn) => {
+          try {
+            const result = await this.registerWatchChannel(conn.userId, conn.id);
+            if (result.status === 'needs_reauth') {
+              needsReauth += 1;
+            } else {
+              renewed += 1;
+            }
+          } catch (error) {
+            failed += 1;
+            console.error(
+              JSON.stringify({
+                event: 'calendar.google.watch_renewal_failed',
+                userId: conn.userId,
+                connectionId: conn.id,
+                errorName: error instanceof Error ? error.name : 'Error',
+              }),
+            );
+
+            // Prevent head-of-line starvation beyond the 50-row cron batch cap:
+            // permanent 4xx errors transition the connection to `error`, while transient
+            // 5xx/network errors back off past the 24h renewal window so healthy rows proceed.
+            const isPermanentClientError =
+              error instanceof CalendarProviderApiError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              error.status !== 408 &&
+              error.status !== 429;
+
+            try {
+              await this.db
+                .update(calendarConnections)
+                .set(
+                  isPermanentClientError
+                    ? { status: 'error', updatedAt: nowIso }
+                    : { watchExpiresAt: backoffWatchExpiresAt, updatedAt: nowIso },
+                )
+                .where(
+                  and(
+                    eq(calendarConnections.id, conn.id),
+                    eq(calendarConnections.userId, conn.userId),
+                    eq(calendarConnections.status, 'active'),
+                  ),
+                );
+            } catch {
+              // Best-effort backoff persistence.
+            }
+          }
+        }),
+      );
     }
 
     return {
@@ -1496,7 +1563,7 @@ export class CalendarConnectionsService {
     connection: ConnectionRow,
     extEvent: ExternalCalendarEvent,
     nowIso: string,
-  ): Promise<'created' | 'updated' | 'cancelled' | 'skipped'> {
+  ): Promise<{ outcome: 'created' | 'updated' | 'cancelled' | 'skipped'; syncSeq?: number }> {
     const existing = await this.findMatchingLocalEvent(userId, 'google', extEvent);
 
     // Loop prevention: skip when external etag matches and cancellation state already matches.
@@ -1509,13 +1576,13 @@ export class CalendarConnectionsService {
       const alreadyCancelled = existing.status === 'cancelled' || existing.deletedAt !== null;
       const incomingCancelled = extEvent.status === 'cancelled';
       if (alreadyCancelled === incomingCancelled) {
-        return 'skipped';
+        return { outcome: 'skipped' };
       }
     }
 
     if (extEvent.status === 'cancelled') {
       if (!existing || (existing.status === 'cancelled' && existing.deletedAt !== null)) {
-        return 'skipped';
+        return { outcome: 'skipped' };
       }
 
       const statements: D1PreparedStatement[] = [
@@ -1551,13 +1618,17 @@ export class CalendarConnectionsService {
           .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
           .bind(existing.id, userId, 'event'),
       ];
-      await this.d1.batch(statements);
-      return 'cancelled';
+      const batchResults = await this.d1.batch(statements);
+      const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
+      return {
+        outcome: 'cancelled',
+        syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+      };
     }
 
     const interval = normalizeSyncedInterval(extEvent);
     if (!interval) {
-      return 'skipped';
+      return { outcome: 'skipped' };
     }
 
     const title = clampString(extEvent.title.trim() || '(Untitled event)', 200);
@@ -1619,8 +1690,12 @@ export class CalendarConnectionsService {
         title,
         buildEventFtsBody(description, location, existing.sourceQuote),
       );
-      await this.d1.batch(statements);
-      return 'updated';
+      const batchResults = await this.d1.batch(statements);
+      const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
+      return {
+        outcome: 'updated',
+        syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+      };
     }
 
     const eventId = crypto.randomUUID();
@@ -1671,8 +1746,12 @@ export class CalendarConnectionsService {
       title,
       buildEventFtsBody(description, location, null),
     );
-    await this.d1.batch(statements);
-    return 'created';
+    const batchResults = await this.d1.batch(statements);
+    const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
+    return {
+      outcome: 'created',
+      syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+    };
   }
 
   private prepareBumpSyncCursor(userId: string, nowIso: string): D1PreparedStatement {

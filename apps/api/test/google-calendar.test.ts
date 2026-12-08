@@ -5,7 +5,7 @@ import {
   CalendarEventSchema,
 } from '@cedar/domain';
 import { Hono } from 'hono';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
@@ -1482,5 +1482,193 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
       needsReauth: 0,
       failed: 0,
     });
+  });
+
+  it('dispatches live SYNC_HINT on Google Calendar webhook sync writes and applies watch renewal backoff against starvation', async () => {
+    const notifySyncHint = vi.fn(async (seq: number, _entityType?: string) => ({
+      delivered: 1,
+      seq,
+    }));
+    const getByName = vi.fn(() => ({ notifySyncHint }));
+    const h = createHarness(openDbs, {
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    });
+    await seedUser(h.d1, 'user-wh-hint', 'whhint@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('wh-access', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('wh-refresh', TEST_TOKEN_KEY);
+    const channelSecret = 'wh-secret-token-hint';
+    const tokenHash = await hashChannelToken(channelSecret, TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const tokenExpiresAt = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_calendar_id,
+           access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, watch_channel_token_hash, watch_expires_at,
+           status, created_at, updated_at
+         ) VALUES (
+           'conn-wh-hint', 'user-wh-hint', 'google', 'primary',
+           ?, ?, ?, 'chan-wh-hint', 'res-wh-hint', ?, ?, 'active', ?, ?
+         )`,
+      )
+      .bind(
+        encryptedAccess,
+        encryptedRefresh,
+        tokenExpiresAt,
+        tokenHash,
+        new Date(h.getNow().getTime() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/events')) {
+        return jsonResponse({
+          nextSyncToken: 'sync-hint-tok-1',
+          items: [
+            {
+              id: 'g-live-1',
+              etag: '"etag-live-1"',
+              status: 'confirmed',
+              summary: 'Evento live desde Google',
+              start: { dateTime: '2026-12-12T10:00:00Z' },
+              end: { dateTime: '2026-12-12T11:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const webhookRes = await h.app.fetch(
+      new Request('https://api.cedar.local/api/calendar/webhooks/google-calendar', {
+        method: 'POST',
+        headers: {
+          'X-Goog-Channel-Id': 'chan-wh-hint',
+          'X-Goog-Channel-Token': channelSecret,
+          'X-Goog-Resource-State': 'exists',
+        },
+      }),
+      h.env,
+      ctx,
+    );
+    expect(webhookRes.status).toBe(200);
+    await Promise.all(waitUntilPromises);
+    expect(getByName).toHaveBeenCalledWith('user-wh-hint');
+    expect(notifySyncHint).toHaveBeenCalledWith(1, 'calendar_event');
+
+    // Starvation protection: 50 failing connections (first permanent 400, rest transient 500)
+    // must NOT starve healthy connection #51 on the next cron tick.
+    const hStarve = createHarness(openDbs);
+    await seedUser(hStarve.d1, 'user-starve', 'starve@cedar.local');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const stmts: D1PreparedStatement[] = [];
+    const expiredEarlier = new Date(hStarve.getNow().getTime() + 60_000).toISOString();
+    const expiredLater = new Date(hStarve.getNow().getTime() + 3_600_000).toISOString();
+    for (let i = 0; i < 50; i += 1) {
+      stmts.push(
+        hStarve.d1
+          .prepare(
+            `INSERT INTO calendar_connections (
+               id, user_id, provider_id, external_calendar_id,
+               access_token_encrypted, refresh_token_encrypted, token_expires_at,
+               watch_expires_at, status, created_at, updated_at
+             ) VALUES (?, 'user-starve', 'google', ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          )
+          .bind(
+            `conn-fail-${String(i).padStart(2, '0')}`,
+            i === 0 ? 'perm-bad@cedar.local' : `temp-bad-${i}@cedar.local`,
+            encryptedAccess,
+            encryptedRefresh,
+            tokenExpiresAt,
+            expiredEarlier,
+            nowIso,
+            nowIso,
+          ),
+      );
+    }
+    stmts.push(
+      hStarve.d1
+        .prepare(
+          `INSERT INTO calendar_connections (
+             id, user_id, provider_id, external_calendar_id,
+             access_token_encrypted, refresh_token_encrypted, token_expires_at,
+             watch_expires_at, status, created_at, updated_at
+           ) VALUES ('conn-healthy-51', 'user-starve', 'google', 'healthy@cedar.local', ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .bind(encryptedAccess, encryptedRefresh, tokenExpiresAt, expiredLater, nowIso, nowIso),
+    );
+    await hStarve.d1.batch(stmts);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    hStarve.setFetchHandler(async (call) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (call.url.includes('perm-bad')) {
+          return jsonResponse({ error: { code: 400, message: 'Invalid webhook address' } }, 400);
+        }
+        if (call.url.includes('temp-bad')) {
+          return jsonResponse({ error: { code: 500, message: 'Upstream temporary error' } }, 500);
+        }
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'res-healthy-51',
+          expiration: String(hStarve.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const firstRun = await hStarve.createService().renewExpiringWatchChannels(hStarve.getNow());
+    expect(firstRun).toEqual({
+      checked: 50,
+      renewed: 0,
+      needsReauth: 0,
+      failed: 50,
+    });
+    // Bounded concurrency chunks of 5 ran concurrently (>1 and <=5)
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+
+    // Permanent 400 row transitioned to status='error'
+    const permRow = await hStarve.d1
+      .prepare('SELECT status FROM calendar_connections WHERE id = ?')
+      .bind('conn-fail-00')
+      .first<{ status: string }>();
+    expect(permRow?.status).toBe('error');
+
+    // Second run 30 minutes later is no longer blocked and renews healthy connection #51!
+    hStarve.advanceMs(30 * 60 * 1000);
+    const secondRun = await hStarve.createService().renewExpiringWatchChannels(hStarve.getNow());
+    expect(secondRun).toEqual({
+      checked: 1,
+      renewed: 1,
+      needsReauth: 0,
+      failed: 0,
+    });
+
+    const healthyRow = await hStarve.d1
+      .prepare('SELECT watch_resource_id FROM calendar_connections WHERE id = ?')
+      .bind('conn-healthy-51')
+      .first<{ watch_resource_id: string | null }>();
+    expect(healthyRow?.watch_resource_id).toBe('res-healthy-51');
   });
 });

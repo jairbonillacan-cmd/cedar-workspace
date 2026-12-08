@@ -3,10 +3,12 @@ import type { Note, NoteAttachment } from '@cedar/domain';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_INDEXED_DB_NAME,
+  INDEXED_DB_VERSION,
   InMemorySyncStorage,
   IndexedDbSyncStorage,
   type LocalConflictCopy,
   type QueuedAttachment,
+  type QueuedAttachmentDelete,
   type QueuedMutation,
 } from '../src/index';
 
@@ -284,12 +286,69 @@ describe('IndexedDbSyncStorage', () => {
     expect(await secondInstance.listAttachments()).toEqual([]);
     expect(await secondInstance.listOutboxMutations()).toEqual([]);
     expect(await secondInstance.listOutboxAttachments()).toEqual([]);
+    expect(await secondInstance.listOutboxAttachmentDeletes()).toEqual([]);
     expect(await secondInstance.listConflictCopies()).toEqual([]);
+  });
+
+  it('persists durable outbox attachment deletes in meta without bumping schema version', async () => {
+    expect(INDEXED_DB_VERSION).toBe(1);
+    const dbName = `cedar-att-deletes-${crypto.randomUUID()}`;
+    const storage = createTestIdbStorage(dbName);
+    expect(storage.dbName).toBe(dbName);
+
+    const sameTime = '2026-12-06T12:00:00.000Z';
+    const d1: QueuedAttachmentDelete = {
+      attachmentId: 'att-z',
+      noteId: 'note-1',
+      createdAt: sameTime,
+      attempts: 0,
+    };
+    const d2: QueuedAttachmentDelete = {
+      attachmentId: 'att-a',
+      noteId: 'note-2',
+      createdAt: sameTime,
+      attempts: 0,
+    };
+
+    await storage.putOutboxAttachmentDelete(d1);
+    await storage.putOutboxAttachmentDelete(d2);
+    // In-place update preserves FIFO order and updates attempts/lastError
+    await storage.putOutboxAttachmentDelete({
+      ...d1,
+      attempts: 2,
+      lastError: 'Temporary 503',
+    });
+
+    const ordered = await storage.listOutboxAttachmentDeletes();
+    expect(ordered).toEqual([{ ...d1, attempts: 2, lastError: 'Temporary 503' }, d2]);
+    expect(await storage.getOutboxAttachmentDelete('att-z')).toEqual({
+      ...d1,
+      attempts: 2,
+      lastError: 'Temporary 503',
+    });
+    expect(await storage.getOutboxAttachmentDelete('missing')).toBeNull();
+    expect('__order' in (ordered[0] ?? {})).toBe(false);
+
+    // Persists across close and reopen
+    await storage.close();
+    const reopened = createTestIdbStorage(dbName);
+    expect((await reopened.listOutboxAttachmentDeletes()).map((d) => d.attachmentId)).toEqual([
+      'att-z',
+      'att-a',
+    ]);
+
+    await reopened.removeOutboxAttachmentDelete('att-z');
+    expect((await reopened.listOutboxAttachmentDeletes()).map((d) => d.attachmentId)).toEqual([
+      'att-a',
+    ]);
+
+    await reopened.clearAll();
+    expect(await reopened.listOutboxAttachmentDeletes()).toEqual([]);
   });
 });
 
 describe('InMemorySyncStorage', () => {
-  it('supports isolated cloning, FIFO ordering, conflict copies, cursor, and clearAll', async () => {
+  it('supports isolated cloning, FIFO ordering, conflict copies, attachment deletes, cursor, and clearAll', async () => {
     const storage = new InMemorySyncStorage();
     const note = makeNote({ id: 'mem-1', body: 'Initial' });
     await storage.putNote(note);
@@ -301,6 +360,28 @@ describe('InMemorySyncStorage', () => {
     await storage.putOutboxMutation(makeQueuedMutation({ mutationId: 'a-2' }));
     expect((await storage.listOutboxMutations()).map((m) => m.mutationId)).toEqual(['z-1', 'a-2']);
 
+    await storage.putOutboxAttachmentDelete({
+      attachmentId: 'del-1',
+      noteId: 'mem-1',
+      createdAt: '2026-12-06T12:00:00.000Z',
+      attempts: 0,
+    });
+    await storage.putOutboxAttachmentDelete({
+      attachmentId: 'del-2',
+      noteId: 'mem-1',
+      createdAt: '2026-12-06T12:00:00.000Z',
+      attempts: 1,
+      lastError: 'Retry me',
+    });
+    expect((await storage.listOutboxAttachmentDeletes()).map((d) => d.attachmentId)).toEqual([
+      'del-1',
+      'del-2',
+    ]);
+    await storage.removeOutboxAttachmentDelete('del-1');
+    expect((await storage.listOutboxAttachmentDeletes()).map((d) => d.attachmentId)).toEqual([
+      'del-2',
+    ]);
+
     await storage.setCursor(15);
     expect(await storage.getCursor()).toBe(15);
 
@@ -308,5 +389,6 @@ describe('InMemorySyncStorage', () => {
     expect(await storage.getCursor()).toBe(0);
     expect(await storage.listNotes({ includeDeleted: true })).toEqual([]);
     expect(await storage.listOutboxMutations()).toEqual([]);
+    expect(await storage.listOutboxAttachmentDeletes()).toEqual([]);
   });
 });

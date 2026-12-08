@@ -248,7 +248,9 @@ export function VoiceCapsule({
     remainingSeconds <= warningThresholdSeconds;
 
   const isPlaybackState = state === 'recorded' || state === 'playing';
-  const canScrub = isPlaybackState && !disabled && clampedDuration > 0;
+  const canScrub =
+    isPlaybackState && !disabled && clampedDuration > 0 && Boolean(audioUrl || onSeek);
+  const canControlPlaybackRate = Boolean(audioUrl || onPlaybackRateChange);
 
   useEffect(() => {
     if (!isPlaybackState) {
@@ -256,6 +258,13 @@ export function VoiceCapsule({
       setHasInternalPlayback(false);
     }
   }, [isPlaybackState]);
+
+  useEffect(() => {
+    if (!canScrub) {
+      scrubbingRef.current = null;
+      setIsScrubbing(false);
+    }
+  }, [canScrub]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -368,7 +377,7 @@ export function VoiceCapsule({
   };
 
   const handleCyclePlaybackRate = () => {
-    if (disabled) {
+    if (disabled || !canControlPlaybackRate) {
       return;
     }
     const currentIndex = PLAYBACK_RATES.indexOf(resolvedPlaybackRate);
@@ -558,43 +567,57 @@ export function VoiceCapsule({
               </span>
             </button>
 
-            <div
-              ref={waveformRef}
-              role="slider"
-              tabIndex={canScrub ? 0 : -1}
-              aria-label={labels.seekLabel}
-              aria-valuemin={0}
-              aria-valuemax={clampedDuration}
-              aria-valuenow={sliderValueNow}
-              aria-valuetext={`${formatDuration(sliderValueNow)} / ${formatDuration(clampedDuration)}`}
-              aria-disabled={!canScrub ? 'true' : undefined}
-              data-scrubbable={canScrub ? 'true' : undefined}
-              data-scrubbing={isScrubbing ? 'true' : undefined}
-              className={cn(
-                'cedar-voice-capsule__waveform',
-                canScrub && 'cedar-voice-capsule__waveform--scrubbable',
-              )}
-              onPointerDown={handleWaveformPointerDown}
-              onPointerMove={handleWaveformPointerMove}
-              onPointerUp={handleWaveformPointerEnd}
-              onPointerCancel={handleWaveformPointerEnd}
-              onClick={handleWaveformClick}
-              onKeyDown={handleWaveformKeyDown}
-            >
-              {rawBars.map((level, index) => {
-                const barProgress = (index + 1) / rawBars.length;
-                const isPlayed = playedRatio > 0 && barProgress <= playedRatio;
-                return (
-                  <span
-                    key={`bar-${index}-${rawBars.length}`}
-                    aria-hidden="true"
-                    className="cedar-voice-capsule__bar"
-                    data-played={isPlayed ? 'true' : undefined}
-                    style={{ transform: `scaleY(${clampBarLevel(level)})` }}
-                  />
-                );
-              })}
-            </div>
+            {canScrub ? (
+              <div
+                ref={waveformRef}
+                role="slider"
+                tabIndex={0}
+                aria-label={labels.seekLabel}
+                aria-valuemin={0}
+                aria-valuemax={clampedDuration}
+                aria-valuenow={sliderValueNow}
+                aria-valuetext={`${formatDuration(sliderValueNow)} / ${formatDuration(clampedDuration)}`}
+                data-scrubbable="true"
+                data-scrubbing={isScrubbing ? 'true' : undefined}
+                className="cedar-voice-capsule__waveform cedar-voice-capsule__waveform--scrubbable"
+                onPointerDown={handleWaveformPointerDown}
+                onPointerMove={handleWaveformPointerMove}
+                onPointerUp={handleWaveformPointerEnd}
+                onPointerCancel={handleWaveformPointerEnd}
+                onClick={handleWaveformClick}
+                onKeyDown={handleWaveformKeyDown}
+              >
+                {rawBars.map((level, index) => {
+                  const barProgress = (index + 1) / rawBars.length;
+                  const isPlayed = playedRatio > 0 && barProgress <= playedRatio;
+                  return (
+                    <span
+                      key={`bar-${index}-${rawBars.length}`}
+                      aria-hidden="true"
+                      className="cedar-voice-capsule__bar"
+                      data-played={isPlayed ? 'true' : undefined}
+                      style={{ transform: `scaleY(${clampBarLevel(level)})` }}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="cedar-voice-capsule__waveform" aria-hidden="true">
+                {rawBars.map((level, index) => {
+                  const barProgress = (index + 1) / rawBars.length;
+                  const isPlayed = playedRatio > 0 && barProgress <= playedRatio;
+                  return (
+                    <span
+                      key={`bar-${index}-${rawBars.length}`}
+                      aria-hidden="true"
+                      className="cedar-voice-capsule__bar"
+                      data-played={isPlayed ? 'true' : undefined}
+                      style={{ transform: `scaleY(${clampBarLevel(level)})` }}
+                    />
+                  );
+                })}
+              </div>
+            )}
 
             <span className="cedar-voice-capsule__timer">
               {primaryTime}
@@ -604,30 +627,34 @@ export function VoiceCapsule({
               {secondaryTime}
             </span>
 
-            <div className="cedar-voice-capsule__controls">
-              <button
-                type="button"
-                className="cedar-voice-capsule__rate"
-                data-active={resolvedPlaybackRate !== 1 ? 'true' : undefined}
-                aria-label={labels.playbackRateLabel(resolvedPlaybackRate)}
-                disabled={disabled}
-                onClick={handleCyclePlaybackRate}
-              >
-                {`${resolvedPlaybackRate}x`}
-              </button>
+            {canControlPlaybackRate || onDiscard ? (
+              <div className="cedar-voice-capsule__controls">
+                {canControlPlaybackRate ? (
+                  <button
+                    type="button"
+                    className="cedar-voice-capsule__rate"
+                    data-active={resolvedPlaybackRate !== 1 ? 'true' : undefined}
+                    aria-label={labels.playbackRateLabel(resolvedPlaybackRate)}
+                    disabled={disabled}
+                    onClick={handleCyclePlaybackRate}
+                  >
+                    {`${resolvedPlaybackRate}x`}
+                  </button>
+                ) : null}
 
-              {onDiscard ? (
-                <button
-                  type="button"
-                  className="cedar-voice-capsule__btn cedar-voice-capsule__btn--danger"
-                  aria-label={labels.discardRecording}
-                  disabled={disabled}
-                  onClick={onDiscard}
-                >
-                  <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
+                {onDiscard ? (
+                  <button
+                    type="button"
+                    className="cedar-voice-capsule__btn cedar-voice-capsule__btn--danger"
+                    aria-label={labels.discardRecording}
+                    disabled={disabled}
+                    onClick={onDiscard}
+                  >
+                    <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             {audioUrl && shouldRenderAudioElement ? (
               <audio

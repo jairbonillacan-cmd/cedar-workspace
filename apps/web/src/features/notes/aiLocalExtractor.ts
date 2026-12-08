@@ -1,7 +1,4 @@
 import {
-  type AgentAction,
-  type AgentTurnOutput,
-  AgentTurnOutputSchema,
   type AiActivityEntry,
   type AiActivityStatus,
   type AiExtractionOutput,
@@ -24,7 +21,7 @@ import { type WorkspaceTaskItem, getTaskDueTimestamp } from './useWorkspaceTasks
 
 const AI_REMOTE_TIMEOUT_MS = 60_000;
 
-function serializeTaskDueAtIso(task: WorkspaceTaskItem): string | null {
+export function serializeTaskDueAtIso(task: WorkspaceTaskItem): string | null {
   const ts = getTaskDueTimestamp(task);
   if (!Number.isFinite(ts)) {
     return null;
@@ -39,7 +36,7 @@ export function isAiAbortError(error: unknown): boolean {
   );
 }
 
-async function fetchAiWithTimeout(
+export async function fetchAiWithTimeout(
   fetchFn: typeof fetch,
   url: string,
   init: RequestInit,
@@ -86,10 +83,8 @@ async function fetchAiWithTimeout(
       'INTERNAL_ERROR',
       timedOut ? 504 : 0,
       timedOut
-        ? options.locale === 'en'
-          ? 'AI request timed out. Please try again.'
-          : 'La solicitud de IA tardó demasiado. Intenta de nuevo.'
-        : formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, options.locale),
+        ? formatRemoteAiErrorMessage('TIMEOUT', 504, undefined, options.locale)
+        : formatRemoteAiErrorMessage('NETWORK_ERROR', 0, undefined, options.locale),
     );
   }
 
@@ -147,37 +142,6 @@ export interface RunNoteFeedbackInput {
 
 export interface RunNoteFeedbackResult {
   readonly output: NoteFeedbackOutput;
-  readonly source: 'remote' | 'local';
-  readonly modelId: string;
-  readonly inputTokens: number | null;
-  readonly outputTokens: number | null;
-  readonly creditsCharged: number;
-  readonly creditsRemaining: number | null;
-}
-
-export interface AgentChatHistoryItem {
-  readonly role: 'user' | 'assistant';
-  readonly content: string;
-}
-
-export interface RunAgentTurnInput {
-  readonly message: string;
-  readonly history?: readonly AgentChatHistoryItem[];
-  readonly activeNote?: Pick<Note, 'id' | 'title' | 'body'> | null;
-  readonly existingTasks?: readonly WorkspaceTaskItem[];
-  readonly apiBaseUrl?: string | null;
-  readonly isAuthenticated: boolean;
-  readonly isOnline: boolean;
-  readonly locale?: SupportedLocale;
-  readonly timezone?: string;
-  readonly signal?: AbortSignal;
-  readonly onUnauthorized?: () => void;
-  readonly fetchImpl?: typeof fetch;
-  readonly now?: Date;
-}
-
-export interface RunAgentTurnResult {
-  readonly output: AgentTurnOutput;
   readonly source: 'remote' | 'local';
   readonly modelId: string;
   readonly inputTokens: number | null;
@@ -603,7 +567,7 @@ function clampTitle(value: string, max = 200): string {
   return `${trimmed.slice(0, max - 1).trimEnd()}…`;
 }
 
-function resolveLocalTimezone(): string {
+export function resolveLocalTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   } catch {
@@ -1355,11 +1319,11 @@ function buildCombinedNoteMarkdown(note: Pick<Note, 'title' | 'body' | 'transcri
   return parts.join('\n');
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function extractErrorMeta(payload: unknown): { code?: string; message?: string } {
+export function extractErrorMeta(payload: unknown): { code?: string; message?: string } {
   if (!isRecord(payload)) {
     return {};
   }
@@ -1389,7 +1353,7 @@ const KNOWN_API_ERROR_CODES: ReadonlySet<ApiErrorCode> = new Set([
   'INTERNAL_ERROR',
 ]);
 
-function resolveApiErrorCode(rawCode: string | undefined, status: number): ApiErrorCode {
+export function resolveApiErrorCode(rawCode: string | undefined, status: number): ApiErrorCode {
   if (rawCode && KNOWN_API_ERROR_CODES.has(rawCode as ApiErrorCode)) {
     return rawCode as ApiErrorCode;
   }
@@ -1413,40 +1377,78 @@ function resolveApiErrorCode(rawCode: string | undefined, status: number): ApiEr
   }
 }
 
-function formatRemoteAiErrorMessage(
-  code: ApiErrorCode,
+export type RemoteAiErrorCode = ApiErrorCode | 'SERVICE_UNAVAILABLE' | 'TIMEOUT' | 'NETWORK_ERROR';
+
+export function formatRemoteAiErrorMessage(
+  code: RemoteAiErrorCode,
   status: number,
-  serverMessage: string | undefined,
+  _serverMessage: string | undefined,
   locale: SupportedLocale,
 ): string {
-  if (status === 0) {
+  if (code === 'NETWORK_ERROR' || status === 0) {
     return locale === 'en'
       ? 'Could not reach the AI server. Check your connection and retry.'
       : 'No se pudo conectar con el servidor de IA. Verifica tu conexión e intenta de nuevo.';
+  }
+  if (code === 'TIMEOUT' || status === 408 || status === 504) {
+    return locale === 'en'
+      ? 'AI request timed out. Please try again.'
+      : 'La solicitud de IA tardó demasiado. Intenta de nuevo.';
+  }
+  if (code === 'SERVICE_UNAVAILABLE' || status === 503) {
+    return locale === 'en'
+      ? 'AI service is temporarily unavailable. Please try again in a moment.'
+      : 'El servicio de IA no está disponible temporalmente. Intenta de nuevo en un momento.';
+  }
+  if (code === 'INSUFFICIENT_CREDITS' || status === 402) {
+    return locale === 'en'
+      ? 'No AI credits available right now.'
+      : 'No quedan créditos de IA disponibles en este momento.';
   }
   if (code === 'UNAUTHORIZED' || status === 401) {
     return locale === 'en'
       ? 'Your session expired. Sign in again to run AI analysis.'
       : 'Tu sesión expiró. Vuelve a iniciar sesión para analizar con IA.';
   }
+  if (code === 'FORBIDDEN' || status === 403) {
+    return locale === 'en'
+      ? 'AI request was rejected by the server. Reload and try again.'
+      : 'El servidor rechazó la solicitud de IA. Recarga e intenta de nuevo.';
+  }
   if (code === 'NOT_FOUND' || status === 404) {
     return locale === 'en'
       ? 'This note is still syncing to the server. Try re-analyzing in a moment.'
       : 'La nota aún se está sincronizando con el servidor. Intenta re-analizar en un momento.';
+  }
+  if (code === 'CONFLICT' || status === 409) {
+    return locale === 'en'
+      ? 'This note changed on another device. Wait for sync and try again.'
+      : 'Esta nota cambió en otro dispositivo. Espera a que se sincronice e intenta de nuevo.';
+  }
+  if (code === 'VALIDATION_ERROR' || status === 400 || status === 422) {
+    return locale === 'en'
+      ? 'Could not process this content with AI. Check the note and try again.'
+      : 'No se pudo procesar este contenido con IA. Revisa la nota e intenta de nuevo.';
   }
   if (code === 'RATE_LIMITED' || status === 429) {
     return locale === 'en'
       ? 'Too many AI requests right now. Wait a few seconds and retry.'
       : 'Demasiadas solicitudes de IA. Espera unos segundos e intenta de nuevo.';
   }
-  if (code === 'FORBIDDEN' || status === 403) {
+  if (code === 'STORAGE_QUOTA_EXCEEDED') {
     return locale === 'en'
-      ? 'AI request was rejected by the server. Reload and try again.'
-      : 'El servidor rechazó la solicitud de IA. Recarga e intenta de nuevo.';
+      ? 'Storage limit reached. Free up space and try again.'
+      : 'Alcanzaste tu límite de almacenamiento. Libera espacio e intenta de nuevo.';
   }
-  const cleanServerMessage = serverMessage?.trim() ?? '';
-  if (cleanServerMessage.length > 0 && status >= 400 && status < 500) {
-    return cleanServerMessage;
+  if (code === 'ATTACHMENT_LIMIT_EXCEEDED') {
+    return locale === 'en'
+      ? 'Attachment limit reached for this note.'
+      : 'Se alcanzó el límite de adjuntos para esta nota.';
+  }
+  if (code === 'TURNSTILE_FAILED') {
+    return locale === 'en'
+      ? 'Security verification failed. Reload and try again.'
+      : 'No se pudo completar la verificación de seguridad. Recarga e intenta de nuevo.';
   }
   return locale === 'en'
     ? 'AI analysis failed on the server. Please try again.'
@@ -1517,10 +1519,7 @@ export async function extractProposalsForNote(
       const meta = extractErrorMeta(payload);
       if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
         throw new AiQuotaError(
-          meta.message ??
-            (locale === 'en'
-              ? 'No AI credits available for this extraction'
-              : 'No quedan créditos de IA disponibles para esta extracción'),
+          formatRemoteAiErrorMessage('INSUFFICIENT_CREDITS', 402, meta.message, locale),
         );
       }
     }
@@ -1757,7 +1756,9 @@ export async function runSelectionQuickAction(
     if (response.status === 402) {
       const meta = extractErrorMeta(payload);
       if (!meta.code || meta.code === 'INSUFFICIENT_CREDITS') {
-        throw new AiQuotaError(meta.message);
+        throw new AiQuotaError(
+          formatRemoteAiErrorMessage('INSUFFICIENT_CREDITS', 402, meta.message, locale),
+        );
       }
     }
 
@@ -2077,7 +2078,7 @@ export const AI_ACTIVITY_EVENTS = {
   STORAGE_PREFIX: AI_ACTIVITY_STORAGE_PREFIX,
 } as const;
 
-function findLocalMatchingTask(
+export function findLocalMatchingTask(
   query: string,
   tasks: readonly WorkspaceTaskItem[],
 ): WorkspaceTaskItem | null {
@@ -2105,7 +2106,7 @@ function findLocalMatchingTask(
   return bestScore > 0 ? bestTask : (tasks[0] ?? null);
 }
 
-function runLocalNoteFeedback(
+export function runLocalNoteFeedback(
   instruction: string,
   existingTasks: readonly WorkspaceTaskItem[],
   locale: SupportedLocale,
@@ -2268,10 +2269,7 @@ export async function runNoteFeedbackForNote(
     if (response.status === 402) {
       const meta = extractErrorMeta(payload);
       throw new AiQuotaError(
-        meta.message ??
-          (locale === 'en'
-            ? 'No AI credits available for this adjustment'
-            : 'No quedan créditos de IA disponibles para este ajuste'),
+        formatRemoteAiErrorMessage('INSUFFICIENT_CREDITS', 402, meta.message, locale),
       );
     }
     if (!response.ok) {
@@ -2285,12 +2283,24 @@ export async function runNoteFeedbackForNote(
     }
 
     if (!isRecord(payload)) {
-      throw new AiRemoteError('INTERNAL_ERROR', response.status, 'Invalid AI feedback response');
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        response.status,
+        locale === 'en'
+          ? 'The AI server returned an invalid response. Please try again.'
+          : 'El servidor de IA devolvió una respuesta inválida. Intenta de nuevo.',
+      );
     }
 
     const parsed = NoteFeedbackOutputSchema.safeParse(payload.output);
     if (!parsed.success) {
-      throw new AiRemoteError('INTERNAL_ERROR', response.status, 'Invalid AI feedback payload');
+      throw new AiRemoteError(
+        'INTERNAL_ERROR',
+        response.status,
+        locale === 'en'
+          ? 'The AI response could not be validated. Please try again.'
+          : 'No se pudo validar la respuesta de IA. Intenta de nuevo.',
+      );
     }
 
     return {
@@ -2316,222 +2326,9 @@ export async function runNoteFeedbackForNote(
   };
 }
 
-function runLocalAgentTurn(
-  message: string,
-  existingTasks: readonly WorkspaceTaskItem[],
-  locale: SupportedLocale,
-  now?: Date,
-): AgentTurnOutput {
-  const clean = message.trim();
-  const lower = clean.toLowerCase();
-  const matched = findLocalMatchingTask(clean, existingTasks);
-  const actions: AgentAction[] = [];
-
-  const wantsDelete = /\b(borra|elimina definitivamente|delete|remove permanently)\b/iu.test(lower);
-  const wantsArchive = /\b(archiva|archive)\b/iu.test(lower);
-  const wantsComplete = /\b(completa|marca como hecha|terminada|mark done|complete)\b/iu.test(
-    lower,
-  );
-  const wantsSummary =
-    /\b(resume|resumen|pendientes|qué tengo|que tengo|prioriza|summarize|what do i have)\b/iu.test(
-      lower,
-    );
-  const wantsCreate =
-    /\b(crea|agrega|añade|apunta|recuérdame|recuerdame|add|create|remind)\b/iu.test(lower);
-
-  if (wantsDelete && matched) {
-    actions.push({ kind: 'delete_task', taskId: matched.id, taskTitle: matched.title });
-    return AgentTurnOutputSchema.parse({
-      reply:
-        locale === 'en'
-          ? `Confirm if you want to permanently delete "${matched.title}".`
-          : `Confirma si deseas eliminar definitivamente «${matched.title}».`,
-      actions,
-      requiresConfirmation: true,
-    });
-  }
-
-  if (wantsArchive && matched) {
-    actions.push({ kind: 'archive_task', taskId: matched.id, taskTitle: matched.title });
-    return AgentTurnOutputSchema.parse({
-      reply: locale === 'en' ? `Archived "${matched.title}".` : `Se archivó «${matched.title}».`,
-      actions,
-      requiresConfirmation: false,
-    });
-  }
-
-  if (wantsComplete && matched) {
-    actions.push({
-      kind: 'complete_task',
-      taskId: matched.id,
-      taskTitle: matched.title,
-      completed: true,
-    });
-    return AgentTurnOutputSchema.parse({
-      reply:
-        locale === 'en'
-          ? `Marked "${matched.title}" as done.`
-          : `Se marcó «${matched.title}» como hecha.`,
-      actions,
-      requiresConfirmation: false,
-    });
-  }
-
-  if (wantsSummary && !wantsCreate) {
-    const open = existingTasks.filter((task) => task.status !== 'done');
-    const high = open.filter((task) => task.priority === 'high');
-    return AgentTurnOutputSchema.parse({
-      reply:
-        open.length === 0
-          ? locale === 'en'
-            ? 'You have no open tasks right now.'
-            : 'No tienes tareas pendientes en este momento.'
-          : locale === 'en'
-            ? `You have ${open.length} open tasks${high.length > 0 ? ` (${high.length} high priority)` : ''}: ${open
-                .slice(0, 3)
-                .map((task) => task.title)
-                .join(', ')}.`
-            : `Tienes ${open.length} tareas abiertas${high.length > 0 ? ` (${high.length} de prioridad alta)` : ''}: ${open
-                .slice(0, 3)
-                .map((task) => task.title)
-                .join(', ')}.`,
-      actions: [],
-      requiresConfirmation: false,
-    });
-  }
-
-  const feedback = runLocalNoteFeedback(clean, existingTasks, locale, now);
-  for (const task of feedback.tasksToCreate) {
-    actions.push({ kind: 'create_task', task });
-  }
-  for (const patch of feedback.tasksToUpdate) {
-    const target = existingTasks.find((item) => item.id === patch.taskId);
-    actions.push({
-      kind: 'update_task',
-      taskId: patch.taskId,
-      taskTitle: target?.title,
-      title: patch.title,
-      description: patch.description,
-      priority: patch.priority,
-      status: patch.status,
-      dueAt: patch.dueAt,
-      tag: patch.tag,
-      subtasksToAdd: patch.subtasksToAdd,
-    });
-  }
-  for (const event of feedback.eventsToCreate) {
-    actions.push({ kind: 'create_event', event });
-  }
-  for (const item of feedback.inMindToCreate) {
-    actions.push({ kind: 'create_in_mind', item });
-  }
-
-  return AgentTurnOutputSchema.parse({
-    reply: feedback.reply,
-    actions,
-    requiresConfirmation: false,
-  });
-}
-
-export async function runAgentTurnForWorkspace(
-  input: RunAgentTurnInput,
-): Promise<RunAgentTurnResult> {
-  const locale = input.locale ?? 'es';
-  const existingTasks = input.existingTasks ?? [];
-  const fetchFn = input.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  const trimmedBaseUrl = input.apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
-
-  if (input.isAuthenticated && input.isOnline) {
-    if (!fetchFn) {
-      throw new AiRemoteError(
-        'INTERNAL_ERROR',
-        0,
-        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
-      );
-    }
-
-    const clientTasks = existingTasks.slice(0, 60).map((task) => ({
-      id: task.id,
-      title: task.title,
-      status: task.status,
-      priority: task.priority ?? 'medium',
-      dueAt: serializeTaskDueAtIso(task),
-      sourceQuote: task.sourceQuote ?? null,
-    }));
-
-    const response = await fetchAiWithTimeout(
-      fetchFn,
-      `${trimmedBaseUrl}/v1/ai/agent`,
-      {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          message: input.message.trim(),
-          ...(input.history && input.history.length > 0
-            ? { history: input.history.slice(-8) }
-            : {}),
-          ...(input.activeNote?.id ? { noteId: input.activeNote.id } : {}),
-          timezone: input.timezone ?? resolveLocalTimezone(),
-          locale,
-          ...(clientTasks.length > 0 ? { clientTasks } : {}),
-        }),
-      },
-      {
-        signal: input.signal,
-        locale,
-        onUnauthorized: input.onUnauthorized,
-      },
-    );
-
-    const payload: unknown = await response.json().catch(() => null);
-    if (response.status === 402) {
-      const meta = extractErrorMeta(payload);
-      throw new AiQuotaError(
-        meta.message ??
-          (locale === 'en'
-            ? 'No AI credits available for the assistant'
-            : 'No quedan créditos de IA disponibles para el asistente'),
-      );
-    }
-    if (!response.ok) {
-      const meta = extractErrorMeta(payload);
-      const code = resolveApiErrorCode(meta.code, response.status);
-      throw new AiRemoteError(
-        code,
-        response.status,
-        formatRemoteAiErrorMessage(code, response.status, meta.message, locale),
-      );
-    }
-
-    if (!isRecord(payload)) {
-      throw new AiRemoteError('INTERNAL_ERROR', response.status, 'Invalid AI agent response');
-    }
-
-    const parsed = AgentTurnOutputSchema.safeParse(payload.output);
-    if (!parsed.success) {
-      throw new AiRemoteError('INTERNAL_ERROR', response.status, 'Invalid AI agent payload');
-    }
-
-    return {
-      output: parsed.data,
-      source: 'remote',
-      modelId: typeof payload.modelId === 'string' ? payload.modelId : 'remote-ai',
-      inputTokens: typeof payload.inputTokens === 'number' ? payload.inputTokens : null,
-      outputTokens: typeof payload.outputTokens === 'number' ? payload.outputTokens : null,
-      creditsCharged: typeof payload.creditsCharged === 'number' ? payload.creditsCharged : 1,
-      creditsRemaining:
-        typeof payload.creditsRemaining === 'number' ? payload.creditsRemaining : null,
-    };
-  }
-
-  return {
-    output: runLocalAgentTurn(input.message, existingTasks, locale, input.now),
-    source: 'local',
-    modelId: 'local-heuristic',
-    inputTokens: null,
-    outputTokens: null,
-    creditsCharged: 0,
-    creditsRemaining: null,
-  };
-}
+export {
+  type AgentChatHistoryItem,
+  type RunAgentTurnInput,
+  type RunAgentTurnResult,
+  runAgentTurnForWorkspace,
+} from './aiAgentEngine';

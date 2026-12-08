@@ -67,4 +67,91 @@
     gap: var(--space-2);
     margin-top: var(--space-2);
   }
+
+  .cedar-error-boundary__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    min-block-size: 2.75rem;
+    padding-inline: var(--space-5);
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+      var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-error-boundary__btn--primary {
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .cedar-error-boundary__btn--secondary {
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+  }
+
+  .cedar-error-boundary__btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-error-boundary__btn:active {
+    transform: scale(0.96);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-error-boundary__btn--primary:hover {
+      background-color: var(--action-primary-hover);
+    }
+
+    .cedar-error-boundary__btn--secondary:hover {
+      background-color: var(--bg-surface-high);
+      border-color: var(--border-strong);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .cedar-error-boundary__btn {
+      min-block-size: var(--tap-target-min);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cedar-error-boundary__btn {
+      transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+        var(--dur-micro) ease;
+    }
+
+    .cedar-error-boundary__btn:active {
+      transform: none;
+    }
+  }
+
+  [data-reduce-motion="true"] .cedar-error-boundary__btn {
+    transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+      var(--dur-micro) ease;
+  }
+
+  [data-reduce-motion="true"] .cedar-error-boundary__btn:active {
+    transform: none;
+  }
+
+  @media (forced-colors: active) {
+    .cedar-error-boundary__btn {
+      border-color: ButtonText;
+    }
+  }
 }

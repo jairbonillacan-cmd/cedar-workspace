@@ -355,7 +355,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         );
         itemsCacheRef.current.set(targetUserId, mapped);
         setItems(mapped);
-        writeStoredInMindItems(targetUserId, mapped);
+        writeStoredInMindItems(targetUserId, mapped, instanceIdRef.current);
       } catch {
         // Keep optimistic/cached local items intact when offline or unreachable.
       } finally {

@@ -1069,4 +1069,62 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
     });
     expect(errorSpy).toHaveBeenCalled();
   });
+
+  it('closes active UserHubDO WebSockets with code 4401 on POST /api/auth/sign-out', async () => {
+    const db = openDb();
+    const closeWebSockets = vi.fn(async (_reason?: string, _code?: number) => ({ closedCount: 2 }));
+    const getByName = vi.fn(() => ({ closeWebSockets }));
+    const env = createTestEnv(db, {
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    });
+    const app = createTestApp();
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const signUpRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+        },
+        body: JSON.stringify({
+          name: 'Ws SignOut User',
+          email: 'wssignout@cedar.local',
+          password: 'CedarPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signUpRes.status).toBe(200);
+    const signUpData = (await signUpRes.json()) as AuthSignUpPayload;
+    const cookieHeader = toCookieHeader(extractSetCookies(signUpRes));
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const signOutRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-out', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+          cookie: cookieHeader,
+        },
+        body: JSON.stringify({}),
+      }),
+      env,
+      executionCtx,
+    );
+    expect(signOutRes.status).toBe(200);
+
+    await Promise.all(waitUntilPromises);
+    expect(waitUntilPromises).toHaveLength(1);
+    expect(getByName).toHaveBeenCalledWith(signUpData.user.id);
+    expect(closeWebSockets).toHaveBeenCalledWith('Signed out', 4401);
+  });
 });

@@ -1,9 +1,10 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
 import { Gauge, LogIn, LogOut, Moon, Palette, Search, Settings, Sun } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
-import { type ReactNode, useCallback, useId, useRef, useState } from 'react';
-import { useAuth } from '../lib/auth-context';
+import { AnimatePresence, LayoutGroup } from 'motion/react';
+import * as m from 'motion/react-m';
+import { type ReactNode, type RefObject, useCallback, useId, useRef, useState } from 'react';
+import { useAuthState, useCredits } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
 import { useTheme } from '../lib/theme';
@@ -78,7 +79,8 @@ function formatCreditsBadge(locale: SupportedLocale, remaining: number, allowanc
 export interface OptionsMenuProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly trigger: ReactNode;
+  readonly trigger?: ReactNode;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
   readonly side?: 'top' | 'bottom';
   readonly align?: 'start' | 'end';
   readonly sideOffset?: number;
@@ -99,6 +101,7 @@ export function OptionsMenu({
   open,
   onOpenChange,
   trigger,
+  anchorRef: externalAnchorRef,
   side = 'top',
   align = 'end',
   sideOffset = 14,
@@ -112,10 +115,12 @@ export function OptionsMenu({
   const { locale, t } = useI18n();
   const { resolvedTheme, setMode } = useTheme();
   const { push, replace } = useRouter();
-  const { user, credits, isAuthenticated, signOut } = useAuth();
+  const { user, isAuthenticated, signOut } = useAuthState();
+  const credits = useCredits();
 
   const copy = OPTIONS_MENU_COPY[locale];
-  const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const internalAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const resolvedAnchorRef = externalAnchorRef ?? internalAnchorRef;
 
   const handleOpenSearch = useCallback(() => {
     onOpenChange(false);
@@ -163,14 +168,16 @@ export function OptionsMenu({
 
   return (
     <>
-      <span ref={anchorRef} className="cedar-morph-anchor">
-        {withToggleTrigger(trigger, open, onOpenChange, 'menu')}
-      </span>
+      {externalAnchorRef === undefined && trigger !== undefined ? (
+        <span ref={internalAnchorRef} className="cedar-morph-anchor">
+          {withToggleTrigger(trigger, open, onOpenChange, 'menu')}
+        </span>
+      ) : null}
 
       <MorphLayer
         open={open}
         onOpenChange={onOpenChange}
-        anchorRef={anchorRef}
+        anchorRef={resolvedAnchorRef}
         side={side}
         align={align}
         offset={sideOffset}
@@ -178,39 +185,39 @@ export function OptionsMenu({
         label={copy.title}
         variant="glass-inverted"
       >
-        <motion.div
+        <m.div
           layoutId={morphId}
           className={cn('cedar-morph-surface cedar-options-menu', className)}
           style={{ borderRadius: 36 }}
           {...morphSurfaceMotion}
         >
-          <motion.div
+          <m.div
             layout="position"
             className="cedar-options-menu__body"
             {...(side === 'top' ? morphStaggerRisingProps : morphStaggerProps)}
           >
             <header className="cedar-options-menu__header">
               {titleMorphId ? (
-                <motion.p
+                <m.p
                   layoutId={titleMorphId}
                   className="cedar-options-menu__title"
                   transition={MORPH_SURFACE_TRANSITION}
                 >
                   {copy.title}
-                </motion.p>
+                </m.p>
               ) : (
-                <motion.p className="cedar-options-menu__title" variants={morphStaggerChild}>
+                <m.p className="cedar-options-menu__title" variants={morphStaggerChild}>
                   {copy.title}
-                </motion.p>
+                </m.p>
               )}
               {user !== null ? (
-                <motion.p
+                <m.p
                   className="cedar-options-menu__account"
                   title={user.email}
                   variants={morphStaggerChild}
                 >
                   {user.email}
-                </motion.p>
+                </m.p>
               ) : null}
             </header>
 
@@ -231,8 +238,8 @@ export function OptionsMenu({
               onSignOut={handleSignOut}
               onSignIn={handleSignIn}
             />
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       </MorphLayer>
     </>
   );
@@ -366,7 +373,7 @@ function OptionsMenuItems({
           trailing={<span className="cedar-options-menu__pill">{nextThemeLabel}</span>}
         />
 
-        <motion.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
+        <m.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
 
         {isSignedIn ? (
           <OptionsMenuRow
@@ -415,7 +422,7 @@ function OptionsMenuRow({
   danger = false,
 }: OptionsMenuRowProps): ReactNode {
   return (
-    <motion.button
+    <m.button
       variants={morphStaggerChild}
       type="button"
       role="menuitem"
@@ -425,7 +432,12 @@ function OptionsMenuRow({
         danger && 'cedar-options-menu__item--danger',
       )}
       onClick={onSelect}
-      onPointerEnter={() => onHover(id)}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'mouse') {
+          return;
+        }
+        onHover(id);
+      }}
       onFocus={(event) => {
         // The menu focuses its first row on open; only light it up for keyboard users.
         if (event.currentTarget.matches(':focus-visible')) {
@@ -451,7 +463,7 @@ function OptionsMenuRow({
       </span>
       <span className="cedar-options-menu__label">{label}</span>
       {trailing}
-    </motion.button>
+    </m.button>
   );
 }
 

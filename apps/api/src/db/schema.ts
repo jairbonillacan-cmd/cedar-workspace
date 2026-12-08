@@ -443,6 +443,12 @@ export const calendarConnections = sqliteTable(
   (table) => [
     index('idx_calendar_connections_user_provider').on(table.userId, table.providerId),
     index('idx_calendar_connections_watch_channel').on(table.watchChannelId),
+    index('idx_calendar_connections_watch_renewal').on(
+      table.providerId,
+      table.status,
+      table.deletedAt,
+      table.watchExpiresAt,
+    ),
   ],
 );
 
@@ -487,6 +493,12 @@ export const calendarEvents = sqliteTable(
   },
   (table) => [
     index('idx_calendar_events_user_range').on(table.userId, table.startAt, table.endAt),
+    index('idx_calendar_events_user_end').on(
+      table.userId,
+      table.deletedAt,
+      table.endAt,
+      table.startAt,
+    ),
     index('idx_calendar_events_user_sync_seq').on(table.userId, table.syncSeq),
     index('idx_calendar_events_user_external').on(
       table.userId,
@@ -630,6 +642,12 @@ export const notificationJobs = sqliteTable(
       table.scheduledForUtc,
     ),
     index('idx_notification_jobs_status_sched').on(table.status, table.scheduledForUtc),
+    index('idx_notification_jobs_user_kind_status_sent').on(
+      table.userId,
+      table.kind,
+      table.status,
+      table.sentAt,
+    ),
   ],
 );
 

@@ -1,4 +1,5 @@
 import { isSafeWebPushEndpoint } from '@cedar/domain';
+import { resolveAppEnv } from '../../middleware/security';
 
 const WEB_PUSH_FETCH_TIMEOUT_MS = 5_000;
 const TEXT_ENCODER = new TextEncoder();
@@ -7,6 +8,31 @@ const DEFAULT_TTL_SECONDS = 86_400;
 const DEFAULT_JWT_EXPIRY_SECONDS = 12 * 3_600;
 const MAX_JWT_EXPIRY_SECONDS = 24 * 3_600;
 const AES128GCM_RECORD_SIZE = 4_096;
+
+const PRODUCTION_WEB_PUSH_HOST_EXACT = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'push.services.mozilla.com',
+]);
+const PRODUCTION_WEB_PUSH_HOST_SUFFIXES = [
+  '.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.apple.com',
+  '.push.opera.com',
+] as const;
+
+/**
+ * Checks whether a push endpoint hostname belongs to an allowlisted production Web Push provider
+ * (`fcm.googleapis.com`, `android.googleapis.com`, `push.services.mozilla.com`, `*.push.services.mozilla.com`,
+ * `*.push.apple.com`, `*.notify.windows.com`, `*.push.opera.com`).
+ */
+export function isAllowedProductionPushHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.+$/, '');
+  if (PRODUCTION_WEB_PUSH_HOST_EXACT.has(normalized)) {
+    return true;
+  }
+  return PRODUCTION_WEB_PUSH_HOST_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+}
 
 export type WebPushUrgency = 'very-low' | 'low' | 'normal' | 'high';
 
@@ -29,6 +55,7 @@ export interface SendWebPushNotificationInput {
   vapidSubject: string;
   ttlSeconds?: number;
   urgency?: WebPushUrgency;
+  appEnv?: string;
   now?: Date;
   fetch?: typeof fetch;
 }
@@ -419,6 +446,18 @@ export async function sendWebPushNotification(
       gone: false,
       status: 0,
       error: 'Push endpoint must be a public HTTPS URL',
+    };
+  }
+
+  if (
+    resolveAppEnv(input.appEnv) !== 'development' &&
+    !isAllowedProductionPushHost(endpointUrl.hostname)
+  ) {
+    return {
+      ok: false,
+      gone: false,
+      status: 0,
+      error: 'Push endpoint host is not a supported Web Push provider',
     };
   }
 

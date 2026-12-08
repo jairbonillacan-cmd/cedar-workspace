@@ -159,6 +159,7 @@ export function createWebSyncTransport(apiClient: CedarApiClient): SyncTransport
     uploadAttachment: (url, data, headers) =>
       apiClient.attachments.uploadToPresignedUrl(url, data, headers),
     confirmAttachment: (id, input) => apiClient.attachments.confirm(id, input),
+    deleteAttachment: (id) => apiClient.attachments.remove(id),
   };
 }
 

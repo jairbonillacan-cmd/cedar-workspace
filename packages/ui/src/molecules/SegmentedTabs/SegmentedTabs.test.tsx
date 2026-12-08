@@ -167,4 +167,40 @@ describe('SegmentedTabs', () => {
     expect(todayTab).toHaveFocus();
     expect(todayTab).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('supports mode="radiogroup" with radio roles, aria-checked, and arrow navigation', () => {
+    function ControlledRadioGroup() {
+      const [value, setValue] = useState<'today' | 'upcoming' | 'done'>('today');
+      return (
+        <SegmentedTabs
+          aria-label="Modo de color"
+          mode="radiogroup"
+          options={OPTIONS}
+          value={value}
+          onValueChange={setValue}
+        />
+      );
+    }
+
+    render(<ControlledRadioGroup />);
+
+    const group = screen.getByRole('radiogroup', { name: 'Modo de color' });
+    expect(group).toHaveAttribute('aria-orientation', 'horizontal');
+
+    const radios = screen.getAllByRole('radio');
+    expect(radios).toHaveLength(3);
+    expect(radios[0]).toHaveAttribute('aria-checked', 'true');
+    expect(radios[0]).not.toHaveAttribute('aria-selected');
+    expect(radios[0]).not.toHaveAttribute('aria-controls');
+    expect(radios[1]).toHaveAttribute('aria-checked', 'false');
+
+    radios[0]?.focus();
+    fireEvent.keyDown(radios[0] as HTMLElement, { key: 'ArrowDown' });
+    expect(radios[1]).toHaveFocus();
+    expect(radios[1]).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.keyDown(radios[1] as HTMLElement, { key: 'ArrowUp' });
+    expect(radios[0]).toHaveFocus();
+    expect(radios[0]).toHaveAttribute('aria-checked', 'true');
+  });
 });

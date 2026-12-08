@@ -17,7 +17,7 @@ import {
   signUploadToken,
   verifyUploadToken,
 } from '../src/modules/attachments';
-import { createNotesRoutes } from '../src/modules/notes';
+import { NotesError, createNotesRoutes, createNotesService } from '../src/modules/notes';
 
 interface StoredR2Entry {
   key: string;
@@ -1774,5 +1774,137 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
       expect(parsed.error).toBeUndefined();
     }
     vi.restoreAllMocks();
+  });
+
+  it('does not mutate user_sync_cursors, tags, or note_tags when NotesService.updateNote hits a concurrent 409 CONFLICT', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-note-lock', 'notelock@cedar.local');
+
+    const service = createNotesService({
+      d1: h.d1,
+      mediaBucket: h.r2.bucket,
+      now: () => new Date('2026-12-07T12:00:00.000Z'),
+    });
+
+    const created = await service.createNote('user-note-lock', {
+      title: 'Nota v1',
+      body: 'Cuerpo inicial',
+      tagSlugs: ['trabajo', 'importante'],
+    });
+    expect(created.version).toBe(1);
+    const seqBefore = created.syncSeq;
+
+    // Simulate a concurrent write advancing version from 1 -> 2 right before our batch executes
+    // (using the exact same frozen timestamp to prove clock ties cannot bypass the guard!).
+    const originalBatch = h.d1.batch.bind(h.d1);
+    let injectedRace = false;
+    vi.spyOn(h.d1, 'batch').mockImplementation(async (statements) => {
+      if (!injectedRace) {
+        injectedRace = true;
+        h.d1.sqlite
+          .prepare('UPDATE notes SET version = version + 1, updated_at = ? WHERE id = ?')
+          .run('2026-12-07T12:00:00.000Z', created.id);
+      }
+      return originalBatch(statements);
+    });
+
+    await expect(
+      service.updateNote('user-note-lock', created.id, {
+        title: 'Stale title',
+        body: 'Stale body',
+        tagSlugs: ['etiqueta-obsoleta'],
+        expectedVersion: 1,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof NotesError && err.status === 409 && err.code === 'CONFLICT',
+    );
+
+    // Cursor was NOT bumped
+    const cursorRow = await h.d1
+      .prepare('SELECT current_seq FROM user_sync_cursors WHERE user_id = ?')
+      .bind('user-note-lock')
+      .first<{ current_seq: number }>();
+    expect(Number(cursorRow?.current_seq)).toBe(seqBefore);
+
+    // Original tags are intact and the stale tag was never inserted
+    const fetched = await service.getNoteById('user-note-lock', created.id);
+    expect(fetched?.tagSlugs).toEqual(['importante', 'trabajo']);
+
+    const staleTag = await h.d1
+      .prepare('SELECT id FROM tags WHERE user_id = ? AND slug = ?')
+      .bind('user-note-lock', 'etiqueta-obsoleta')
+      .first();
+    expect(staleTag).toBeNull();
+  });
+
+  it('dispatches live SYNC_HINT via USER_HUB on POST, PATCH, and DELETE /v1/notes', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-note-hint', 'notehint@cedar.local');
+
+    const notifySyncHint = vi.fn(async (seq: number, _entityType?: string) => ({
+      delivered: 1,
+      seq,
+    }));
+    const getByName = vi.fn(() => ({ notifySyncHint }));
+    const envWithHub: AppEnv = {
+      ...h.env,
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    };
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const createRes = await h.app.fetch(
+      new Request('https://api.cedar.local/v1/notes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-note-hint' },
+        body: JSON.stringify({ title: 'Live note', body: 'Hello' }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(createRes.status).toBe(201);
+    const created = NoteSchema.parse(await createRes.json());
+    await Promise.all(waitUntilPromises);
+    expect(getByName).toHaveBeenCalledWith('user-note-hint');
+    expect(notifySyncHint).toHaveBeenCalledWith(created.syncSeq, 'note');
+
+    notifySyncHint.mockClear();
+    waitUntilPromises.length = 0;
+
+    const patchRes = await h.app.fetch(
+      new Request(`https://api.cedar.local/v1/notes/${created.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-note-hint' },
+        body: JSON.stringify({ body: 'Updated' }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(patchRes.status).toBe(200);
+    const updated = NoteSchema.parse(await patchRes.json());
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(updated.syncSeq, 'note');
+
+    notifySyncHint.mockClear();
+    waitUntilPromises.length = 0;
+
+    const delRes = await h.app.fetch(
+      new Request(`https://api.cedar.local/v1/notes/${created.id}`, {
+        method: 'DELETE',
+        headers: { 'x-test-user-id': 'user-note-hint' },
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(delRes.status).toBe(200);
+    const deleted = (await delRes.json()) as { deleted: boolean; syncSeq: number };
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(deleted.syncSeq, 'note');
   });
 });

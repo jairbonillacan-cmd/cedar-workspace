@@ -9,6 +9,7 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
+import { HUB_SESSION_EXPIRES_AT_HEADER } from '../src/lib/sync-hint';
 import { createSyncRoutes, createSyncService } from '../src/modules/sync';
 
 vi.mock('cloudflare:workers', () => {
@@ -69,12 +70,15 @@ function createMockUserHubBinding(): MockHubBindingResult {
   };
 }
 
-function createMountedSyncApp(userId: string | null) {
+function createMountedSyncApp(userId: string | null, sessionExpiresAt?: string) {
   const app = new Hono<AppContextEnv>();
   app.use('*', async (c, next) => {
     c.set('requestId', 'req-sync-test');
     if (userId !== null) {
       c.set('userId', userId);
+    }
+    if (sessionExpiresAt !== undefined) {
+      c.set('sessionExpiresAt', sessionExpiresAt);
     }
     await next();
   });
@@ -97,6 +101,7 @@ interface MockHubWebSocket {
   send(data: string | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
   serializeAttachment(attachment: unknown): void;
+  deserializeAttachment(): unknown;
   attachment: unknown;
 }
 
@@ -117,6 +122,9 @@ function createMockHubSocket(shouldThrowOnSend = false): MockHubWebSocket {
     },
     serializeAttachment(attachment: unknown) {
       socket.attachment = attachment;
+    },
+    deserializeAttachment() {
+      return socket.attachment;
     },
   };
   return socket;
@@ -1372,5 +1380,555 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
       body: 'Nota restaurada explícitamente',
       version: 4,
     });
+  });
+
+  it('never drops co-sequenced entities across /v1/sync/pull page boundaries (trim-back and full-boundary top-up)', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-ties', 'ties@cedar.local');
+
+    const nowIso = '2026-12-07T12:00:00.000Z';
+    // Seed: seq=1 (note-1), seq=2 (task-1 + 4 subtasks sharing seq=2), seq=3 (note-2)
+    await d1.batch([
+      d1
+        .prepare(
+          `INSERT INTO notes (id, user_id, title, body, capture_type, ai_enabled, ai_status, pinned, archived, version, sync_seq, created_at, updated_at, deleted_at)
+           VALUES ('note-1', 'user-ties', 'N1', 'B1', 'text', 0, 'none', 0, 0, 1, 1, ?, ?, NULL)`,
+        )
+        .bind(nowIso, nowIso),
+      d1
+        .prepare(
+          `INSERT INTO tasks (id, user_id, title, status, priority, sort_order, version, sync_seq, created_at, updated_at, deleted_at)
+           VALUES ('task-1', 'user-ties', 'T1', 'todo', 'medium', 0, 1, 2, ?, ?, NULL)`,
+        )
+        .bind(nowIso, nowIso),
+      d1
+        .prepare(
+          `INSERT INTO subtasks (id, task_id, user_id, title, completed, sort_order, version, sync_seq, created_at, updated_at, deleted_at)
+           VALUES
+             ('sub-1', 'task-1', 'user-ties', 'S1', 0, 0, 1, 2, ?, ?, NULL),
+             ('sub-2', 'task-1', 'user-ties', 'S2', 0, 1, 1, 2, ?, ?, NULL),
+             ('sub-3', 'task-1', 'user-ties', 'S3', 0, 2, 1, 2, ?, ?, NULL),
+             ('sub-4', 'task-1', 'user-ties', 'S4', 0, 3, 1, 2, ?, ?, NULL)`,
+        )
+        .bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
+      d1
+        .prepare(
+          `INSERT INTO notes (id, user_id, title, body, capture_type, ai_enabled, ai_status, pinned, archived, version, sync_seq, created_at, updated_at, deleted_at)
+           VALUES ('note-2', 'user-ties', 'N2', 'B2', 'text', 0, 'none', 0, 0, 1, 3, ?, ?, NULL)`,
+        )
+        .bind(nowIso, nowIso),
+    ]);
+
+    const service = createSyncService(d1);
+
+    // Page 1 (limit=2): would split seq=2 across boundary, so trims back to seq=1
+    const page1 = await service.pullChanges('user-ties', { cursor: 0, limit: 2 });
+    expect(SyncPullResponseSchema.safeParse(page1).success).toBe(true);
+    expect(page1.changes.map((c) => [c.syncSeq, c.entityId])).toEqual([[1, 'note-1']]);
+    expect(page1.nextCursor).toBe(1);
+    expect(page1.hasMore).toBe(true);
+
+    // Page 2 (limit=2, cursor=1): all rows start at seq=2 (5 rows total across tasks + 4 subtasks,
+    // exceeding fetchLimit=3 in subtasks) -> top-up returns ALL 5 rows at seq=2 with zero drops!
+    const page2 = await service.pullChanges('user-ties', { cursor: page1.nextCursor, limit: 2 });
+    expect(SyncPullResponseSchema.safeParse(page2).success).toBe(true);
+    expect(page2.changes.map((c) => c.entityId).sort()).toEqual([
+      'sub-1',
+      'sub-2',
+      'sub-3',
+      'sub-4',
+      'task-1',
+    ]);
+    expect(page2.nextCursor).toBe(2);
+    expect(page2.hasMore).toBe(true);
+
+    // Page 3 (limit=2, cursor=2): finishes cleanly with note-2 and hasMore=false
+    const page3 = await service.pullChanges('user-ties', { cursor: page2.nextCursor, limit: 2 });
+    expect(page3.changes.map((c) => [c.syncSeq, c.entityId])).toEqual([[3, 'note-2']]);
+    expect(page3.nextCursor).toBe(3);
+    expect(page3.hasMore).toBe(false);
+  });
+
+  it('handles concurrent push PK races on sync_mutations_log atomically without 500s or double writes', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-race', 'race@cedar.local');
+
+    const service = createSyncService(d1, {
+      now: () => new Date('2026-12-07T12:00:00.000Z'),
+    });
+
+    // Inject a concurrent winner right before the loser's d1.batch() executes
+    // (simulating two simultaneous requests both passing the initial lookupMutationLog check).
+    const originalBatch = d1.batch.bind(d1);
+    let injectedWinner = false;
+    vi.spyOn(d1, 'batch').mockImplementation(async (statements) => {
+      if (!injectedWinner) {
+        injectedWinner = true;
+        // Winner commits seq=1, note version=1, and sync_mutations_log entry for mut-race-1
+        d1.sqlite
+          .prepare(
+            `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+             VALUES ('user-race', 1, '2026-12-07T12:00:00.000Z')`,
+          )
+          .run();
+        d1.sqlite
+          .prepare(
+            `INSERT INTO notes (id, user_id, title, body, capture_type, ai_enabled, ai_status, pinned, archived, version, sync_seq, created_at, updated_at, deleted_at)
+             VALUES ('note-race', 'user-race', 'Winner', 'Winner body', 'text', 0, 'none', 0, 0, 1, 1, '2026-12-07T12:00:00.000Z', '2026-12-07T12:00:00.000Z', NULL)`,
+          )
+          .run();
+        d1.sqlite
+          .prepare(
+            `INSERT INTO sync_mutations_log (user_id, mutation_id, client_id, entity_type, entity_id, op, status, result_version, sync_seq, processed_at)
+             VALUES ('user-race', 'mut-race-1', 'c1', 'note', 'note-race', 'upsert', 'applied', 1, 1, '2026-12-07T12:00:00.000Z')`,
+          )
+          .run();
+      }
+      return originalBatch(statements);
+    });
+
+    const loserResp = await service.pushMutations('user-race', {
+      clientId: 'c1',
+      mutations: [
+        {
+          mutationId: 'mut-race-1',
+          entityType: 'note',
+          entityId: 'note-race',
+          op: 'upsert',
+          payload: { title: 'Loser', body: 'Should roll back' },
+          clientUpdatedAt: '2026-12-07T12:00:00.000Z',
+        },
+      ],
+    });
+
+    expect(SyncPushResponseSchema.safeParse(loserResp).success).toBe(true);
+    expect(loserResp.serverSeq).toBe(1);
+    expect(loserResp.results).toEqual([
+      {
+        mutationId: 'mut-race-1',
+        entityType: 'note',
+        entityId: 'note-race',
+        status: 'duplicate',
+        serverVersion: 1,
+        syncSeq: 1,
+      },
+    ]);
+
+    // Cursor stayed at 1 (rolled back!) and Winner note is untouched
+    const cursorRow = await d1
+      .prepare('SELECT current_seq FROM user_sync_cursors WHERE user_id = ?')
+      .bind('user-race')
+      .first<{ current_seq: number }>();
+    expect(Number(cursorRow?.current_seq)).toBe(1);
+
+    const noteRow = await d1
+      .prepare('SELECT title, body, version FROM notes WHERE id = ?')
+      .bind('note-race')
+      .first<{ title: string; body: string; version: number }>();
+    expect(noteRow).toEqual({ title: 'Winner', body: 'Winner body', version: 1 });
+  });
+
+  it('protects tombstones across task, subtask, calendar_event, and in_mind, strips server-managed calendar fields, and validates endAt > startAt', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-tomb', 'tomb@cedar.local');
+
+    let currentIso = '2026-12-07T12:00:00.000Z';
+    const service = createSyncService(d1, { now: () => new Date(currentIso) });
+
+    // 1. Create task, subtask, calendar_event (with tampered server fields), and in_mind
+    const createResp = await service.pushMutations('user-tomb', {
+      mutations: [
+        {
+          mutationId: 'm-t-1',
+          entityType: 'task',
+          entityId: 't-1',
+          op: 'upsert',
+          payload: { title: 'Task 1' },
+          clientUpdatedAt: '2026-12-07T12:00:00.000Z',
+        },
+        {
+          mutationId: 'm-s-1',
+          entityType: 'subtask',
+          entityId: 's-1',
+          op: 'upsert',
+          payload: { taskId: 't-1', title: 'Sub 1' },
+          clientUpdatedAt: '2026-12-07T12:00:00.000Z',
+        },
+        {
+          mutationId: 'm-e-1',
+          entityType: 'calendar_event',
+          entityId: 'e-1',
+          op: 'upsert',
+          payload: {
+            title: 'Event 1',
+            startAt: '2026-12-08T10:00:00.000Z',
+            endAt: '2026-12-08T11:00:00.000Z',
+            providerId: 'google',
+            externalCalendarId: 'spoofed-cal',
+            externalEventId: 'spoofed-evt',
+            externalEtag: '"spoofed-etag"',
+            syncStatus: 'synced',
+          },
+          clientUpdatedAt: '2026-12-07T12:00:00.000Z',
+        },
+        {
+          mutationId: 'm-i-1',
+          entityType: 'in_mind',
+          entityId: 'i-1',
+          op: 'upsert',
+          payload: { title: 'Mind 1' },
+          clientUpdatedAt: '2026-12-07T12:00:00.000Z',
+        },
+      ],
+    });
+    expect(createResp.results.every((r) => r.status === 'applied')).toBe(true);
+
+    // Server-managed Google Calendar columns MUST be stripped on create
+    const createdEvent = await d1
+      .prepare(
+        `SELECT sync_status, provider_id, external_calendar_id, external_event_id, external_etag
+         FROM calendar_events WHERE id = 'e-1'`,
+      )
+      .first<{
+        sync_status: string;
+        provider_id: string | null;
+        external_calendar_id: string | null;
+        external_event_id: string | null;
+        external_etag: string | null;
+      }>();
+    expect(createdEvent).toEqual({
+      sync_status: 'local_only',
+      provider_id: null,
+      external_calendar_id: null,
+      external_event_id: null,
+      external_etag: null,
+    });
+
+    // Simulate server setting Google sync metadata, then verify client update cannot overwrite it
+    await d1
+      .prepare(
+        `UPDATE calendar_events
+         SET sync_status = 'synced', provider_id = 'google', external_calendar_id = 'primary',
+             external_event_id = 'g-real-1', external_etag = '"etag-real"'
+         WHERE id = 'e-1'`,
+      )
+      .run();
+
+    const updateEvtResp = await service.pushMutations('user-tomb', {
+      mutations: [
+        {
+          mutationId: 'm-e-tamper',
+          entityType: 'calendar_event',
+          entityId: 'e-1',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: {
+            title: 'Event 1 renamed',
+            providerId: null,
+            externalCalendarId: 'evil-cal',
+            externalEventId: 'evil-evt',
+            externalEtag: '"evil-etag"',
+            syncStatus: 'local_only',
+          },
+          clientUpdatedAt: '2026-12-07T12:01:00.000Z',
+        },
+        {
+          mutationId: 'm-e-bad-create',
+          entityType: 'calendar_event',
+          entityId: 'e-bad-1',
+          op: 'upsert',
+          payload: {
+            title: 'Invalid range',
+            startAt: '2026-12-08T12:00:00.000Z',
+            endAt: '2026-12-08T12:00:00.000Z',
+          },
+          clientUpdatedAt: '2026-12-07T12:01:00.000Z',
+        },
+        {
+          mutationId: 'm-e-bad-update',
+          entityType: 'calendar_event',
+          entityId: 'e-1',
+          op: 'upsert',
+          payload: {
+            endAt: '2026-12-08T09:00:00.000Z',
+          },
+          clientUpdatedAt: '2026-12-07T12:01:00.000Z',
+        },
+      ],
+    });
+    expect(updateEvtResp.results[0]?.status).toBe('applied');
+    expect(updateEvtResp.results[1]).toMatchObject({
+      status: 'rejected',
+      errorCode: 'VALIDATION_ERROR',
+    });
+    expect(updateEvtResp.results[2]).toMatchObject({
+      status: 'rejected',
+      errorCode: 'VALIDATION_ERROR',
+    });
+
+    const afterTamperEvent = await d1
+      .prepare(
+        `SELECT title, sync_status, provider_id, external_calendar_id, external_event_id, external_etag
+         FROM calendar_events WHERE id = 'e-1'`,
+      )
+      .first<{
+        title: string;
+        sync_status: string;
+        provider_id: string | null;
+        external_calendar_id: string | null;
+        external_event_id: string | null;
+        external_etag: string | null;
+      }>();
+    expect(afterTamperEvent).toEqual({
+      title: 'Event 1 renamed',
+      sync_status: 'synced',
+      provider_id: 'google',
+      external_calendar_id: 'primary',
+      external_event_id: 'g-real-1',
+      external_etag: '"etag-real"',
+    });
+
+    // 2. Soft-delete all 4 entity types at 12:05
+    currentIso = '2026-12-07T12:05:00.000Z';
+    const delResp = await service.pushMutations('user-tomb', {
+      mutations: [
+        {
+          mutationId: 'm-del-t',
+          entityType: 'task',
+          entityId: 't-1',
+          op: 'delete',
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-del-s',
+          entityType: 'subtask',
+          entityId: 's-1',
+          op: 'delete',
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-del-e',
+          entityType: 'calendar_event',
+          entityId: 'e-1',
+          op: 'delete',
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-del-i',
+          entityType: 'in_mind',
+          entityId: 'i-1',
+          op: 'delete',
+          clientUpdatedAt: currentIso,
+        },
+      ],
+    });
+    expect(delResp.results.every((r) => r.status === 'applied')).toBe(true);
+
+    // 3. Stale upserts (both stale baseVersion and older clientUpdatedAt) MUST NOT resurrect any of the 4!
+    currentIso = '2026-12-07T12:06:00.000Z';
+    const staleResp = await service.pushMutations('user-tomb', {
+      mutations: [
+        {
+          mutationId: 'm-stale-t',
+          entityType: 'task',
+          entityId: 't-1',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { title: 'Zombie Task' },
+          clientUpdatedAt: '2026-12-07T12:06:00.000Z',
+        },
+        {
+          mutationId: 'm-stale-s',
+          entityType: 'subtask',
+          entityId: 's-1',
+          op: 'upsert',
+          payload: { title: 'Zombie Subtask' },
+          clientUpdatedAt: '2026-12-07T12:04:00.000Z',
+        },
+        {
+          mutationId: 'm-stale-e',
+          entityType: 'calendar_event',
+          entityId: 'e-1',
+          op: 'upsert',
+          baseVersion: 2,
+          payload: { title: 'Zombie Event' },
+          clientUpdatedAt: '2026-12-07T12:06:00.000Z',
+        },
+        {
+          mutationId: 'm-stale-i',
+          entityType: 'in_mind',
+          entityId: 'i-1',
+          op: 'upsert',
+          payload: { title: 'Zombie InMind' },
+          clientUpdatedAt: '2026-12-07T12:04:00.000Z',
+        },
+      ],
+    });
+    expect(staleResp.results.map((r) => r.status)).toEqual([
+      'conflict_resolved',
+      'conflict_resolved',
+      'conflict_resolved',
+      'conflict_resolved',
+    ]);
+
+    const taskAfter = await d1
+      .prepare('SELECT deleted_at, title FROM tasks WHERE id = ?')
+      .bind('t-1')
+      .first<{ deleted_at: string | null; title: string }>();
+    const subtaskAfter = await d1
+      .prepare('SELECT deleted_at, title FROM subtasks WHERE id = ?')
+      .bind('s-1')
+      .first<{ deleted_at: string | null; title: string }>();
+    const eventAfter = await d1
+      .prepare('SELECT deleted_at, title FROM calendar_events WHERE id = ?')
+      .bind('e-1')
+      .first<{ deleted_at: string | null; title: string }>();
+    const inMindAfter = await d1
+      .prepare('SELECT deleted_at, title FROM in_mind_items WHERE id = ?')
+      .bind('i-1')
+      .first<{ deleted_at: string | null; title: string }>();
+
+    expect(taskAfter?.deleted_at).toBe('2026-12-07T12:05:00.000Z');
+    expect(taskAfter?.title).toBe('Task 1');
+    expect(subtaskAfter?.deleted_at).toBe('2026-12-07T12:05:00.000Z');
+    expect(subtaskAfter?.title).toBe('Sub 1');
+    expect(eventAfter?.deleted_at).toBe('2026-12-07T12:05:00.000Z');
+    expect(eventAfter?.title).toBe('Event 1 renamed');
+    expect(inMindAfter?.deleted_at).toBe('2026-12-07T12:05:00.000Z');
+    expect(inMindAfter?.title).toBe('Mind 1');
+  });
+
+  it('propagates session expiresAt to UserHubDO (stripping spoofed headers) and auto-closes expired sockets on message, sync hint, and alarm', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-exp', 'exp@cedar.local');
+
+    // 1. /v1/sync/ws overwrites client-spoofed header with context sessionExpiresAt
+    const mockHub = createMockUserHubBinding();
+    const realExpiresAt = new Date(Date.now() + 600_000).toISOString();
+    const app = createMountedSyncApp('user-exp', realExpiresAt);
+    const env = {
+      DB: d1,
+      USER_HUB: mockHub.binding,
+      APP_ENV: 'production',
+      WEB_URL: 'https://app.cedar.local',
+    } as unknown as AppEnv;
+
+    const wsRes = await app.fetch(
+      new Request('https://api.cedar.local/v1/sync/ws?clientId=tab-exp', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://app.cedar.local',
+          [HUB_SESSION_EXPIRES_AT_HEADER]: '2099-01-01T00:00:00.000Z',
+        },
+      }),
+      env,
+    );
+    expect(wsRes.status).toBe(200);
+    const forwardedReq = mockHub.fetch.mock.calls[0]?.[0] as Request;
+    expect(forwardedReq.headers.get(HUB_SESSION_EXPIRES_AT_HEADER)).toBe(realExpiresAt);
+
+    // 2. UserHubDO.fetch stores expiresAt in attachment and rejects already-expired upgrades with 401
+    const harness = createMockUserHubDO();
+    openSqlites.push(harness.sqlite);
+    await harness.ready;
+
+    const expiredUpgrade = await harness.hub.fetch(
+      new Request('https://api.cedar.local/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          [HUB_SESSION_EXPIRES_AT_HEADER]: new Date(Date.now() - 10_000).toISOString(),
+        },
+      }),
+    );
+    expect(expiredUpgrade.status).toBe(401);
+
+    const originalWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    const originalResponse = globalThis.Response;
+    class MockWebSocketPair {
+      0: MockHubWebSocket;
+      1: MockHubWebSocket;
+      constructor() {
+        this[0] = createMockHubSocket(false);
+        this[1] = createMockHubSocket(false);
+      }
+    }
+    class MockUpgradeResponse {
+      readonly status: number;
+      readonly webSocket: unknown;
+      constructor(_body: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        this.status = init?.status ?? 200;
+        this.webSocket = init?.webSocket;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).WebSocketPair = MockWebSocketPair;
+    (globalThis as Record<string, unknown>).Response = MockUpgradeResponse;
+    try {
+      const validUpgrade = await harness.hub.fetch(
+        new Request('https://api.cedar.local/ws?clientId=tab-exp', {
+          headers: {
+            Upgrade: 'websocket',
+            [HUB_SESSION_EXPIRES_AT_HEADER]: realExpiresAt,
+          },
+        }),
+      );
+      expect(validUpgrade.status).toBe(101);
+      expect(harness.sockets[0]?.attachment).toMatchObject({
+        clientId: 'tab-exp',
+        expiresAt: realExpiresAt,
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = originalWebSocketPair;
+      (globalThis as Record<string, unknown>).Response = originalResponse;
+    }
+
+    // 3. Auto-close expired sockets during webSocketMessage, notifySyncHint, and alarm
+    const pastIso = new Date(Date.now() - 1_000).toISOString();
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+
+    const expiredMsgSocket = createMockHubSocket(false);
+    expiredMsgSocket.serializeAttachment({
+      connectedAt: pastIso,
+      clientId: 'c-msg',
+      expiresAt: pastIso,
+    });
+    await harness.hub.webSocketMessage(expiredMsgSocket as unknown as WebSocket, 'ping');
+    expect(expiredMsgSocket.closedWith).toEqual({ code: 4401, reason: 'Session expired' });
+    expect(expiredMsgSocket.sent).toHaveLength(0);
+
+    const expiredHintSocket = createMockHubSocket(false);
+    expiredHintSocket.serializeAttachment({
+      connectedAt: pastIso,
+      clientId: 'c-hint',
+      expiresAt: pastIso,
+    });
+    const liveHintSocket = createMockHubSocket(false);
+    liveHintSocket.serializeAttachment({
+      connectedAt: pastIso,
+      clientId: 'c-live',
+      expiresAt: futureIso,
+    });
+    harness.sockets.length = 0;
+    harness.sockets.push(expiredHintSocket, liveHintSocket);
+
+    const hintDelivery = await harness.hub.notifySyncHint(9, 'note');
+    expect(hintDelivery).toEqual({ delivered: 1, seq: 9 });
+    expect(expiredHintSocket.closedWith).toEqual({ code: 4401, reason: 'Session expired' });
+    expect(expiredHintSocket.sent).toHaveLength(0);
+    expect(liveHintSocket.closedWith).toBeNull();
+    expect(liveHintSocket.sent).toHaveLength(1);
+
+    const expiredAlarmSocket = createMockHubSocket(false);
+    expiredAlarmSocket.serializeAttachment({
+      connectedAt: pastIso,
+      clientId: 'c-alarm',
+      expiresAt: pastIso,
+    });
+    harness.sockets.length = 0;
+    harness.sockets.push(expiredAlarmSocket, liveHintSocket);
+
+    await harness.hub.alarm();
+    expect(expiredAlarmSocket.closedWith).toEqual({ code: 4401, reason: 'Session expired' });
+    expect(liveHintSocket.closedWith).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import type {
   ApiTask,
   CreateTaskInput,
+  ListTasksParams,
   Subtask,
   TaskStatus,
   UpdateTaskPatch,
@@ -88,6 +89,7 @@ export interface UseWorkspaceTasksResult {
 
 const TASKS_STORAGE_PREFIX = 'cedar-workspace-tasks-v1';
 const TASKS_SYNC_EVENT = 'cedar-workspace-tasks-updated';
+const MAX_TASK_HYDRATION_PAGES = 20;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_24_PATTERN = /^(\d{1,2}):(\d{2})$/;
 
@@ -142,6 +144,21 @@ function resolveDisplayLocale(): 'es' | 'en' {
     return 'en';
   }
   return 'es';
+}
+
+const shortDueDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getShortDueDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
+  const tag = locale === 'en' ? 'en-US' : 'es-MX';
+  let formatter = shortDueDateFormatters.get(tag);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(tag, {
+      day: 'numeric',
+      month: 'short',
+    });
+    shortDueDateFormatters.set(tag, formatter);
+  }
+  return formatter;
 }
 
 function formatLocalDateIso(date: Date): string {
@@ -340,12 +357,7 @@ function formatDueAtToWorkspace(
   } else if (date.getFullYear() !== now.getFullYear()) {
     dueLabel = dateIso;
   } else {
-    dueLabel = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      day: 'numeric',
-      month: 'short',
-    })
-      .format(date)
-      .replace(/\.$/, '');
+    dueLabel = getShortDueDateFormatter(locale).format(date).replace(/\.$/, '');
   }
 
   const hours = date.getHours();
@@ -706,23 +718,45 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       const requestEpoch = mutationEpochRef.current;
 
       try {
-        const response = await apiClient.tasks.list({ includeArchived: true, limit: 100 });
-        if (
-          isCancelled?.() ||
-          !mountedRef.current ||
-          activeUserIdRef.current !== targetUserId ||
-          !isRemoteEnabledRef.current
-        ) {
-          return;
-        }
-        if (mutationEpochRef.current !== requestEpoch) {
-          return;
+        const collectedTasks: ApiTask[] = [];
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+
+        for (let page = 0; page < MAX_TASK_HYDRATION_PAGES; page += 1) {
+          const listParams: ListTasksParams & { readonly cursor?: string } =
+            cursor !== undefined
+              ? { includeArchived: true, limit: 100, cursor }
+              : { includeArchived: true, limit: 100 };
+          const response = await apiClient.tasks.list(listParams);
+          if (
+            isCancelled?.() ||
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          if (mutationEpochRef.current !== requestEpoch) {
+            return;
+          }
+
+          collectedTasks.push(...response.tasks);
+
+          const nextCursor =
+            typeof response.nextCursor === 'string' && response.nextCursor.trim().length > 0
+              ? response.nextCursor
+              : undefined;
+          if (!nextCursor || seenCursors.has(nextCursor)) {
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
         }
 
         const localById = new Map(
           readStoredWorkspaceTasks(targetUserId).map((item) => [item.id, item] as const),
         );
-        const mapped = response.tasks
+        const mapped = collectedTasks
           .filter((task) => task.deletedAt === null)
           .map((task) => {
             taskVersionsRef.current.set(task.id, task.version);
@@ -731,7 +765,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         const deduped = dedupeTasks(mapped);
         tasksCacheRef.current.set(targetUserId, deduped);
         setAllTasks(deduped);
-        writeStoredWorkspaceTasks(targetUserId, deduped);
+        writeStoredWorkspaceTasks(targetUserId, deduped, instanceIdRef.current);
       } catch {
         // Keep optimistic/cached local tasks intact when offline or unreachable.
       }
@@ -1036,31 +1070,47 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       const apiPatch: UpdateTaskPatch = {
         clientUpdatedAt: now,
       };
+      let hasServerPatchField = false;
 
       if (patch.title !== undefined) {
         apiPatch.title = resolvedUpdatedTask.title;
+        hasServerPatchField = true;
       }
       if (patch.description !== undefined) {
         apiPatch.description = resolvedUpdatedTask.description ?? null;
+        hasServerPatchField = true;
       }
       if (patch.notes !== undefined) {
         apiPatch.embeddedNote = resolvedUpdatedTask.notes ?? null;
+        hasServerPatchField = true;
       }
       if (patch.status !== undefined) {
         apiPatch.status = mapWorkspaceStatusToApi(resolvedUpdatedTask.status);
         apiPatch.completedAt = resolvedUpdatedTask.status === 'done' ? now : null;
+        hasServerPatchField = true;
       }
-      if (patch.priority !== undefined && resolvedUpdatedTask.priority) {
+      // Task API & D1 schema enforce non-null enum priority ('low' | 'medium' | 'high') and omit `tag`.
+      // Only send schema-supported priority values; clearing priority to null stays local without being reverted.
+      if (patch.priority !== undefined && resolvedUpdatedTask.priority !== null) {
         apiPatch.priority = resolvedUpdatedTask.priority;
+        hasServerPatchField = true;
       }
       if (patch.dueLabel !== undefined || patch.dueTime !== undefined) {
         apiPatch.dueAt = parseWorkspaceDueToIso(
           resolvedUpdatedTask.dueLabel,
           resolvedUpdatedTask.dueTime,
         );
+        hasServerPatchField = true;
       }
       if (patch.archived !== undefined) {
         apiPatch.archived = Boolean(resolvedUpdatedTask.archived);
+        hasServerPatchField = true;
+      }
+
+      const clearedPriorityLocally = patch.priority === null;
+      const existingPending = pendingPatchTimersRef.current.get(taskId);
+      if (!hasServerPatchField && !existingPending) {
+        return;
       }
 
       const isTextOnlyPatch =
@@ -1073,7 +1123,6 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         patch.dueTime === undefined &&
         patch.archived === undefined;
 
-      const existingPending = pendingPatchTimersRef.current.get(taskId);
       const mergedPatch: UpdateTaskPatch = existingPending
         ? { ...existingPending.apiPatch, ...apiPatch }
         : apiPatch;
@@ -1115,7 +1164,8 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
               if (item.updatedAt !== now) {
                 return item;
               }
-              return mapApiTaskToWorkspace(serverTask, item);
+              const mapped = mapApiTaskToWorkspace(serverTask, item);
+              return clearedPriorityLocally ? { ...mapped, priority: null } : mapped;
             }),
           );
         })

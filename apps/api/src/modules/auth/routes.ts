@@ -1,6 +1,7 @@
 import type { ApiErrorResponse } from '@cedar/domain';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import type { AppContextEnv } from '../../env';
+import { safeWaitUntil } from '../../lib/sync-hint';
 import { createAuth } from './better-auth';
 import { createInMemoryRateLimiter, getClientIp } from './rate-limit';
 import { type TurnstileFetch, verifyTurnstile } from './turnstile';
@@ -61,9 +62,49 @@ async function extractTurnstileToken(request: Request): Promise<string | null> {
   }
 }
 
+const SIGN_OUT_PATHS = ['/sign-out', '/api/auth/sign-out'] as const;
+
 async function forwardToBetterAuth(c: Context<AppContextEnv>): Promise<Response> {
   const auth = createAuth(c.env);
   return auth.handler(c.req.raw);
+}
+
+async function handleSignOut(c: Context<AppContextEnv>): Promise<Response> {
+  const auth = createAuth(c.env);
+  let userIdToDisconnect: string | null = null;
+  try {
+    const sessionData = await auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
+    userIdToDisconnect = sessionData?.user?.id ?? null;
+  } catch {
+    userIdToDisconnect = null;
+  }
+
+  const response = await auth.handler(c.req.raw);
+
+  if (response.ok && userIdToDisconnect !== null && c.env.USER_HUB !== undefined) {
+    const userId = userIdToDisconnect;
+    safeWaitUntil(
+      c,
+      (async () => {
+        try {
+          const hub = c.env.USER_HUB;
+          if (!hub || typeof hub.getByName !== 'function') {
+            return;
+          }
+          const stub = hub.getByName(userId);
+          if (stub && typeof stub.closeWebSockets === 'function') {
+            await stub.closeWebSockets('Signed out', 4401);
+          }
+        } catch {
+          // Best-effort live socket teardown on sign-out.
+        }
+      })(),
+    );
+  }
+
+  return response;
 }
 
 /**
@@ -115,6 +156,10 @@ export function createAuthRoutes(options: AuthRoutesOptions = {}): Hono<AppConte
 
   for (const path of TURNSTILE_AUTH_PATHS) {
     app.post(path, requireTurnstile, forwardToBetterAuth);
+  }
+
+  for (const path of SIGN_OUT_PATHS) {
+    app.post(path, handleSignOut);
   }
 
   app.all('*', forwardToBetterAuth);

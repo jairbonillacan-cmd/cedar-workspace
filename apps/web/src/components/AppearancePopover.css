@@ -1,6 +1,6 @@
 @layer components {
   .cedar-appearance {
-    width: min(24.5rem, calc(100vw - var(--space-6)));
+    width: min(24.5rem, calc(100vw - var(--space-8)));
     max-height: min(92dvh, 49rem);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -235,6 +235,12 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+  }
+
+  @media (max-width: 767px) {
+    .cedar-appearance__section--desktop-only {
+      display: none;
+    }
   }
 
   .cedar-appearance__section-label {

@@ -24,15 +24,62 @@ import type {
   QueuedMutation,
   SaveNoteLocalInput,
   SaveNoteLocalResult,
+  SyncCompletedBroadcastMessage,
   SyncEngine,
   SyncEngineState,
   SyncListener,
   SyncSnapshot,
+  SyncStorageAdapter,
 } from './types';
 
 const DEFAULT_BATCH_SIZE = 50;
 const MAX_BATCH_SIZE = 100;
 const DEFAULT_SYNC_HINT_DEBOUNCE_MS = 150;
+const CROSS_TAB_LOCK_PREFIX = 'cedar-sync:';
+
+const storageFallbackLockNames = new WeakMap<SyncStorageAdapter, string>();
+let fallbackStorageLockCounter = 0;
+
+function resolveLockName(storage: SyncStorageAdapter, explicitLockName?: string): string {
+  const trimmed = explicitLockName?.trim();
+  if (trimmed !== undefined && trimmed.length > 0) {
+    return trimmed;
+  }
+  const storageDbName = storage.dbName?.trim();
+  if (storageDbName !== undefined && storageDbName.length > 0) {
+    return storageDbName;
+  }
+  const existing = storageFallbackLockNames.get(storage);
+  if (existing !== undefined) {
+    return existing;
+  }
+  fallbackStorageLockCounter += 1;
+  const assigned = `memory-${fallbackStorageLockCounter}`;
+  storageFallbackLockNames.set(storage, assigned);
+  return assigned;
+}
+
+function createSourceId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function isSyncCompletedMessage(data: unknown): data is SyncCompletedBroadcastMessage {
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const record = data as Record<string, unknown>;
+  return (
+    record.type === 'SYNC_COMPLETED' &&
+    typeof record.sourceId === 'string' &&
+    record.sourceId.length > 0 &&
+    typeof record.cursor === 'number' &&
+    Number.isFinite(record.cursor) &&
+    typeof record.syncedAt === 'string'
+  );
+}
 
 function defaultIsOnline(): boolean {
   if (
@@ -72,9 +119,11 @@ function isNotFoundSyncError(error: unknown, info: ExtractedSyncError): boolean 
   if (info.code === 'NOT_FOUND') {
     return true;
   }
-  return (
-    typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 404
-  );
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const record = error as { status?: unknown; response?: { status?: unknown } };
+  return record.status === 404 || record.response?.status === 404;
 }
 
 function isQuotaExceededStorageError(error: unknown): boolean {
@@ -187,6 +236,47 @@ function readAttachments(
   return parsed;
 }
 
+function filterAttachmentsNotQueuedForDelete(
+  attachments: NoteAttachment[] | undefined,
+  pendingDeleteIds: ReadonlySet<string>,
+): NoteAttachment[] | undefined {
+  if (attachments === undefined || pendingDeleteIds.size === 0) {
+    return attachments;
+  }
+  return attachments.filter((item) => !pendingDeleteIds.has(item.id));
+}
+
+function sanitizePullChangeForPendingAttachmentDeletes(
+  change: SyncPullChange,
+  pendingDeleteIds: ReadonlySet<string>,
+): SyncPullChange {
+  if (
+    pendingDeleteIds.size === 0 ||
+    change.entityType !== 'note' ||
+    change.data === null ||
+    !Array.isArray(change.data.attachments)
+  ) {
+    return change;
+  }
+  const filtered = change.data.attachments.filter((item) => {
+    if (typeof item !== 'object' || item === null) {
+      return true;
+    }
+    const id = (item as { id?: unknown }).id;
+    return typeof id !== 'string' || !pendingDeleteIds.has(id);
+  });
+  if (filtered.length === change.data.attachments.length) {
+    return change;
+  }
+  return {
+    ...change,
+    data: {
+      ...change.data,
+      attachments: filtered,
+    },
+  };
+}
+
 function materializeNoteFromPullChange(change: SyncPullChange, localNote: Note | null): Note {
   const data = change.data;
 
@@ -262,6 +352,9 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   const checkOnline = options.isOnline ?? defaultIsOnline;
   const now = options.now ?? defaultNow;
   const generateId = options.generateId ?? defaultGenerateId;
+  const lockName = resolveLockName(storage, options.lockName);
+  const crossTabChannelName = `${CROSS_TAB_LOCK_PREFIX}${lockName}`;
+  const sourceId = createSourceId();
 
   const listeners = new Set<SyncListener>();
   let initialized = false;
@@ -272,8 +365,11 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   let mutationWriteChain: Promise<void> = Promise.resolve();
   let attachmentEnqueueChain: Promise<void> = Promise.resolve();
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduledSyncTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingHintSeq = 0;
   const inFlightMutationIds = new Set<string>();
+  const cancelledUploadingAttachmentIds = new Set<string>();
+  let broadcastChannel: BroadcastChannel | null = null;
 
   let snapshot: SyncSnapshot = Object.freeze({
     state: checkOnline() ? 'idle' : 'offline',
@@ -323,10 +419,11 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   }
 
   async function refreshCountsAndCursor(): Promise<SyncSnapshot> {
-    const [cursor, mutations, attachments] = await Promise.all([
+    const [cursor, mutations, attachments, attachmentDeletes] = await Promise.all([
       storage.getCursor(),
       storage.listOutboxMutations(),
       storage.listOutboxAttachments(),
+      storage.listOutboxAttachmentDeletes(),
     ]);
     initialized = true;
     const { pendingMutationsCount, failedMutationsCount } = countMutations(mutations);
@@ -334,7 +431,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
       cursor,
       pendingMutationsCount,
       failedMutationsCount,
-      pendingAttachmentsCount: attachments.length,
+      pendingAttachmentsCount: attachments.length + attachmentDeletes.length,
     });
   }
 
@@ -345,10 +442,11 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   }
 
   async function initialize(): Promise<SyncSnapshot> {
-    const [cursor, mutations, attachments] = await Promise.all([
+    const [cursor, mutations, attachments, attachmentDeletes] = await Promise.all([
       storage.getCursor(),
       storage.listOutboxMutations(),
       storage.listOutboxAttachments(),
+      storage.listOutboxAttachmentDeletes(),
     ]);
     initialized = true;
     const { pendingMutationsCount, failedMutationsCount } = countMutations(mutations);
@@ -368,8 +466,105 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
       cursor,
       pendingMutationsCount,
       failedMutationsCount,
-      pendingAttachmentsCount: attachments.length,
+      pendingAttachmentsCount: attachments.length + attachmentDeletes.length,
     });
+  }
+
+  function postSyncCompletedBroadcast(cursor: number, syncedAt: string): void {
+    if (disposed || broadcastChannel === null) {
+      return;
+    }
+    const message: SyncCompletedBroadcastMessage = {
+      type: 'SYNC_COMPLETED',
+      sourceId,
+      cursor,
+      syncedAt,
+    };
+    try {
+      broadcastChannel.postMessage(message);
+    } catch {
+      // Ignore postMessage failures on closed or restricted channels.
+    }
+  }
+
+  async function handlePeerSyncCompleted(message: SyncCompletedBroadcastMessage): Promise<void> {
+    if (disposed || message.sourceId === sourceId) {
+      return;
+    }
+    try {
+      const [storageCursor, mutations, attachments, attachmentDeletes] = await Promise.all([
+        storage.getCursor(),
+        storage.listOutboxMutations(),
+        storage.listOutboxAttachments(),
+        storage.listOutboxAttachmentDeletes(),
+      ]);
+      if (disposed) {
+        return;
+      }
+      initialized = true;
+      const { pendingMutationsCount, failedMutationsCount } = countMutations(mutations);
+      const pendingAttachmentsCount = attachments.length + attachmentDeletes.length;
+      const hasQuotaBlocked = attachments.some((item) => item.status === 'quota_blocked');
+      const hasFailedAttachment = attachments.some((item) => item.status === 'failed');
+
+      const nextLastSyncedAt =
+        snapshot.lastSyncedAt === null || message.syncedAt > snapshot.lastSyncedAt
+          ? message.syncedAt
+          : snapshot.lastSyncedAt;
+
+      const patch: Partial<SyncSnapshot> = {
+        cursor: storageCursor,
+        pendingMutationsCount,
+        failedMutationsCount,
+        pendingAttachmentsCount,
+        lastSyncedAt: nextLastSyncedAt,
+      };
+
+      if (inFlightSync === null) {
+        if (!checkOnline()) {
+          patch.state = 'offline';
+        } else if (hasQuotaBlocked) {
+          patch.state = 'quota_blocked';
+        } else if (failedMutationsCount === 0 && !hasFailedAttachment) {
+          patch.state = 'idle';
+          patch.lastErrorCode = null;
+          patch.lastErrorMessage = null;
+        }
+      }
+
+      setSnapshot(patch);
+
+      if (message.cursor > storageCursor && checkOnline() && !disposed) {
+        handleSyncHint({ type: 'SYNC_HINT', seq: message.cursor });
+      }
+    } catch {
+      // Ignore transient storage errors while handling peer broadcast refresh.
+    }
+  }
+
+  function handleBroadcastMessage(event: MessageEvent): void {
+    if (disposed || !isSyncCompletedMessage(event.data)) {
+      return;
+    }
+    if (event.data.sourceId === sourceId) {
+      return;
+    }
+    void handlePeerSyncCompleted(event.data);
+  }
+
+  if (typeof globalThis.BroadcastChannel === 'function') {
+    try {
+      const channel = new globalThis.BroadcastChannel(crossTabChannelName);
+      (channel as BroadcastChannel & { unref?: () => void }).unref?.();
+      if (typeof channel.addEventListener === 'function') {
+        channel.addEventListener('message', handleBroadcastMessage);
+      } else {
+        channel.onmessage = handleBroadcastMessage;
+      }
+      broadcastChannel = channel;
+    } catch {
+      broadcastChannel = null;
+    }
   }
 
   function getSnapshot(): SyncSnapshot {
@@ -626,6 +821,71 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
     return result;
   }
 
+  async function enqueueAttachmentDelete(noteId: string, attachmentId: string): Promise<void> {
+    const startedWhileSyncing = inFlightSync !== null;
+    let queuedRemoteDelete = false;
+
+    const run = async (): Promise<void> => {
+      await ensureInitialized();
+
+      await storage.deleteAttachment(attachmentId);
+      const existingNote = await storage.getNote(noteId);
+      if (existingNote?.attachments !== undefined) {
+        const filteredAttachments = existingNote.attachments.filter(
+          (item) => item.id !== attachmentId,
+        );
+        if (filteredAttachments.length !== existingNote.attachments.length) {
+          await storage.putNote({
+            ...existingNote,
+            attachments: filteredAttachments,
+          });
+        }
+      }
+
+      const pendingUpload = await storage.getOutboxAttachment(attachmentId);
+      if (pendingUpload !== null) {
+        if (pendingUpload.status === 'uploading') {
+          cancelledUploadingAttachmentIds.add(attachmentId);
+        }
+        await storage.removeOutboxAttachment(attachmentId);
+        await storage.removeOutboxAttachmentDelete(attachmentId);
+        await refreshCountsAndCursor();
+        return;
+      }
+
+      const existingDelete = await storage.getOutboxAttachmentDelete(attachmentId);
+      if (existingDelete === null) {
+        await storage.putOutboxAttachmentDelete({
+          attachmentId,
+          noteId,
+          createdAt: now(),
+          attempts: 0,
+        });
+      }
+
+      queuedRemoteDelete = true;
+      if (inFlightSync !== null) {
+        dirtyDuringSync = true;
+      }
+      await refreshCountsAndCursor();
+    };
+
+    const next = attachmentEnqueueChain.then(run, run);
+    attachmentEnqueueChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    await next;
+
+    if (queuedRemoteDelete) {
+      if (startedWhileSyncing) {
+        scheduleImmediateFollowUpIfRaced(startedWhileSyncing);
+      } else {
+        schedulePendingSync();
+      }
+    }
+  }
+
   async function retryQuotaBlocked(): Promise<SyncSnapshot> {
     await ensureInitialized();
     const queuedAttachments = await storage.listOutboxAttachments();
@@ -679,12 +939,16 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         }
       }
 
-      const [cursor, remainingMutations, remainingAttachments] = await Promise.all([
-        storage.getCursor(),
-        storage.listOutboxMutations(),
-        storage.listOutboxAttachments(),
-      ]);
+      const [cursor, remainingMutations, remainingAttachments, remainingAttachmentDeletes] =
+        await Promise.all([
+          storage.getCursor(),
+          storage.listOutboxMutations(),
+          storage.listOutboxAttachments(),
+          storage.listOutboxAttachmentDeletes(),
+        ]);
       const { pendingMutationsCount, failedMutationsCount } = countMutations(remainingMutations);
+      const pendingAttachmentsCount =
+        remainingAttachments.length + remainingAttachmentDeletes.length;
       const hasFailedAttachment = remainingAttachments.some((item) => item.status === 'failed');
       const hasQuotaBlockedAttachment = remainingAttachments.some(
         (item) => item.status === 'quota_blocked',
@@ -706,7 +970,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           cursor,
           pendingMutationsCount,
           failedMutationsCount,
-          pendingAttachmentsCount: remainingAttachments.length,
+          pendingAttachmentsCount,
           lastErrorCode: null,
           lastErrorMessage: null,
         });
@@ -716,7 +980,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         cursor,
         pendingMutationsCount,
         failedMutationsCount,
-        pendingAttachmentsCount: remainingAttachments.length,
+        pendingAttachmentsCount,
       });
     });
   }
@@ -747,8 +1011,14 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
     }
   }
 
-  async function applyPullChange(change: SyncPullChange): Promise<void> {
-    const outboxMutations = await storage.listOutboxMutations();
+  async function applyPullChange(
+    change: SyncPullChange,
+    deletedAttachmentIdsThisCycle: ReadonlySet<string>,
+  ): Promise<void> {
+    const [outboxMutations, pendingAttachmentDeletes] = await Promise.all([
+      storage.listOutboxMutations(),
+      storage.listOutboxAttachmentDeletes(),
+    ]);
     const hasPendingLocalEdit = outboxMutations.some(
       (item) =>
         item.entityType === change.entityType &&
@@ -759,6 +1029,11 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
       return;
     }
 
+    const pendingDeleteIds = new Set<string>(deletedAttachmentIdsThisCycle);
+    for (const item of pendingAttachmentDeletes) {
+      pendingDeleteIds.add(item.attachmentId);
+    }
+
     if (change.entityType === 'note') {
       const localNote = await storage.getNote(change.entityId);
       if (!shouldApplyServerChange(localNote, change)) {
@@ -767,8 +1042,13 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
 
       if (change.op === 'delete') {
         if (localNote !== null) {
+          const filteredAttachments = filterAttachmentsNotQueuedForDelete(
+            localNote.attachments,
+            pendingDeleteIds,
+          );
           await storage.putNote({
             ...localNote,
+            ...(filteredAttachments !== undefined ? { attachments: filteredAttachments } : {}),
             version: change.version,
             syncSeq: change.syncSeq,
             updatedAt: change.updatedAt,
@@ -776,20 +1056,63 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           });
         } else if (change.data !== null) {
           const tombstone = materializeNoteFromPullChange(change, null);
-          await storage.putNote(tombstone);
+          const filteredAttachments = filterAttachmentsNotQueuedForDelete(
+            tombstone.attachments,
+            pendingDeleteIds,
+          );
+          await storage.putNote({
+            ...tombstone,
+            ...(filteredAttachments !== undefined ? { attachments: filteredAttachments } : {}),
+          });
         }
       } else {
         const merged = materializeNoteFromPullChange(change, localNote);
-        await storage.putNote(merged);
+        const filteredAttachments = filterAttachmentsNotQueuedForDelete(
+          merged.attachments,
+          pendingDeleteIds,
+        );
+        await storage.putNote({
+          ...merged,
+          ...(filteredAttachments !== undefined ? { attachments: filteredAttachments } : {}),
+        });
       }
     }
 
     if (onRemoteChange !== undefined) {
-      await onRemoteChange(change);
+      const effectiveChange = sanitizePullChangeForPendingAttachmentDeletes(
+        change,
+        pendingDeleteIds,
+      );
+      await onRemoteChange(effectiveChange);
     }
   }
 
-  async function executeSync(): Promise<SyncSnapshot> {
+  async function withCrossTabLock<T>(work: () => Promise<T>): Promise<T> {
+    const locks =
+      typeof globalThis.navigator !== 'undefined' ? globalThis.navigator.locks : undefined;
+    if (typeof locks?.request !== 'function') {
+      return work();
+    }
+
+    let entered = false;
+    try {
+      return await locks.request(crossTabChannelName, async () => {
+        entered = true;
+        return await work();
+      });
+    } catch (error: unknown) {
+      if (entered) {
+        throw error;
+      }
+      return work();
+    }
+  }
+
+  async function executeSyncLocked(): Promise<SyncSnapshot> {
+    if (disposed) {
+      return snapshot;
+    }
+
     lastCycleAbortedByNetworkOrStorage = false;
 
     try {
@@ -797,10 +1120,11 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
 
       if (!checkOnline()) {
         lastCycleAbortedByNetworkOrStorage = true;
-        const [cursor, mutations, attachments] = await Promise.all([
+        const [cursor, mutations, attachments, attachmentDeletes] = await Promise.all([
           storage.getCursor(),
           storage.listOutboxMutations(),
           storage.listOutboxAttachments(),
+          storage.listOutboxAttachmentDeletes(),
         ]);
         const { pendingMutationsCount, failedMutationsCount } = countMutations(mutations);
         return setSnapshot({
@@ -808,7 +1132,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           cursor,
           pendingMutationsCount,
           failedMutationsCount,
-          pendingAttachmentsCount: attachments.length,
+          pendingAttachmentsCount: attachments.length + attachmentDeletes.length,
         });
       }
 
@@ -817,6 +1141,13 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         lastErrorCode: null,
         lastErrorMessage: null,
       });
+
+      const cursorBeforeSync = await storage.getCursor();
+      let drainedMutationsCount = 0;
+      let drainedAttachmentDeletesCount = 0;
+      let drainedAttachmentsCount = 0;
+      let pulledChangesCount = 0;
+      const deletedAttachmentIdsThisCycle = new Set<string>();
 
       let sawQuotaBlocked = false;
       let quotaErrorCode: string | null = null;
@@ -916,6 +1247,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
                     result.serverVersion,
                   );
                 });
+                drainedMutationsCount += 1;
                 break;
               }
 
@@ -986,6 +1318,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
                 if (createdConflictCopy !== undefined) {
                   onConflictCopy?.(createdConflictCopy);
                 }
+                drainedMutationsCount += 1;
                 break;
               }
 
@@ -1023,6 +1356,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
                 });
 
                 sawQuotaBlocked = true;
+                drainedMutationsCount += 1;
                 if (quotaErrorCode === null) {
                   quotaErrorCode = code;
                   quotaErrorMessage = message;
@@ -1060,10 +1394,66 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         await refreshCountsAndCursor();
       }
 
-      // Step 2: Upload pending outbox attachments after note mutations have been pushed
+      // Step 2a: Replay durable offline attachment deletions BEFORE uploading new attachments
+      // so deleting remote files can free storage quota and stay deleted across pull.
+      const queuedAttachmentDeletes = await storage.listOutboxAttachmentDeletes();
+      if (queuedAttachmentDeletes.length > 0 && typeof transport.deleteAttachment === 'function') {
+        for (const entry of queuedAttachmentDeletes) {
+          try {
+            await transport.deleteAttachment(entry.attachmentId);
+          } catch (error: unknown) {
+            const info = extractSyncError(error);
+            if (isNotFoundSyncError(error, info)) {
+              await storage.removeOutboxAttachmentDelete(entry.attachmentId);
+              deletedAttachmentIdsThisCycle.add(entry.attachmentId);
+              drainedAttachmentDeletesCount += 1;
+              await refreshCountsAndCursor();
+              continue;
+            }
+
+            if (!checkOnline() || info.isNetwork) {
+              lastCycleAbortedByNetworkOrStorage = true;
+              await storage.putOutboxAttachmentDelete({
+                ...entry,
+                attempts: entry.attempts + 1,
+                lastError: info.message,
+              });
+              await refreshCountsAndCursor();
+              return setSnapshot({
+                state: !checkOnline() ? 'offline' : 'error',
+                lastErrorCode: info.code ?? 'NETWORK_ERROR',
+                lastErrorMessage: info.message,
+              });
+            }
+
+            await storage.putOutboxAttachmentDelete({
+              ...entry,
+              attempts: entry.attempts + 1,
+              lastError: info.message,
+            });
+            sawError = true;
+            if (runErrorCode === null) {
+              runErrorCode = info.code ?? 'UNKNOWN_ERROR';
+              runErrorMessage = info.message;
+            }
+            await refreshCountsAndCursor();
+            continue;
+          }
+
+          await storage.removeOutboxAttachmentDelete(entry.attachmentId);
+          deletedAttachmentIdsThisCycle.add(entry.attachmentId);
+          drainedAttachmentDeletesCount += 1;
+          await refreshCountsAndCursor();
+        }
+      }
+
+      // Step 2b: Upload pending outbox attachments after note mutations have been pushed
       const queuedAttachments = await storage.listOutboxAttachments();
       for (const attachment of queuedAttachments) {
         if (attachment.status !== 'pending' && attachment.status !== 'uploading') {
+          continue;
+        }
+        if (cancelledUploadingAttachmentIds.delete(attachment.id)) {
           continue;
         }
 
@@ -1105,6 +1495,10 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
 
           confirmed = await transport.confirmAttachment(presigned.attachmentId, confirmInput);
         } catch (error: unknown) {
+          if (cancelledUploadingAttachmentIds.delete(attachment.id)) {
+            await refreshCountsAndCursor();
+            continue;
+          }
           const info = extractSyncError(error);
           if (info.isQuota) {
             await storage.putOutboxAttachment({
@@ -1178,8 +1572,23 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           continue;
         }
 
+        if (cancelledUploadingAttachmentIds.delete(attachment.id)) {
+          await storage.deleteAttachment(confirmed.id);
+          await storage.putOutboxAttachmentDelete({
+            attachmentId: confirmed.id,
+            noteId: attachment.noteId,
+            createdAt: now(),
+            attempts: 0,
+          });
+          dirtyDuringSync = true;
+          drainedAttachmentsCount += 1;
+          await refreshCountsAndCursor();
+          continue;
+        }
+
         await storage.putAttachment(confirmed);
         await storage.removeOutboxAttachment(attachment.id);
+        drainedAttachmentsCount += 1;
         await refreshCountsAndCursor();
       }
 
@@ -1202,8 +1611,9 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           });
         }
 
+        pulledChangesCount += pullResponse.changes.length;
         for (const change of pullResponse.changes) {
-          await applyPullChange(change);
+          await applyPullChange(change, deletedAttachmentIdsThisCycle);
         }
 
         const nextCursor = Math.max(currentCursor, pullResponse.nextCursor);
@@ -1218,16 +1628,26 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         keepPulling = pullResponse.hasMore && madeProgress;
       }
 
-      const [remainingMutations, remainingAttachments] = await Promise.all([
-        storage.listOutboxMutations(),
-        storage.listOutboxAttachments(),
-      ]);
+      const [remainingMutations, remainingAttachments, remainingAttachmentDeletes] =
+        await Promise.all([
+          storage.listOutboxMutations(),
+          storage.listOutboxAttachments(),
+          storage.listOutboxAttachmentDeletes(),
+        ]);
       const { pendingMutationsCount, failedMutationsCount } = countMutations(remainingMutations);
+      const pendingAttachmentsCount =
+        remainingAttachments.length + remainingAttachmentDeletes.length;
 
       const blockedAttachment = remainingAttachments.find(
         (item) => item.status === 'quota_blocked',
       );
       const syncedAt = now();
+      const didSyncChange =
+        currentCursor > cursorBeforeSync ||
+        drainedMutationsCount > 0 ||
+        drainedAttachmentDeletesCount > 0 ||
+        drainedAttachmentsCount > 0 ||
+        pulledChangesCount > 0;
 
       if (sawError) {
         return setSnapshot({
@@ -1235,37 +1655,45 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
           cursor: currentCursor,
           pendingMutationsCount,
           failedMutationsCount,
-          pendingAttachmentsCount: remainingAttachments.length,
+          pendingAttachmentsCount,
           lastErrorCode: runErrorCode,
           lastErrorMessage: runErrorMessage,
         });
       }
 
       if (sawQuotaBlocked || blockedAttachment !== undefined) {
-        return setSnapshot({
+        const nextSnap = setSnapshot({
           state: 'quota_blocked',
           cursor: currentCursor,
           pendingMutationsCount,
           failedMutationsCount,
-          pendingAttachmentsCount: remainingAttachments.length,
+          pendingAttachmentsCount,
           lastSyncedAt: syncedAt,
           lastErrorCode:
             quotaErrorCode ?? blockedAttachment?.lastErrorCode ?? 'INSUFFICIENT_CREDITS',
           lastErrorMessage:
             quotaErrorMessage ?? blockedAttachment?.lastErrorMessage ?? 'Quota limit reached.',
         });
+        if (didSyncChange) {
+          postSyncCompletedBroadcast(currentCursor, syncedAt);
+        }
+        return nextSnap;
       }
 
-      return setSnapshot({
+      const nextSnap = setSnapshot({
         state: 'idle',
         cursor: currentCursor,
         pendingMutationsCount,
         failedMutationsCount,
-        pendingAttachmentsCount: remainingAttachments.length,
+        pendingAttachmentsCount,
         lastSyncedAt: syncedAt,
         lastErrorCode: null,
         lastErrorMessage: null,
       });
+      if (didSyncChange) {
+        postSyncCompletedBroadcast(currentCursor, syncedAt);
+      }
+      return nextSnap;
     } catch (error: unknown) {
       lastCycleAbortedByNetworkOrStorage = true;
       inFlightMutationIds.clear();
@@ -1287,6 +1715,35 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
         lastErrorMessage: errorMessage,
       });
     }
+  }
+
+  async function executeSync(): Promise<SyncSnapshot> {
+    return withCrossTabLock(executeSyncLocked);
+  }
+
+  function clearScheduledSyncTimer(): void {
+    if (scheduledSyncTimer !== null) {
+      clearTimeout(scheduledSyncTimer);
+      scheduledSyncTimer = null;
+    }
+  }
+
+  function schedulePendingSync(): void {
+    if (disposed || !checkOnline()) {
+      return;
+    }
+    if (inFlightSync !== null) {
+      dirtyDuringSync = true;
+      return;
+    }
+    clearScheduledSyncTimer();
+    scheduledSyncTimer = setTimeout(() => {
+      scheduledSyncTimer = null;
+      if (disposed || inFlightSync !== null || !checkOnline()) {
+        return;
+      }
+      void syncNow();
+    }, syncHintDebounceMs);
   }
 
   function scheduleSyncHintFlush(): void {
@@ -1339,6 +1796,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   }
 
   function syncNow(): Promise<SyncSnapshot> {
+    clearScheduledSyncTimer();
     if (inFlightSync !== null) {
       return inFlightSync;
     }
@@ -1370,9 +1828,24 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
   function dispose(): void {
     disposed = true;
     dirtyDuringSync = false;
+    clearScheduledSyncTimer();
     if (hintTimer !== null) {
       clearTimeout(hintTimer);
       hintTimer = null;
+    }
+    if (broadcastChannel !== null) {
+      if (typeof broadcastChannel.removeEventListener === 'function') {
+        broadcastChannel.removeEventListener('message', handleBroadcastMessage);
+      }
+      if (broadcastChannel.onmessage === handleBroadcastMessage) {
+        broadcastChannel.onmessage = null;
+      }
+      try {
+        broadcastChannel.close();
+      } catch {
+        // Ignore close errors if channel is already closed.
+      }
+      broadcastChannel = null;
     }
     listeners.clear();
   }
@@ -1386,6 +1859,7 @@ export function createSyncEngine(options: CreateSyncEngineOptions): SyncEngine {
     deleteNoteLocal,
     enqueueMutation,
     enqueueAttachment,
+    enqueueAttachmentDelete,
     retryQuotaBlocked,
     retryFailedMutations,
     discardFailedMutations,

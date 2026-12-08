@@ -6,6 +6,7 @@ import {
   type NoteCaptureType,
   isAllowedMimeType,
 } from '@cedar/domain';
+import type { SupportedLocale } from '@cedar/i18n';
 import {
   OfflineAttachmentLimitError,
   type QueuedAttachment,
@@ -13,8 +14,9 @@ import {
 } from '@cedar/sync-core';
 import type { AttachmentCardStatus } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '../../lib/auth-context';
+import { SYNC_OWNER_STORAGE_KEY, useAuth } from '../../lib/auth-context';
 import { useApiClient, useSyncEngine, useSyncSnapshot } from '../../lib/clients';
+import { useI18n } from '../../lib/i18n';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
 import type { VoiceRecordingResult } from './useVoiceRecorder';
 
@@ -70,6 +72,7 @@ export interface AttachmentActionResult {
 export interface UseNotesWorkspaceOptions {
   readonly defaultAiEnabled?: boolean;
   readonly saveDebounceMs?: number;
+  readonly locale?: SupportedLocale;
   readonly compressImage?: (
     file: File,
     options?: CompressImageOptions,
@@ -118,6 +121,27 @@ export interface UseNotesWorkspaceResult {
 }
 
 const DEFAULT_SAVE_DEBOUNCE_MS = 160;
+const CACHED_AUTH_USER_STORAGE_KEY = 'cedar-cached-auth-user-v1';
+
+function readCachedMatchingSyncOwnerId(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return null;
+    }
+    const storedOwner = window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)?.trim() ?? '';
+    if (storedOwner.length === 0) {
+      return null;
+    }
+    const rawUser = window.localStorage.getItem(CACHED_AUTH_USER_STORAGE_KEY);
+    if (!rawUser) {
+      return null;
+    }
+    const parsed = JSON.parse(rawUser) as { readonly id?: unknown };
+    return typeof parsed?.id === 'string' && parsed.id === storedOwner ? storedOwner : null;
+  } catch {
+    return null;
+  }
+}
 
 function generateLocalId(): string {
   if (
@@ -256,6 +280,10 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const apiClient = useApiClient();
   const syncSnapshot = useSyncSnapshot();
   const auth = useAuth();
+  const { locale: contextLocale } = useI18n();
+  const locale = options.locale ?? contextLocale;
+
+  const cachedMatchingOwnerId = auth.status === 'loading' ? readCachedMatchingSyncOwnerId() : null;
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -280,15 +308,16 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const objectUrlMapRef = useRef<Map<string, string>>(new Map());
   const hasTriggeredInitialAuthSyncRef = useRef(false);
   const lastSyncRefreshKeyRef = useRef<string | null>(null);
-  const prevAuthUserIdRef = useRef<string | null>(null);
+  const prevAuthUserIdRef = useRef<string | null>(cachedMatchingOwnerId);
 
   const isOnline = browserOnline && syncSnapshot.state !== 'offline';
   const isOnlineRef = useRef(isOnline);
   isOnlineRef.current = isOnline;
   const isAuthenticatedRef = useRef(auth.isAuthenticated);
   isAuthenticatedRef.current = auth.isAuthenticated;
-  const userIdRef = useRef(auth.user?.id ?? 'local');
-  userIdRef.current = auth.user?.id ?? 'local';
+  const effectiveUserId = auth.user?.id ?? cachedMatchingOwnerId ?? 'local';
+  const userIdRef = useRef(effectiveUserId);
+  userIdRef.current = effectiveUserId;
 
   const markNoteSaving = useCallback((noteId: string, saving: boolean) => {
     if (!mountedRef.current) {
@@ -826,7 +855,10 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
           queuedOffline: false,
           attachmentIds: [],
           errorCode: 'INVALID_AUDIO',
-          errorMessage: 'El audio grabado no es válido o supera el límite permitido',
+          errorMessage:
+            locale === 'en'
+              ? 'The recorded audio is invalid or exceeds the allowed limit'
+              : 'El audio grabado no es válido o supera el límite permitido',
         };
       }
 
@@ -878,11 +910,23 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
           queuedOffline: !checkNavigatorOnline(),
           attachmentIds: [],
           errorCode: 'UNKNOWN_ERROR',
-          errorMessage: error instanceof Error ? error.message : 'Unable to attach voice recording',
+          errorMessage:
+            error instanceof Error
+              ? error.message
+              : locale === 'en'
+                ? 'Unable to attach voice recording'
+                : 'No se pudo adjuntar la grabación de voz',
         };
       }
     },
-    [flushNoteSave, refreshFromStorage, syncCaptureTypeForNote, syncEngine, triggerBackgroundSync],
+    [
+      flushNoteSave,
+      locale,
+      refreshFromStorage,
+      syncCaptureTypeForNote,
+      syncEngine,
+      triggerBackgroundSync,
+    ],
   );
 
   const attachImages = useCallback(
@@ -1077,7 +1121,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         const queued = await syncEngine.enqueueAttachment({
           noteId,
           kind: 'pdf',
-          fileName: file.name.trim() || 'documento.pdf',
+          fileName: file.name.trim() || (locale === 'en' ? 'document.pdf' : 'documento.pdf'),
           mimeType: 'application/pdf',
           sizeBytes: file.size,
           blob: data,
@@ -1114,26 +1158,37 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         };
       }
     },
-    [flushNoteSave, refreshFromStorage, syncCaptureTypeForNote, syncEngine, triggerBackgroundSync],
+    [
+      flushNoteSave,
+      locale,
+      refreshFromStorage,
+      syncCaptureTypeForNote,
+      syncEngine,
+      triggerBackgroundSync,
+    ],
   );
 
   const removeAttachment = useCallback(
     async (noteId: string, attachmentId: string): Promise<void> => {
-      const queued = await syncEngine.storage.getOutboxAttachment(attachmentId);
-      if (queued !== null) {
-        await syncEngine.storage.removeOutboxAttachment(attachmentId);
-        await syncEngine.initialize();
+      if (isAuthenticatedRef.current && typeof syncEngine.enqueueAttachmentDelete === 'function') {
+        await syncEngine.enqueueAttachmentDelete(noteId, attachmentId);
       } else {
-        await syncEngine.storage.deleteAttachment(attachmentId);
-        const existingNote = await syncEngine.storage.getNote(noteId);
-        if (existingNote?.attachments) {
-          await syncEngine.storage.putNote({
-            ...existingNote,
-            attachments: existingNote.attachments.filter((item) => item.id !== attachmentId),
-          });
-        }
-        if (isAuthenticatedRef.current && checkNavigatorOnline()) {
-          void apiClient.attachments.remove(attachmentId).catch(() => undefined);
+        const queued = await syncEngine.storage.getOutboxAttachment(attachmentId);
+        if (queued !== null) {
+          await syncEngine.storage.removeOutboxAttachment(attachmentId);
+          await syncEngine.initialize();
+        } else {
+          await syncEngine.storage.deleteAttachment(attachmentId);
+          const existingNote = await syncEngine.storage.getNote(noteId);
+          if (existingNote?.attachments) {
+            await syncEngine.storage.putNote({
+              ...existingNote,
+              attachments: existingNote.attachments.filter((item) => item.id !== attachmentId),
+            });
+          }
+          if (isAuthenticatedRef.current && checkNavigatorOnline()) {
+            void apiClient.attachments.remove(attachmentId).catch(() => undefined);
+          }
         }
       }
 
@@ -1158,6 +1213,9 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
   // Clear in-memory drafts when switching accounts or transitioning out of an authenticated user
   useEffect(() => {
+    if (auth.status === 'loading') {
+      return;
+    }
     const nextUserId = auth.user?.id ?? null;
     if (prevAuthUserIdRef.current !== null && prevAuthUserIdRef.current !== nextUserId) {
       for (const timer of debounceTimersRef.current.values()) {
@@ -1168,24 +1226,26 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
       dirtyRevisionsRef.current.clear();
       setSavingNoteIds(new Set());
     }
-    if (auth.status !== 'loading') {
-      prevAuthUserIdRef.current = nextUserId;
-    }
+    prevAuthUserIdRef.current = nextUserId;
   }, [auth.status, auth.user?.id]);
 
-  // Immediate cache hydration once auth session resolves + sync snapshot/auth refresh
-  const syncRefreshKey = `${syncSnapshot.cursor}|${syncSnapshot.lastSyncedAt ?? ''}|${syncSnapshot.pendingMutationsCount}|${syncSnapshot.pendingAttachmentsCount}|${syncSnapshot.state}|${auth.status}|${auth.user?.id ?? ''}`;
+  // Immediate cache hydration once auth session resolves (or immediately while loading if cached owner matches)
+  const syncRefreshKey = `${syncSnapshot.cursor}|${auth.status}|${auth.user?.id ?? ''}`;
   useEffect(() => {
     mountedRef.current = true;
-    if (auth.status === 'loading') {
+    if (auth.status === 'loading' && cachedMatchingOwnerId === null) {
       return;
     }
-    if (lastSyncRefreshKeyRef.current === syncRefreshKey) {
+    const effectiveRefreshKey =
+      auth.status === 'loading'
+        ? `${syncSnapshot.cursor}|loading|${cachedMatchingOwnerId}`
+        : syncRefreshKey;
+    if (lastSyncRefreshKeyRef.current === effectiveRefreshKey) {
       return;
     }
-    lastSyncRefreshKeyRef.current = syncRefreshKey;
+    lastSyncRefreshKeyRef.current = effectiveRefreshKey;
     void refreshFromStorage();
-  }, [auth.status, refreshFromStorage, syncRefreshKey]);
+  }, [auth.status, cachedMatchingOwnerId, refreshFromStorage, syncRefreshKey, syncSnapshot.cursor]);
 
   // Trigger background sync once authenticated and online
   useEffect(() => {
