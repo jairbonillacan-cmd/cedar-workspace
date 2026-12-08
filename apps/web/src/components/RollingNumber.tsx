@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
-import { type ReactNode, useRef } from 'react';
+import { type ReactNode, useState } from 'react';
 import './RollingNumber.css';
 
 export interface RollingNumberProps {
@@ -12,6 +12,8 @@ export interface RollingNumberProps {
 /**
  * Vertically rolling numeric counter with subtle directional blur
  * (rolls upward when increasing, downward when decreasing).
+ * Tracks previous value in state rather than a render-mutated ref so
+ * React StrictMode double-invocations preserve decrement direction.
  */
 export function RollingNumber({
   value,
@@ -20,9 +22,18 @@ export function RollingNumber({
   'aria-label': ariaLabel,
 }: RollingNumberProps): ReactNode {
   const reduceMotion = useReducedMotionConfig();
-  const prevValueRef = useRef(value);
-  const direction = value >= prevValueRef.current ? 1 : -1;
-  prevValueRef.current = value;
+  const [tracker, setTracker] = useState<{ prev: number; direction: 1 | -1 }>({
+    prev: value,
+    direction: 1,
+  });
+
+  if (tracker.prev !== value) {
+    setTracker({
+      prev: value,
+      direction: value >= tracker.prev ? 1 : -1,
+    });
+  }
+  const direction = tracker.direction;
 
   const display = formatted ?? String(value);
 

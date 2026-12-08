@@ -6,60 +6,74 @@ import {
   PopoverTrigger,
   type SegmentedTabOption,
   SegmentedTabs,
+  ToastStack,
   cn,
+  useToastQueue,
 } from '@cedar/ui';
 import {
   AlertCircle,
   Calendar as CalendarIcon,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Circle,
-  Clock,
   MapPin,
   Plus,
   RefreshCw,
-  Trash2,
-  X,
 } from 'lucide-react';
-import { LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
+import { AnimatePresence, type Variants, motion } from 'motion/react';
 import {
   type CSSProperties,
-  type FormEvent,
   type ReactNode,
   useCallback,
   useEffect,
-  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { RadialReveal, SelectionPill } from '../../components/morph';
-import { liquidMorphEase } from '../../components/morph-motion';
+import { isReduceMotionPreferred, sharedAxisSlideVariants } from '../../components/morph-motion';
 import { useAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
-import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { useI18n } from '../../lib/i18n';
 import { type RouterContextValue, useRouter } from '../../lib/router';
-import { CalendarPickerSurface, TimePickerPopover } from '../notes/DateTimePickers';
-import { type WorkspaceTaskItem, useWorkspaceTasks } from '../notes/useWorkspaceTasks';
+import { CalendarPickerSurface } from '../notes/DateTimePickers';
+import { useWorkspaceTasks } from '../notes/useWorkspaceTasks';
+import { CalendarEventDock } from './CalendarEventDock';
 import './CalendarWorkspace.css';
+import { CurrentTimeIndicator } from './CurrentTimeIndicator';
+import {
+  type CalendarTaskEntry,
+  type CalendarViewMode,
+  type DayColumnDescriptor,
+  type DockState,
+  GRID_END_HOUR,
+  GRID_HOURS,
+  GRID_START_HOUR,
+  type PositionedGridItem,
+  buildSingleDayDescriptor,
+  buildWeekDays,
+  formatAgendaDayHeading,
+  formatMonthYearHeading,
+  formatTimeRange,
+  layoutDayItems,
+  parseTaskTime,
+  resolveTaskDueDateIso,
+} from './calendar-format';
 import {
   type CalendarEventMinute,
-  type CalendarEventTone,
   type WorkspaceCalendarEvent,
   addDaysToDateIso,
   clampHour,
   formatEventTime24,
+  isAllDayEvent,
   parseLocalDateIso,
-  snapMinuteToQuarter,
   toLocalDateIso,
   useWorkspaceEvents,
 } from './useWorkspaceEvents';
 
-export type CalendarViewMode = 'day' | 'week' | 'agenda';
+export { resolveTaskDueDateIso, type CalendarViewMode } from './calendar-format';
 
 export interface CalendarWorkspaceProps {
   /** Optional reference clock for deterministic testing; defaults to live local clock. */
@@ -68,456 +82,89 @@ export interface CalendarWorkspaceProps {
   readonly className?: string;
 }
 
-const GRID_START_HOUR = 7;
-const GRID_END_HOUR = 21;
-const GRID_HOURS = Array.from(
-  { length: GRID_END_HOUR - GRID_START_HOUR + 1 },
-  (_, index) => GRID_START_HOUR + index,
-);
-
-const DURATION_OPTIONS = [30, 45, 60, 90, 120] as const;
-
-const EVENT_TONES: readonly CalendarEventTone[] = [
-  'accent',
-  'neutral',
-  'success',
-  'warning',
-  'danger',
-];
-
-const SHORT_MONTH_MAP: Readonly<Record<string, number>> = {
-  // Spanish
-  ene: 0,
-  feb: 1,
-  mar: 2,
-  abr: 3,
-  may: 4,
-  jun: 5,
-  jul: 6,
-  ago: 7,
-  sep: 8,
-  sept: 8,
-  oct: 9,
-  nov: 10,
-  dic: 11,
-  // English
-  jan: 0,
-  apr: 3,
-  aug: 7,
-  dec: 11,
-};
-
-interface DayColumnDescriptor {
-  readonly dateIso: string;
-  readonly date: Date;
-  readonly weekdayShort: string;
-  readonly dayNumber: number;
-  readonly isToday: boolean;
-}
-
-interface ScheduledTaskEntry {
-  readonly kind: 'task';
-  readonly id: string;
-  readonly task: WorkspaceTaskItem;
-  readonly dateIso: string;
-  readonly startHour: number;
-  readonly startMinute: number;
-  readonly durationMinutes: number;
-}
-
-interface PositionedGridItem {
-  readonly key: string;
-  readonly kind: 'event' | 'task';
-  readonly event?: WorkspaceCalendarEvent;
-  readonly taskEntry?: ScheduledTaskEntry;
-  readonly startMinutes: number;
-  readonly durationMinutes: number;
-  readonly colIndex: number;
-  readonly colCount: number;
-}
-
-type DockState =
-  | null
-  | {
-      readonly mode: 'create';
-      readonly dateIso: string;
-      readonly startHour: number;
-      readonly startMinute: CalendarEventMinute;
-    }
-  | {
-      readonly mode: 'edit';
-      readonly eventId: string;
-    }
-  | {
-      readonly mode: 'task';
-      readonly taskId: string;
-    };
-
-interface EventDraft {
-  readonly title: string;
-  readonly dateIso: string;
-  readonly startHour: number;
-  readonly startMinute: CalendarEventMinute;
-  readonly durationMinutes: number;
-  readonly location: string;
-  readonly notes: string;
-  readonly colorTone: CalendarEventTone;
-}
-
 interface StaggerStyle extends CSSProperties {
   '--stagger-index'?: number;
 }
 
-function capitalize(value: string): string {
-  if (!value) {
-    return value;
-  }
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
+const NARROW_DOCK_MEDIA_QUERY = '(max-width: 59.99rem)';
+const UNDO_TOAST_DURATION_MS = 8000;
+const OPEN_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], dialog[open], [data-radix-popper-content-wrapper]';
 
-function getMondayOfWeek(date: Date): Date {
-  const dayOfWeek = date.getDay();
-  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + diffToMonday);
-}
-
-function buildWeekDays(
-  anchorDateIso: string,
-  todayIso: string,
-  locale: 'es' | 'en',
-): readonly DayColumnDescriptor[] {
-  const anchor = parseLocalDateIso(anchorDateIso) ?? new Date();
-  const monday = getMondayOfWeek(anchor);
-  const weekdayFmt = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-    weekday: 'short',
-  });
-
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
-    const dateIso = toLocalDateIso(date);
-    const rawName = weekdayFmt.format(date).replace(/\.$/, '');
-    return {
-      dateIso,
-      date,
-      weekdayShort: capitalize(rawName),
-      dayNumber: date.getDate(),
-      isToday: dateIso === todayIso,
-    };
-  });
-}
-
-function formatMonthYearHeading(dateIso: string, locale: 'es' | 'en'): string {
-  const date = parseLocalDateIso(dateIso) ?? new Date();
-  const raw = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-    month: 'long',
-    year: 'numeric',
-  }).format(date);
-  return capitalize(raw.replace(/\s+de\s+/i, ' '));
-}
-
-function formatCompactDateLabel(dateIso: string, todayIso: string, locale: 'es' | 'en'): string {
-  if (dateIso === todayIso) {
-    return locale === 'en' ? 'Today' : 'Hoy';
-  }
-  if (dateIso === addDaysToDateIso(todayIso, 1)) {
-    return locale === 'en' ? 'Tomorrow' : 'Mañana';
-  }
-  if (dateIso === addDaysToDateIso(todayIso, -1)) {
-    return locale === 'en' ? 'Yesterday' : 'Ayer';
-  }
-  const date = parseLocalDateIso(dateIso);
-  if (!date) {
-    return dateIso;
-  }
-  return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-    day: 'numeric',
-    month: 'short',
-  }).format(date);
-}
-
-function formatAgendaDayHeading(dateIso: string, todayIso: string, locale: 'es' | 'en'): string {
-  const date = parseLocalDateIso(dateIso);
-  if (!date) {
-    return dateIso;
-  }
-  const formatted = capitalize(
-    new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-    })
-      .format(date)
-      .replace(/\.$/, ''),
-  );
-
-  if (dateIso === todayIso) {
-    return `${locale === 'en' ? 'Today' : 'Hoy'} · ${formatted}`;
-  }
-  if (dateIso === addDaysToDateIso(todayIso, 1)) {
-    return `${locale === 'en' ? 'Tomorrow' : 'Mañana'} · ${formatted}`;
-  }
-  return formatted;
-}
-
-function formatDurationChip(minutes: number): string {
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = minutes / 60;
-  return Number.isInteger(hours) ? `${hours}h` : `${hours}h`;
-}
-
-function formatTimeRange(startHour: number, startMinute: number, durationMinutes: number): string {
-  const startTotal = startHour * 60 + startMinute;
-  const endTotal = Math.min(24 * 60 - 1, startTotal + durationMinutes);
-  const endHour = Math.floor(endTotal / 60);
-  const endMinute = endTotal % 60;
-  return `${formatEventTime24(startHour, startMinute)} – ${formatEventTime24(endHour, endMinute)}`;
-}
-
-/**
- * Resolves a WorkspaceTaskItem's dueLabel (e.g., "Hoy", "Mañana", "Today",
- * "YYYY-MM-DD", "7 dic", "Dec 7") into a strict local YYYY-MM-DD date.
- */
-export function resolveTaskDueDateIso(dueLabel: string, now: Date): string | null {
-  const normalized = dueLabel
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '');
-  if (!normalized) {
-    return null;
-  }
-
-  const todayIso = toLocalDateIso(now);
-  if (normalized === 'hoy' || normalized === 'today') {
-    return todayIso;
-  }
-  if (normalized === 'manana' || normalized === 'tomorrow') {
-    return addDaysToDateIso(todayIso, 1);
-  }
-  if (normalized === 'ayer' || normalized === 'yesterday') {
-    return addDaysToDateIso(todayIso, -1);
-  }
-
-  const directIso = parseLocalDateIso(normalized);
-  if (directIso !== null) {
-    return toLocalDateIso(directIso);
-  }
-
-  const cleaned = normalized.replace(/\./g, '').replace(/\s+de\s+/g, ' ');
-  const dayFirst = /^(\d{1,2})\s+([a-z]{3,4})$/.exec(cleaned);
-  const monthFirst = /^([a-z]{3,4})\s+(\d{1,2})$/.exec(cleaned);
-
-  const monthToken = dayFirst ? dayFirst[2] : monthFirst ? monthFirst[1] : null;
-  const dayToken = dayFirst ? Number(dayFirst[1]) : monthFirst ? Number(monthFirst[2]) : null;
-  if (!monthToken || dayToken === null) {
-    return null;
-  }
-
-  const monthIndex = SHORT_MONTH_MAP[monthToken];
-  if (monthIndex === undefined || dayToken < 1 || dayToken > 31) {
-    return null;
-  }
-
-  const currentYear = now.getFullYear();
-  const candidates = [currentYear - 1, currentYear, currentYear + 1]
-    .map((year) => {
-      const candidate = new Date(year, monthIndex, dayToken);
-      if (candidate.getMonth() !== monthIndex || candidate.getDate() !== dayToken) {
-        return null;
-      }
-      return candidate;
-    })
-    .filter((entry): entry is Date => entry !== null);
-
-  if (candidates.length === 0) {
-    return null;
-  }
-
-  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  let best = candidates[0] as Date;
-  let bestDelta = Math.abs(best.getTime() - todayMidnight);
-  for (const candidate of candidates.slice(1)) {
-    const delta = Math.abs(candidate.getTime() - todayMidnight);
-    if (delta < bestDelta) {
-      bestDelta = delta;
-      best = candidate;
-    }
-  }
-  return toLocalDateIso(best);
-}
-
-function parseTaskTime(
-  dueTime: string | null | undefined,
-): { hour: number; minute: number } | null {
-  if (!dueTime) {
-    return null;
-  }
-  const match = /^(\d{1,2}):(\d{2})$/.exec(dueTime.trim());
-  if (!match) {
-    return null;
-  }
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    return null;
-  }
-  return { hour, minute };
-}
-
-function layoutDayItems(
-  dayEvents: readonly WorkspaceCalendarEvent[],
-  dayTasks: readonly ScheduledTaskEntry[],
-): readonly PositionedGridItem[] {
-  const raw: Array<{
-    readonly key: string;
-    readonly kind: 'event' | 'task';
-    readonly event?: WorkspaceCalendarEvent;
-    readonly taskEntry?: ScheduledTaskEntry;
-    readonly startMinutes: number;
-    readonly durationMinutes: number;
-  }> = [];
-
-  for (const event of dayEvents) {
-    raw.push({
-      key: `event:${event.id}`,
-      kind: 'event',
-      event,
-      startMinutes: event.startHour * 60 + event.startMinute,
-      durationMinutes: event.durationMinutes,
-    });
-  }
-  for (const taskEntry of dayTasks) {
-    raw.push({
-      key: `task:${taskEntry.id}`,
-      kind: 'task',
-      taskEntry,
-      startMinutes: taskEntry.startHour * 60 + taskEntry.startMinute,
-      durationMinutes: taskEntry.durationMinutes,
-    });
-  }
-
-  raw.sort((a, b) => {
-    if (a.startMinutes !== b.startMinutes) {
-      return a.startMinutes - b.startMinutes;
-    }
-    return b.durationMinutes - a.durationMinutes;
-  });
-
-  const positioned: PositionedGridItem[] = [];
-  let cluster: typeof raw = [];
-  let clusterMaxEnd = -1;
-
-  const flushCluster = () => {
-    if (cluster.length === 0) {
-      return;
-    }
-    const laneEnds: number[] = [];
-    const assigned: Array<{ item: (typeof raw)[number]; lane: number }> = [];
-
-    for (const item of cluster) {
-      let chosenLane = laneEnds.findIndex((end) => end <= item.startMinutes);
-      if (chosenLane === -1) {
-        chosenLane = laneEnds.length;
-        laneEnds.push(item.startMinutes + item.durationMinutes);
-      } else {
-        laneEnds[chosenLane] = item.startMinutes + item.durationMinutes;
-      }
-      assigned.push({ item, lane: chosenLane });
-    }
-
-    const colCount = Math.max(1, laneEnds.length);
-    for (const entry of assigned) {
-      positioned.push({
-        ...entry.item,
-        colIndex: entry.lane,
-        colCount,
-      });
-    }
-    cluster = [];
-    clusterMaxEnd = -1;
-  };
-
-  for (const item of raw) {
-    const end = item.startMinutes + Math.max(30, item.durationMinutes);
-    if (cluster.length > 0 && item.startMinutes >= clusterMaxEnd) {
-      flushCluster();
-    }
-    cluster.push(item);
-    clusterMaxEnd = Math.max(clusterMaxEnd, end);
-  }
-  flushCluster();
-
-  return positioned;
-}
-
-interface IsoDatePickerPopoverProps {
-  readonly value: string;
-  readonly todayIso: string;
-  readonly locale: 'es' | 'en';
-  readonly onChange: (nextDateIso: string) => void;
-}
-
-function IsoDatePickerPopover({
-  value,
-  todayIso,
-  locale,
-  onChange,
-}: IsoDatePickerPopoverProps): ReactNode {
-  const [open, setOpen] = useState(false);
-  const selectedDate = useMemo(() => parseLocalDateIso(value), [value]);
-  const todayDate = useMemo(() => parseLocalDateIso(todayIso) ?? new Date(), [todayIso]);
-
-  const labels =
-    locale === 'en'
-      ? {
-          dateLabel: 'Date',
-          dialogLabel: 'Select date',
-        }
+const viewSwitchVariants: Variants = {
+  enter: () => (isReduceMotionPreferred() ? { opacity: 0 } : { opacity: 0, scale: 0.985 }),
+  center: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.14 } }
       : {
-          dateLabel: 'Fecha',
-          dialogLabel: 'Seleccionar fecha',
-        };
+          opacity: 1,
+          scale: 1,
+          transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+        },
+  exit: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          scale: 0.985,
+          transition: { duration: 0.15, ease: [0.4, 0, 1, 1] },
+        },
+};
 
-  const friendlyValue = formatCompactDateLabel(value, todayIso, locale);
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-selected="true"
-          data-date={value}
-          aria-label={`${labels.dateLabel}: ${friendlyValue}`}
-          className="cedar-cal-dock__tile cedar-pressable"
-        >
-          <CalendarIcon size={14} strokeWidth={1.5} aria-hidden="true" />
-          <span className="cedar-tabular">{friendlyValue}</span>
-        </button>
-      </PopoverTrigger>
-
-      <PopoverContent
-        align="end"
-        sideOffset={8}
-        width="auto"
-        compact
-        aria-label={labels.dialogLabel}
-        className="cedar-date-popover"
-      >
-        <CalendarPickerSurface
-          key={open ? `${value}-open` : 'closed'}
-          selectedDate={selectedDate}
-          today={todayDate}
-          locale={locale}
-          onSelectDate={(date) => {
-            onChange(toLocalDateIso(date));
-            setOpen(false);
-          }}
-        />
-      </PopoverContent>
-    </Popover>
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tagName = target.tagName;
+  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const editableAttr = target.getAttribute('contenteditable');
+  if (editableAttr !== null && editableAttr.toLowerCase() !== 'false') {
+    return true;
+  }
+  return Boolean(
+    target.closest('[contenteditable]:not([contenteditable="false"]), [role="textbox"]'),
   );
+}
+
+function hasOpenModalOrPopover(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  return document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
+}
+
+function useIsNarrowViewport(): boolean {
+  const [isNarrow, setIsNarrow] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(NARROW_DOCK_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const mql = window.matchMedia(NARROW_DOCK_MEDIA_QUERY);
+    setIsNarrow(mql.matches);
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsNarrow(event.matches);
+    };
+
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    return undefined;
+  }, []);
+
+  return isNarrow;
 }
 
 function useOptionalRouter(): RouterContextValue | null {
@@ -530,7 +177,7 @@ function useOptionalRouter(): RouterContextValue | null {
 
 export function CalendarWorkspace({
   now: controlledNow,
-  initialView = 'week',
+  initialView,
   className,
 }: CalendarWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
@@ -539,8 +186,10 @@ export function CalendarWorkspace({
   const apiClient = clients?.apiClient ?? null;
   const router = useOptionalRouter();
   const userId = user?.id ?? 'local';
+  const isNarrowViewport = useIsNarrowViewport();
+  const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 5 });
 
-  const { events, addEvent, updateEvent, deleteEvent } = useWorkspaceEvents(userId);
+  const { events, addEvent, updateEvent, deleteEvent, reinsertEvent } = useWorkspaceEvents(userId);
   const { tasks, toggleTaskDone } = useWorkspaceTasks(userId);
 
   const [calendarConnections, setCalendarConnections] = useState<
@@ -592,6 +241,129 @@ export function CalendarWorkspace({
     [calendarConnections],
   );
 
+  const handleNavigateReconnect = useCallback(() => {
+    if (router) {
+      router.push('/settings', { query: { tab: 'preferences' } });
+    } else if (typeof window !== 'undefined') {
+      window.location.assign('/settings?tab=preferences');
+    }
+  }, [router]);
+
+  // Day-level reference clock (ticks only at local midnight; live 30s clock lives in CurrentTimeIndicator)
+  const [dayClock, setDayClock] = useState<Date>(() => controlledNow ?? new Date());
+
+  useEffect(() => {
+    if (controlledNow) {
+      setDayClock(controlledNow);
+      return undefined;
+    }
+    let timerId: number | undefined;
+    const scheduleNextMidnight = () => {
+      const current = new Date();
+      const nextMidnight = new Date(
+        current.getFullYear(),
+        current.getMonth(),
+        current.getDate() + 1,
+        0,
+        0,
+        1,
+      );
+      const delayMs = Math.max(1000, nextMidnight.getTime() - current.getTime());
+      timerId = window.setTimeout(() => {
+        setDayClock(new Date());
+        scheduleNextMidnight();
+      }, delayMs);
+    };
+    scheduleNextMidnight();
+    return () => {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [controlledNow]);
+
+  const referenceNow = controlledNow ?? dayClock;
+  const todayIso = toLocalDateIso(referenceNow);
+
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(() => {
+    if (initialView !== undefined) {
+      return initialView;
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      return 'day';
+    }
+    return 'week';
+  });
+  const [anchorDateIso, setAnchorDateIso] = useState<string>(() => todayIso);
+  const [periodDirection, setPeriodDirection] = useState<-1 | 1>(1);
+  const [transitionKind, setTransitionKind] = useState<'period' | 'view'>('period');
+  const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
+  const [dock, setDock] = useState<DockState>(null);
+
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const prevWasGridRef = useRef(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const dockRef = useRef<DockState>(dock);
+  dockRef.current = dock;
+
+  const copy = useMemo(
+    () =>
+      locale === 'en'
+        ? {
+            viewSwitchLabel: 'Calendar view',
+            day: 'Day',
+            week: 'Week',
+            agenda: 'Agenda',
+            prevPeriod: viewMode === 'day' ? 'Previous day' : 'Previous week',
+            nextPeriod: viewMode === 'day' ? 'Next day' : 'Next week',
+            goToday: t('common.today'),
+            newEvent: 'New event',
+            taskBadge: 'Task',
+            allDayLabel: 'All day',
+            anytimeLabel: 'Anytime',
+            markDone: 'Mark as done',
+            markPending: 'Mark as pending',
+            slotLabelPrefix: 'Create event',
+            dayButtonPrefix: 'Focus day',
+            syncGoogleCalendar: 'Sync Google Calendar',
+            googleReauthBanner: 'Your Google Calendar connection expired',
+            googleReconnect: 'Reconnect',
+            googleSyncErrorTitle: 'Could not sync Google Calendar',
+            googleSyncErrorBody: 'Check your connection and try again.',
+            eventDeleted: 'Event deleted',
+            undoAction: 'Undo',
+            notificationsLabel: 'Notifications',
+            dismissNotification: 'Dismiss notification',
+          }
+        : {
+            viewSwitchLabel: 'Vista de calendario',
+            day: 'Día',
+            week: 'Semana',
+            agenda: 'Agenda',
+            prevPeriod: viewMode === 'day' ? 'Día anterior' : 'Semana anterior',
+            nextPeriod: viewMode === 'day' ? 'Día siguiente' : 'Semana siguiente',
+            goToday: t('common.today'),
+            newEvent: 'Nuevo evento',
+            taskBadge: 'Tarea',
+            allDayLabel: 'Todo el día',
+            anytimeLabel: 'Sin hora',
+            markDone: 'Marcar como hecha',
+            markPending: 'Marcar como pendiente',
+            slotLabelPrefix: 'Crear evento',
+            dayButtonPrefix: 'Ver día',
+            syncGoogleCalendar: 'Sincronizar Google Calendar',
+            googleReauthBanner: 'Tu conexión con Google Calendar venció',
+            googleReconnect: 'Reconectar',
+            googleSyncErrorTitle: 'No se pudo sincronizar Google Calendar',
+            googleSyncErrorBody: 'Revisa tu conexión e inténtalo de nuevo.',
+            eventDeleted: 'Evento eliminado',
+            undoAction: 'Deshacer',
+            notificationsLabel: 'Notificaciones',
+            dismissNotification: 'Cerrar notificación',
+          },
+    [locale, t, viewMode],
+  );
+
   const handleSyncGoogleCalendar = useCallback(async () => {
     if (!apiClient || !activeGoogleConnection || isSyncingGoogle) {
       return;
@@ -621,148 +393,26 @@ export function CalendarWorkspace({
         );
       }
     } catch {
-      // Keep calendar surface uninterrupted on transient sync failures.
+      if (mountedRef.current) {
+        pushToast({
+          title: copy.googleSyncErrorTitle,
+          description: copy.googleSyncErrorBody,
+          tone: 'danger',
+        });
+      }
     } finally {
       if (mountedRef.current) {
         setIsSyncingGoogle(false);
       }
     }
-  }, [activeGoogleConnection, apiClient, isSyncingGoogle]);
-
-  const handleNavigateReconnect = useCallback(() => {
-    if (router) {
-      router.push('/settings', { query: { tab: 'preferences' } });
-    } else if (typeof window !== 'undefined') {
-      window.location.assign('/settings?tab=preferences');
-    }
-  }, [router]);
-
-  const [liveClock, setLiveClock] = useState<Date>(() => controlledNow ?? new Date());
-
-  useEffect(() => {
-    if (controlledNow) {
-      setLiveClock(controlledNow);
-      return undefined;
-    }
-    const timerId = window.setInterval(() => {
-      setLiveClock(new Date());
-    }, 30_000);
-    return () => window.clearInterval(timerId);
-  }, [controlledNow]);
-
-  const now = controlledNow ?? liveClock;
-  const todayIso = toLocalDateIso(now);
-
-  const [viewMode, setViewMode] = useState<CalendarViewMode>(initialView);
-  const [anchorDateIso, setAnchorDateIso] = useState<string>(() => todayIso);
-  const [periodDirection, setPeriodDirection] = useState<-1 | 1>(1);
-  const [hasSteppedPeriod, setHasSteppedPeriod] = useState(false);
-  const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
-  const [dock, setDock] = useState<DockState>(null);
-  const durationGroupId = useId();
-  const reduceMotionConfig = useReducedMotionConfig();
-  const isReducedMotion =
-    Boolean(reduceMotionConfig) ||
-    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
-
-  const [draft, setDraft] = useState<EventDraft>(() => ({
-    title: '',
-    dateIso: todayIso,
-    startHour: Math.max(GRID_START_HOUR, Math.min(GRID_END_HOUR, now.getHours())),
-    startMinute: 0,
-    durationMinutes: 60,
-    location: '',
-    notes: '',
-    colorTone: 'accent',
-  }));
-
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-
-  const copy = useMemo(
-    () =>
-      locale === 'en'
-        ? {
-            viewSwitchLabel: 'Calendar view',
-            day: 'Day',
-            week: 'Week',
-            agenda: 'Agenda',
-            prevPeriod: viewMode === 'day' ? 'Previous day' : 'Previous week',
-            nextPeriod: viewMode === 'day' ? 'Next day' : 'Next week',
-            goToday: t('common.today'),
-            newEvent: 'New event',
-            createHeading: 'Create event',
-            editHeading: 'Edit event',
-            taskHeading: 'Scheduled task',
-            close: t('common.close'),
-            titlePlaceholder: 'Title',
-            locationPlaceholder: 'Location',
-            notesPlaceholder: 'Notes',
-            scheduleCaption: 'Schedule',
-            durationCaption: 'Duration',
-            toneCaption: 'Color',
-            createAction: 'Create',
-            saveAction: t('common.save'),
-            deleteEvent: 'Delete event',
-            taskBadge: 'Task',
-            markDone: 'Mark as done',
-            markPending: 'Mark as pending',
-            doneLabel: 'Done',
-            pendingLabel: 'Pending',
-            slotLabelPrefix: 'Create event',
-            dayButtonPrefix: 'Focus day',
-            syncGoogleCalendar: 'Sync Google Calendar',
-            googleReauthBanner: 'Your Google Calendar connection expired',
-            googleReconnect: 'Reconnect',
-            toneLabels: {
-              accent: 'Accent',
-              neutral: 'Graphite',
-              success: 'Emerald',
-              warning: 'Amber',
-              danger: 'Crimson',
-            } as Record<CalendarEventTone, string>,
-          }
-        : {
-            viewSwitchLabel: 'Vista de calendario',
-            day: 'Día',
-            week: 'Semana',
-            agenda: 'Agenda',
-            prevPeriod: viewMode === 'day' ? 'Día anterior' : 'Semana anterior',
-            nextPeriod: viewMode === 'day' ? 'Día siguiente' : 'Semana siguiente',
-            goToday: t('common.today'),
-            newEvent: 'Nuevo evento',
-            createHeading: 'Crear evento',
-            editHeading: 'Editar evento',
-            taskHeading: 'Tarea programada',
-            close: t('common.close'),
-            titlePlaceholder: 'Título',
-            locationPlaceholder: 'Ubicación',
-            notesPlaceholder: 'Notas',
-            scheduleCaption: 'Horario',
-            durationCaption: 'Duración',
-            toneCaption: 'Tono',
-            createAction: 'Crear',
-            saveAction: t('common.save'),
-            deleteEvent: 'Eliminar evento',
-            taskBadge: 'Tarea',
-            markDone: 'Marcar como hecha',
-            markPending: 'Marcar como pendiente',
-            doneLabel: 'Hecha',
-            pendingLabel: 'Pendiente',
-            slotLabelPrefix: 'Crear evento',
-            dayButtonPrefix: 'Ver día',
-            syncGoogleCalendar: 'Sincronizar Google Calendar',
-            googleReauthBanner: 'Tu conexión con Google Calendar venció',
-            googleReconnect: 'Reconectar',
-            toneLabels: {
-              accent: 'Acento',
-              neutral: 'Grafito',
-              success: 'Esmeralda',
-              warning: 'Ámbar',
-              danger: 'Carmesí',
-            } as Record<CalendarEventTone, string>,
-          },
-    [locale, t, viewMode],
-  );
+  }, [
+    activeGoogleConnection,
+    apiClient,
+    copy.googleSyncErrorBody,
+    copy.googleSyncErrorTitle,
+    isSyncingGoogle,
+    pushToast,
+  ]);
 
   const viewOptions = useMemo<readonly SegmentedTabOption<CalendarViewMode>[]>(
     () => [
@@ -781,22 +431,7 @@ export function CalendarWorkspace({
   const visibleDays = useMemo<readonly DayColumnDescriptor[]>(() => {
     if (viewMode === 'day') {
       const matched = weekDays.find((day) => day.dateIso === anchorDateIso);
-      if (matched) {
-        return [matched];
-      }
-      const date = parseLocalDateIso(anchorDateIso) ?? new Date();
-      const weekdayFmt = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-        weekday: 'short',
-      });
-      return [
-        {
-          dateIso: anchorDateIso,
-          date,
-          weekdayShort: capitalize(weekdayFmt.format(date).replace(/\.$/, '')),
-          dayNumber: date.getDate(),
-          isToday: anchorDateIso === todayIso,
-        },
-      ];
+      return matched ? [matched] : [buildSingleDayDescriptor(anchorDateIso, todayIso, locale)];
     }
     return weekDays;
   }, [anchorDateIso, locale, todayIso, viewMode, weekDays]);
@@ -806,56 +441,98 @@ export function CalendarWorkspace({
     [anchorDateIso, locale],
   );
 
-  const scheduledTasks = useMemo<readonly ScheduledTaskEntry[]>(() => {
+  // Split tasks with a resolvable dueLabel into timed tasks (grid) and undated-time tasks (All-Day strip + Agenda)
+  const calendarTasks = useMemo<readonly CalendarTaskEntry[]>(() => {
     const referenceDate = parseLocalDateIso(todayIso) ?? new Date();
-    const entries: ScheduledTaskEntry[] = [];
+    const entries: CalendarTaskEntry[] = [];
     for (const task of tasks) {
-      if (!task.dueLabel || !task.dueTime) {
+      if (!task.dueLabel) {
         continue;
       }
       const dateIso = resolveTaskDueDateIso(task.dueLabel, referenceDate);
-      const parsedTime = parseTaskTime(task.dueTime);
-      if (!dateIso || !parsedTime) {
+      if (!dateIso) {
         continue;
       }
-      entries.push({
-        kind: 'task',
-        id: task.id,
-        task,
-        dateIso,
-        startHour: parsedTime.hour,
-        startMinute: parsedTime.minute,
-        durationMinutes: 30,
-      });
+      const parsedTime = parseTaskTime(task.dueTime);
+      if (parsedTime) {
+        entries.push({
+          kind: 'task',
+          id: task.id,
+          task,
+          dateIso,
+          hasTime: true,
+          startHour: parsedTime.hour,
+          startMinute: parsedTime.minute,
+          durationMinutes: 30,
+        });
+      } else {
+        entries.push({
+          kind: 'task',
+          id: task.id,
+          task,
+          dateIso,
+          hasTime: false,
+          startHour: 0,
+          startMinute: 0,
+          durationMinutes: 0,
+        });
+      }
     }
     return entries;
   }, [todayIso, tasks]);
 
-  const eventsByDay = useMemo(() => {
-    const map = new Map<string, WorkspaceCalendarEvent[]>();
+  const { allDayEventsByDay, timedEventsByDay } = useMemo(() => {
+    const allDayMap = new Map<string, WorkspaceCalendarEvent[]>();
+    const timedMap = new Map<string, WorkspaceCalendarEvent[]>();
     for (const event of events) {
-      const list = map.get(event.dateIso);
+      const target = isAllDayEvent(event) ? allDayMap : timedMap;
+      const list = target.get(event.dateIso);
       if (list) {
         list.push(event);
       } else {
-        map.set(event.dateIso, [event]);
+        target.set(event.dateIso, [event]);
       }
     }
-    return map;
+    return { allDayEventsByDay: allDayMap, timedEventsByDay: timedMap };
   }, [events]);
 
-  const tasksByDay = useMemo(() => {
-    const map = new Map<string, ScheduledTaskEntry[]>();
-    for (const entry of scheduledTasks) {
-      const list = map.get(entry.dateIso);
+  const { undatedTasksByDay, timedTasksByDay } = useMemo(() => {
+    const undatedMap = new Map<string, CalendarTaskEntry[]>();
+    const timedMap = new Map<string, CalendarTaskEntry[]>();
+    for (const entry of calendarTasks) {
+      const target = entry.hasTime ? timedMap : undatedMap;
+      const list = target.get(entry.dateIso);
       if (list) {
         list.push(entry);
       } else {
-        map.set(entry.dateIso, [entry]);
+        target.set(entry.dateIso, [entry]);
+      }
+    }
+    return { undatedTasksByDay: undatedMap, timedTasksByDay: timedMap };
+  }, [calendarTasks]);
+
+  // Memoize overlapping lane layout per visible day so dock/popover/toast state never recalculates lanes
+  const positionedItemsByDay = useMemo(() => {
+    const map = new Map<string, readonly PositionedGridItem[]>();
+    for (const day of visibleDays) {
+      const dayEvents = timedEventsByDay.get(day.dateIso) ?? [];
+      const dayTasks = timedTasksByDay.get(day.dateIso) ?? [];
+      if (dayEvents.length > 0 || dayTasks.length > 0) {
+        map.set(day.dateIso, layoutDayItems(dayEvents, dayTasks));
       }
     }
     return map;
-  }, [scheduledTasks]);
+  }, [timedEventsByDay, timedTasksByDay, visibleDays]);
+
+  const hasVisibleAllDayItems = useMemo(
+    () =>
+      visibleDays.some(
+        (day) =>
+          (allDayEventsByDay.get(day.dateIso)?.length ?? 0) > 0 ||
+          (undatedTasksByDay.get(day.dateIso)?.length ?? 0) > 0,
+      ),
+    [allDayEventsByDay, undatedTasksByDay, visibleDays],
+  );
 
   const agendaGroups = useMemo(() => {
     const weekStartIso = weekDays[0]?.dateIso ?? todayIso;
@@ -874,7 +551,7 @@ export function CalendarWorkspace({
           readonly kind: 'task';
           readonly dateIso: string;
           readonly sortMinutes: number;
-          readonly taskEntry: ScheduledTaskEntry;
+          readonly taskEntry: CalendarTaskEntry;
         };
 
     const all: AgendaEntry[] = [];
@@ -884,18 +561,18 @@ export function CalendarWorkspace({
           key: `event:${event.id}`,
           kind: 'event',
           dateIso: event.dateIso,
-          sortMinutes: event.startHour * 60 + event.startMinute,
+          sortMinutes: isAllDayEvent(event) ? -2 : event.startHour * 60 + event.startMinute,
           event,
         });
       }
     }
-    for (const taskEntry of scheduledTasks) {
+    for (const taskEntry of calendarTasks) {
       if (taskEntry.dateIso >= minIso) {
         all.push({
           key: `task:${taskEntry.id}`,
           kind: 'task',
           dateIso: taskEntry.dateIso,
-          sortMinutes: taskEntry.startHour * 60 + taskEntry.startMinute,
+          sortMinutes: taskEntry.hasTime ? taskEntry.startHour * 60 + taskEntry.startMinute : -1,
           taskEntry,
         });
       }
@@ -925,83 +602,135 @@ export function CalendarWorkspace({
       isToday: dateIso === todayIso,
       items,
     }));
-  }, [events, locale, scheduledTasks, todayIso, weekDays]);
+  }, [calendarTasks, events, locale, todayIso, weekDays]);
+
+  const activeDockEvent = useMemo(() => {
+    if (dock?.mode !== 'edit') {
+      return null;
+    }
+    return events.find((item) => item.id === dock.eventId) ?? null;
+  }, [dock, events]);
 
   const activeDockTask = useMemo(() => {
     if (dock?.mode !== 'task') {
       return null;
     }
-    return scheduledTasks.find((entry) => entry.id === dock.taskId) ?? null;
-  }, [dock, scheduledTasks]);
+    return calendarTasks.find((entry) => entry.id === dock.taskId) ?? null;
+  }, [calendarTasks, dock]);
+
+  const captureTriggerFocus = useCallback(() => {
+    if (dockRef.current === null && typeof document !== 'undefined') {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+  }, []);
 
   const openCreateDock = useCallback(
     (dateIso: string, startHour: number, startMinute: CalendarEventMinute = 0) => {
+      captureTriggerFocus();
       const clamped = clampHour(startHour);
-      setDraft({
-        title: '',
-        dateIso,
-        startHour: clamped,
-        startMinute,
-        durationMinutes: 60,
-        location: '',
-        notes: '',
-        colorTone: 'accent',
-      });
       setDock({ mode: 'create', dateIso, startHour: clamped, startMinute });
     },
-    [],
+    [captureTriggerFocus],
   );
 
-  const openEditDock = useCallback((event: WorkspaceCalendarEvent) => {
-    setDraft({
-      title: event.title,
-      dateIso: event.dateIso,
-      startHour: event.startHour,
-      startMinute: event.startMinute,
-      durationMinutes: event.durationMinutes,
-      location: event.location ?? '',
-      notes: event.notes ?? '',
-      colorTone: event.colorTone ?? 'accent',
-    });
-    setDock({ mode: 'edit', eventId: event.id });
-  }, []);
+  const openEditDock = useCallback(
+    (event: WorkspaceCalendarEvent) => {
+      captureTriggerFocus();
+      setDock({ mode: 'edit', eventId: event.id });
+    },
+    [captureTriggerFocus],
+  );
+
+  const openTaskDock = useCallback(
+    (taskId: string) => {
+      captureTriggerFocus();
+      setDock({ mode: 'task', taskId });
+    },
+    [captureTriggerFocus],
+  );
 
   const closeDock = useCallback(() => {
     setDock(null);
+    const triggerToRestore = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (triggerToRestore && typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        if (triggerToRestore.isConnected) {
+          triggerToRestore.focus();
+        }
+      });
+    }
   }, []);
 
-  // Focus title field cleanly when opening the create or edit dock
-  useEffect(() => {
-    if (dock?.mode === 'create' || dock?.mode === 'edit') {
-      const frameId = window.requestAnimationFrame(() => {
-        titleInputRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(frameId);
-    }
-    return undefined;
-  }, [dock]);
-
-  // Escape closes inline right dock
-  useEffect(() => {
-    if (dock === null || typeof window === 'undefined') {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (isEscapeOwnedByLayerAbove(event)) {
-          return;
-        }
-        event.stopPropagation();
-        closeDock();
+  // Frame working day immediately on mount and when switching into Day/Week grid view
+  useLayoutEffect(() => {
+    const isGridView = viewMode !== 'agenda';
+    const surface = surfaceRef.current;
+    if (!isGridView) {
+      prevWasGridRef.current = false;
+      if (surface) {
+        surface.scrollTop = 0;
       }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [closeDock, dock]);
+      return;
+    }
+    if (prevWasGridRef.current || !surface) {
+      return;
+    }
+    prevWasGridRef.current = true;
+    const currentNow = controlledNow ?? new Date();
+    const currentHour = currentNow.getHours();
+    const targetHour = currentHour < 6 ? 7.5 : Math.max(0, currentHour - 2);
+    const firstCell = surface.querySelector<HTMLElement>('.cedar-cal-gutter__cell');
+    const measuredHeight = firstCell?.getBoundingClientRect().height ?? 0;
+    const rootFontSize =
+      typeof window !== 'undefined'
+        ? Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16
+        : 16;
+    const hourPx = measuredHeight > 0 ? measuredHeight : 3.5 * rootFontSize;
+    surface.scrollTop = Math.round(targetHour * hourPx);
+  }, [controlledNow, viewMode]);
+
+  // Deep-link support: /calendar?event=<id> jumps anchor to the event's day and opens it in the dock
+  const deepLinkEventId = router?.query.get('event')?.trim() || null;
+  const handledDeepLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!deepLinkEventId) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+    if (handledDeepLinkRef.current === deepLinkEventId) {
+      return;
+    }
+    const matched = events.find((item) => item.id === deepLinkEventId);
+    if (!matched) {
+      return;
+    }
+    handledDeepLinkRef.current = deepLinkEventId;
+    setTransitionKind('period');
+    setAnchorDateIso(matched.dateIso);
+    openEditDock(matched);
+
+    if (router) {
+      const nextQuery = new URLSearchParams(router.query);
+      nextQuery.delete('event');
+      const hasRemaining = Array.from(nextQuery.keys()).length > 0;
+      router.replace(
+        router.route === '/calendar' ? '/calendar' : router.route,
+        hasRemaining ? { query: nextQuery } : undefined,
+      );
+    }
+  }, [deepLinkEventId, events, openEditDock, router]);
+
+  const handleViewModeChange = useCallback((nextView: CalendarViewMode) => {
+    setTransitionKind('view');
+    setViewMode(nextView);
+  }, []);
 
   const handleStepPeriod = useCallback(
     (direction: -1 | 1) => {
-      setHasSteppedPeriod(true);
+      setTransitionKind('period');
       setPeriodDirection(direction);
       const stepDays = viewMode === 'day' ? 1 : 7;
       setAnchorDateIso((current) => addDaysToDateIso(current, direction * stepDays));
@@ -1010,7 +739,7 @@ export function CalendarWorkspace({
   );
 
   const handleJumpToday = useCallback(() => {
-    setHasSteppedPeriod(true);
+    setTransitionKind('period');
     setPeriodDirection(anchorDateIso > todayIso ? -1 : 1);
     setAnchorDateIso(todayIso);
   }, [anchorDateIso, todayIso]);
@@ -1018,7 +747,7 @@ export function CalendarWorkspace({
   const handleJumpToDate = useCallback(
     (date: Date) => {
       const nextIso = toLocalDateIso(date);
-      setHasSteppedPeriod(true);
+      setTransitionKind('period');
       setPeriodDirection(nextIso < anchorDateIso ? -1 : 1);
       setAnchorDateIso(nextIso);
       setPeriodJumpOpen(false);
@@ -1027,74 +756,110 @@ export function CalendarWorkspace({
   );
 
   const handleQuickAddClick = useCallback(() => {
-    if (dock?.mode === 'create') {
+    if (dockRef.current?.mode === 'create') {
       closeDock();
       return;
     }
-    const defaultHour = Math.max(GRID_START_HOUR, Math.min(GRID_END_HOUR, now.getHours()));
+    const currentNow = controlledNow ?? new Date();
+    const defaultHour = Math.max(GRID_START_HOUR, Math.min(GRID_END_HOUR, currentNow.getHours()));
     openCreateDock(anchorDateIso, defaultHour, 0);
-  }, [anchorDateIso, closeDock, dock?.mode, now, openCreateDock]);
+  }, [anchorDateIso, closeDock, controlledNow, openCreateDock]);
 
-  const handleSubmitEvent = useCallback(
-    (formEvent: FormEvent<HTMLFormElement>) => {
-      formEvent.preventDefault();
-      const cleanTitle = draft.title.trim();
-      if (!cleanTitle) {
+  const handleDeleteEvent = useCallback(
+    (eventId: string) => {
+      const snapshot = events.find((item) => item.id === eventId) ?? null;
+      deleteEvent(eventId);
+      closeDock();
+      if (snapshot) {
+        pushToast({
+          title: copy.eventDeleted,
+          tone: 'neutral',
+          duration: UNDO_TOAST_DURATION_MS,
+          action: {
+            label: copy.undoAction,
+            onClick: () => {
+              reinsertEvent(snapshot);
+            },
+          },
+        });
+      }
+    },
+    [closeDock, copy.eventDeleted, copy.undoAction, deleteEvent, events, pushToast, reinsertEvent],
+  );
+
+  // Workspace keyboard shortcuts: T (Today), D (Day), W (Week), A (Agenda), C (Create), [ / ] (Prev / Next)
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (isEditableTarget(event.target) || periodJumpOpen || hasOpenModalOrPopover()) {
         return;
       }
 
-      if (dock?.mode === 'edit') {
-        updateEvent(dock.eventId, {
-          title: cleanTitle,
-          dateIso: draft.dateIso,
-          startHour: draft.startHour,
-          startMinute: draft.startMinute,
-          durationMinutes: draft.durationMinutes,
-          location: draft.location.trim() || null,
-          notes: draft.notes.trim() || null,
-          colorTone: draft.colorTone,
-        });
-      } else {
-        addEvent({
-          title: cleanTitle,
-          dateIso: draft.dateIso,
-          startHour: draft.startHour,
-          startMinute: draft.startMinute,
-          durationMinutes: draft.durationMinutes,
-          location: draft.location.trim() || null,
-          notes: draft.notes.trim() || null,
-          colorTone: draft.colorTone,
-        });
+      if (event.key === '[') {
+        event.preventDefault();
+        handleStepPeriod(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        handleStepPeriod(1);
+        return;
       }
 
-      closeDock();
-    },
-    [addEvent, closeDock, dock, draft, updateEvent],
-  );
+      const lower = event.key.toLowerCase();
+      if (lower === 't') {
+        event.preventDefault();
+        handleJumpToday();
+      } else if (lower === 'd') {
+        event.preventDefault();
+        handleViewModeChange('day');
+      } else if (lower === 'w') {
+        event.preventDefault();
+        handleViewModeChange('week');
+      } else if (lower === 'a') {
+        event.preventDefault();
+        handleViewModeChange('agenda');
+      } else if (lower === 'c') {
+        event.preventDefault();
+        const currentNow = controlledNow ?? new Date();
+        const defaultHour = Math.max(
+          GRID_START_HOUR,
+          Math.min(GRID_END_HOUR, currentNow.getHours()),
+        );
+        openCreateDock(anchorDateIso, defaultHour, 0);
+      }
+    };
 
-  const handleDeleteCurrentEvent = useCallback(() => {
-    if (dock?.mode !== 'edit') {
-      return;
-    }
-    deleteEvent(dock.eventId);
-    closeDock();
-  }, [closeDock, deleteEvent, dock]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    anchorDateIso,
+    controlledNow,
+    handleJumpToday,
+    handleStepPeriod,
+    handleViewModeChange,
+    openCreateDock,
+    periodJumpOpen,
+  ]);
 
-  const handleTimePickerChange = useCallback((nextTime: string) => {
-    const match = /^(\d{1,2}):(\d{2})$/.exec(nextTime.trim());
-    if (!match) {
-      return;
-    }
-    const nextHour = clampHour(Number(match[1]));
-    const nextMinute = snapMinuteToQuarter(Number(match[2]));
-    setDraft((prev) => ({ ...prev, startHour: nextHour, startMinute: nextMinute }));
-  }, []);
-
-  const nowHour = now.getHours();
-  const nowMinute = now.getMinutes();
-  const showNowLine = nowHour >= GRID_START_HOUR && nowHour <= GRID_END_HOUR;
-  const nowOffsetHours = nowHour - GRID_START_HOUR + nowMinute / 60;
-  const hasAnyScheduledItems = events.length > 0 || scheduledTasks.length > 0;
+  const hasAnyScheduledItems = events.length > 0 || calendarTasks.length > 0;
+  const stageKey =
+    viewMode === 'agenda'
+      ? `agenda-${weekDays[0]?.dateIso ?? anchorDateIso}`
+      : `${viewMode}-${visibleDays[0]?.dateIso ?? anchorDateIso}`;
+  const stageVariants = transitionKind === 'view' ? viewSwitchVariants : sharedAxisSlideVariants;
 
   return (
     <section
@@ -1131,7 +896,7 @@ export function CalendarWorkspace({
                 <CalendarPickerSurface
                   key={periodJumpOpen ? `${anchorDateIso}-jump` : 'closed'}
                   selectedDate={parseLocalDateIso(anchorDateIso)}
-                  today={now}
+                  today={referenceNow}
                   locale={locale}
                   onSelectDate={handleJumpToDate}
                 />
@@ -1172,7 +937,7 @@ export function CalendarWorkspace({
               size="sm"
               options={viewOptions}
               value={viewMode}
-              onValueChange={setViewMode}
+              onValueChange={handleViewModeChange}
               layoutId="cedar-calendar-workspace-view"
             />
 
@@ -1235,12 +1000,21 @@ export function CalendarWorkspace({
 
         {/* ── Main Schedule Surface ────────────────────────────── */}
         <div
+          ref={surfaceRef}
           className="cedar-cal-surface cedar-scroll-contain"
           data-testid="calendar-surface"
           data-view={viewMode}
         >
           {viewMode === 'agenda' ? (
-            <div className="cedar-cal-agenda" data-testid="calendar-agenda-view">
+            <motion.div
+              key={stageKey}
+              className="cedar-cal-agenda"
+              data-testid="calendar-agenda-view"
+              custom={periodDirection}
+              variants={stageVariants}
+              initial="enter"
+              animate="center"
+            >
               {agendaGroups.length === 0 ? (
                 <div className="cedar-quiet-empty cedar-quiet-empty--page cedar-flow-in">
                   <CalendarIcon size={18} strokeWidth={1.5} aria-hidden="true" />
@@ -1282,12 +1056,14 @@ export function CalendarWorkspace({
                           {group.items.map((item) => {
                             if (item.kind === 'event') {
                               const { event } = item;
+                              const allDay = isAllDayEvent(event);
                               const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
                               return (
                                 <li key={item.key} className="cedar-cal-agenda__list-item">
                                   <button
                                     type="button"
                                     data-tone={event.colorTone ?? 'accent'}
+                                    data-all-day={allDay ? 'true' : undefined}
                                     data-selected={isSelected ? 'true' : undefined}
                                     data-item-kind="event"
                                     className="cedar-cal-agenda__row cedar-pressable"
@@ -1299,11 +1075,13 @@ export function CalendarWorkspace({
                                       aria-hidden="true"
                                     />
                                     <span className="cedar-cal-agenda__time cedar-tabular">
-                                      {formatTimeRange(
-                                        event.startHour,
-                                        event.startMinute,
-                                        event.durationMinutes,
-                                      )}
+                                      {allDay
+                                        ? copy.allDayLabel
+                                        : formatTimeRange(
+                                            event.startHour,
+                                            event.startMinute,
+                                            event.durationMinutes,
+                                          )}
                                     </span>
                                     <span className="cedar-cal-agenda__copy">
                                       <span className="cedar-cal-agenda__title">{event.title}</span>
@@ -1327,6 +1105,7 @@ export function CalendarWorkspace({
                               <li key={item.key} className="cedar-cal-agenda__list-item">
                                 <div
                                   data-item-kind="task"
+                                  data-all-day={!taskEntry.hasTime ? 'true' : undefined}
                                   data-done={isDone ? 'true' : undefined}
                                   data-selected={isSelected ? 'true' : undefined}
                                   className="cedar-cal-agenda__row cedar-cal-agenda__row--task"
@@ -1352,12 +1131,17 @@ export function CalendarWorkspace({
                                     )}
                                   </button>
                                   <span className="cedar-cal-agenda__time cedar-tabular">
-                                    {formatEventTime24(taskEntry.startHour, taskEntry.startMinute)}
+                                    {taskEntry.hasTime
+                                      ? formatEventTime24(
+                                          taskEntry.startHour,
+                                          taskEntry.startMinute,
+                                        )
+                                      : copy.anytimeLabel}
                                   </span>
                                   <button
                                     type="button"
                                     className="cedar-cal-agenda__task-open"
-                                    onClick={() => setDock({ mode: 'task', taskId: taskEntry.id })}
+                                    onClick={() => openTaskDock(taskEntry.id)}
                                   >
                                     <span
                                       className={cn(
@@ -1381,50 +1165,136 @@ export function CalendarWorkspace({
                   })}
                 </div>
               )}
-            </div>
+            </motion.div>
           ) : (
             <motion.div
-              key={`${viewMode}-${visibleDays[0]?.dateIso ?? anchorDateIso}`}
+              key={stageKey}
               className="cedar-cal-grid-wrap"
               data-view={viewMode}
-              initial={
-                isReducedMotion || !hasSteppedPeriod
-                  ? false
-                  : { opacity: 0.6, x: periodDirection * 24 }
-              }
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.3, ease: liquidMorphEase }}
+              custom={periodDirection}
+              variants={stageVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
             >
-              {/* Sticky Day Columns Header */}
-              <div className="cedar-cal-days-header" data-view={viewMode}>
-                <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
-                {visibleDays.map((day) => (
-                  <button
-                    key={day.dateIso}
-                    type="button"
-                    data-date={day.dateIso}
-                    data-today={day.isToday ? 'true' : undefined}
-                    aria-label={`${copy.dayButtonPrefix} ${day.weekdayShort} ${day.dayNumber}`}
-                    className="cedar-cal-day-header cedar-pressable"
-                    onClick={() => {
-                      setAnchorDateIso(day.dateIso);
-                      if (viewMode === 'week') {
-                        setViewMode('day');
-                      }
-                    }}
-                  >
-                    <span className="cedar-cal-day-header__name">{day.weekdayShort}</span>
-                    <span
-                      className="cedar-cal-day-header__num cedar-tabular"
+              {/* Sticky Top Stack: Day Headers + Calm All-Day & Undated Tasks Strip */}
+              <div className="cedar-cal-sticky-top">
+                <div className="cedar-cal-days-header" data-view={viewMode}>
+                  <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
+                  {visibleDays.map((day) => (
+                    <button
+                      key={day.dateIso}
+                      type="button"
+                      data-date={day.dateIso}
                       data-today={day.isToday ? 'true' : undefined}
+                      aria-label={`${copy.dayButtonPrefix} ${day.weekdayShort} ${day.dayNumber}`}
+                      className="cedar-cal-day-header cedar-pressable"
+                      onClick={() => {
+                        setAnchorDateIso(day.dateIso);
+                        if (viewMode === 'week') {
+                          handleViewModeChange('day');
+                        }
+                      }}
                     >
-                      {day.dayNumber}
-                    </span>
-                  </button>
-                ))}
+                      <span className="cedar-cal-day-header__name">{day.weekdayShort}</span>
+                      <span
+                        className="cedar-cal-day-header__num cedar-tabular"
+                        data-today={day.isToday ? 'true' : undefined}
+                      >
+                        {day.dayNumber}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {hasVisibleAllDayItems ? (
+                  <div
+                    className="cedar-cal-allday-strip"
+                    data-testid="calendar-allday-strip"
+                    data-view={viewMode}
+                  >
+                    <div className="cedar-cal-allday-strip__gutter">
+                      <span className="cedar-cal-allday-strip__label">{copy.allDayLabel}</span>
+                    </div>
+                    {visibleDays.map((day) => {
+                      const dayAllDayEvents = allDayEventsByDay.get(day.dateIso) ?? [];
+                      const dayUndatedTasks = undatedTasksByDay.get(day.dateIso) ?? [];
+                      return (
+                        <div
+                          key={day.dateIso}
+                          data-date={day.dateIso}
+                          data-today={day.isToday ? 'true' : undefined}
+                          className="cedar-cal-allday-strip__cell"
+                        >
+                          {dayAllDayEvents.map((event) => {
+                            const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
+                            return (
+                              <button
+                                key={`allday-event:${event.id}`}
+                                type="button"
+                                data-item-kind="event"
+                                data-all-day="true"
+                                data-event-id={event.id}
+                                data-tone={event.colorTone ?? 'accent'}
+                                data-selected={isSelected ? 'true' : undefined}
+                                className="cedar-cal-allday-chip cedar-cal-allday-chip--event cedar-pressable"
+                                onClick={() => openEditDock(event)}
+                              >
+                                <span className="cedar-cal-allday-chip__title">{event.title}</span>
+                              </button>
+                            );
+                          })}
+
+                          {dayUndatedTasks.map((taskEntry) => {
+                            const isDone = taskEntry.task.status === 'done';
+                            const isSelected =
+                              dock?.mode === 'task' && dock.taskId === taskEntry.id;
+                            return (
+                              <button
+                                key={`allday-task:${taskEntry.id}`}
+                                type="button"
+                                data-item-kind="task"
+                                data-all-day="true"
+                                data-task-id={taskEntry.id}
+                                data-done={isDone ? 'true' : undefined}
+                                data-selected={isSelected ? 'true' : undefined}
+                                className="cedar-cal-allday-chip cedar-cal-allday-chip--task cedar-pressable"
+                                onClick={() => openTaskDock(taskEntry.id)}
+                              >
+                                {isDone ? (
+                                  <CheckCircle2
+                                    size={11}
+                                    strokeWidth={1.75}
+                                    className="cedar-cal-allday-chip__icon"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Circle
+                                    size={11}
+                                    strokeWidth={1.75}
+                                    className="cedar-cal-allday-chip__icon"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span
+                                  className={cn(
+                                    'cedar-cal-allday-chip__title',
+                                    isDone && 'cedar-cal-block__title--done',
+                                  )}
+                                >
+                                  {taskEntry.task.title}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
 
-              {/* Time Grid Body (07:00 - 21:00) */}
+              {/* Full 24h Time Grid Body (00:00 - 23:00) */}
               <div className="cedar-cal-grid-body" data-view={viewMode}>
                 {/* Left Time Gutter */}
                 <div className="cedar-cal-gutter" aria-hidden="true">
@@ -1440,9 +1310,7 @@ export function CalendarWorkspace({
                 {/* Day Columns */}
                 <div className="cedar-cal-columns" data-view={viewMode}>
                   {visibleDays.map((day) => {
-                    const dayEvents = eventsByDay.get(day.dateIso) ?? [];
-                    const dayTasks = tasksByDay.get(day.dateIso) ?? [];
-                    const positionedItems = layoutDayItems(dayEvents, dayTasks);
+                    const positionedItems = positionedItemsByDay.get(day.dateIso) ?? [];
 
                     return (
                       <div
@@ -1451,12 +1319,12 @@ export function CalendarWorkspace({
                         data-today={day.isToday ? 'true' : undefined}
                         className="cedar-cal-day-col"
                       >
-                        {/* Interactive Hour Slots (07:00..21:00) */}
+                        {/* Interactive Hour Slots (00:00..23:00) */}
                         {GRID_HOURS.map((hour) => {
                           const isCreatingSlot =
                             dock?.mode === 'create' &&
-                            draft.dateIso === day.dateIso &&
-                            draft.startHour === hour;
+                            dock.dateIso === day.dateIso &&
+                            dock.startHour === hour;
                           const hourLabel = formatEventTime24(hour, 0);
                           return (
                             <button
@@ -1477,17 +1345,9 @@ export function CalendarWorkspace({
                           );
                         })}
 
-                        {/* Live Current-Time Hairline Indicator */}
-                        {day.isToday && showNowLine ? (
-                          <div
-                            className="cedar-cal-now-line"
-                            data-testid="calendar-now-indicator"
-                            data-time={formatEventTime24(nowHour, nowMinute)}
-                            style={{
-                              insetBlockStart: `calc(${nowOffsetHours} * var(--cedar-cal-hour-height))`,
-                            }}
-                            aria-hidden="true"
-                          />
+                        {/* Isolated Live Current-Time Hairline Indicator */}
+                        {day.isToday ? (
+                          <CurrentTimeIndicator controlledNow={controlledNow} />
                         ) : null}
 
                         {/* Positioned Calendar Events & Scheduled Tasks */}
@@ -1553,7 +1413,7 @@ export function CalendarWorkspace({
                                 data-done={isDone ? 'true' : undefined}
                                 data-selected={isSelected ? 'true' : undefined}
                                 className="cedar-cal-block cedar-cal-block--task cedar-pressable"
-                                onClick={() => setDock({ mode: 'task', taskId: taskEntry.id })}
+                                onClick={() => openTaskDock(taskEntry.id)}
                               >
                                 <span className="cedar-cal-block__task-head">
                                   {isDone ? (
@@ -1610,246 +1470,29 @@ export function CalendarWorkspace({
         </div>
       </div>
 
-      {/* ── Smooth Inline Right-Hand Docked Panel (Zero Backdrop!) ── */}
-      <div
-        className="cedar-cal-layout__dock"
-        data-open={dock !== null ? 'true' : undefined}
-        aria-hidden={dock === null ? 'true' : undefined}
-      >
-        {dock !== null ? (
-          <div
-            key={dock.mode === 'edit' ? `edit-${dock.eventId}` : dock.mode}
-            className="cedar-cal-dock cedar-dock-reveal"
-            data-testid="calendar-event-dock"
-          >
-            <RadialReveal delay={0.04} origin="top-right" />
-            {dock.mode === 'task' && activeDockTask ? (
-              <section aria-label={copy.taskHeading} className="cedar-cal-dock__panel">
-                <header className="cedar-cal-dock__header cedar-cal-dock__header-card">
-                  <div className="cedar-cal-dock__top-bar">
-                    <button
-                      type="button"
-                      aria-label={copy.close}
-                      className="cedar-cal-dock__close cedar-pressable"
-                      onClick={closeDock}
-                    >
-                      <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                    <span className="cedar-cal-dock__task-pill">{copy.taskBadge}</span>
-                  </div>
-                  <h2 className="cedar-cal-dock__title">{copy.taskHeading}</h2>
-                </header>
+      {/* ── Isolated Event & Task Dock (Desktop GPU Slide / Mobile BottomSheet) ── */}
+      <CalendarEventDock
+        dock={dock}
+        editingEvent={activeDockEvent}
+        activeTask={activeDockTask}
+        todayIso={todayIso}
+        locale={locale}
+        isNarrowViewport={isNarrowViewport}
+        onClose={closeDock}
+        onCreateEvent={addEvent}
+        onUpdateEvent={updateEvent}
+        onDeleteEvent={handleDeleteEvent}
+        onToggleTaskDone={toggleTaskDone}
+      />
 
-                <div className="cedar-cal-dock__body cedar-scroll-contain">
-                  <p className="cedar-cal-dock__task-title">{activeDockTask.task.title}</p>
-                  {activeDockTask.task.description ? (
-                    <p className="cedar-cal-dock__task-desc">{activeDockTask.task.description}</p>
-                  ) : null}
-
-                  <div className="cedar-cal-dock__task-meta cedar-tabular">
-                    <span className="cedar-cal-dock__meta-chip">
-                      <CalendarIcon size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>
-                        {formatCompactDateLabel(activeDockTask.dateIso, todayIso, locale)}
-                      </span>
-                    </span>
-                    <span className="cedar-cal-dock__meta-chip">
-                      <Clock size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>
-                        {formatEventTime24(activeDockTask.startHour, activeDockTask.startMinute)}
-                      </span>
-                    </span>
-                  </div>
-
-                  <div className="cedar-cal-dock__footer">
-                    <button
-                      type="button"
-                      className="cedar-cal-dock__submit cedar-pressable"
-                      onClick={() => toggleTaskDone(activeDockTask.id)}
-                    >
-                      {activeDockTask.task.status === 'done' ? copy.markPending : copy.markDone}
-                    </button>
-                  </div>
-                </div>
-              </section>
-            ) : (
-              <section
-                aria-label={dock.mode === 'edit' ? copy.editHeading : copy.createHeading}
-                className="cedar-cal-dock__panel"
-              >
-                <header className="cedar-cal-dock__header cedar-cal-dock__header-card">
-                  <div className="cedar-cal-dock__top-bar">
-                    <button
-                      type="button"
-                      aria-label={copy.close}
-                      className="cedar-cal-dock__close cedar-pressable"
-                      onClick={closeDock}
-                    >
-                      <X size={16} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                  </div>
-                  <h2 className="cedar-cal-dock__title">
-                    {dock.mode === 'edit' ? copy.editHeading : copy.createHeading}
-                  </h2>
-                </header>
-
-                <form className="cedar-cal-dock__form" onSubmit={handleSubmitEvent}>
-                  <div className="cedar-cal-dock__body cedar-scroll-contain">
-                    <div className="cedar-cal-dock__stack">
-                      <input
-                        ref={titleInputRef}
-                        type="text"
-                        autoComplete="off"
-                        enterKeyHint="next"
-                        aria-label={copy.titlePlaceholder}
-                        placeholder={copy.titlePlaceholder}
-                        value={draft.title}
-                        onChange={(event) => {
-                          const nextVal = event.currentTarget.value;
-                          setDraft((prev) => ({ ...prev, title: nextVal }));
-                        }}
-                        className="cedar-cal-dock__input cedar-cal-dock__input--title"
-                      />
-
-                      <div className="cedar-cal-dock__inline-row">
-                        <MapPin size={14} strokeWidth={1.5} aria-hidden="true" />
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          enterKeyHint="done"
-                          aria-label={copy.locationPlaceholder}
-                          placeholder={copy.locationPlaceholder}
-                          value={draft.location}
-                          onChange={(event) => {
-                            const nextVal = event.currentTarget.value;
-                            setDraft((prev) => ({ ...prev, location: nextVal }));
-                          }}
-                          className="cedar-cal-dock__inline-input"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="cedar-cal-dock__section">
-                      <span className="cedar-cal-dock__caption">{copy.scheduleCaption}</span>
-                      <div className="cedar-cal-dock__tile-grid">
-                        <IsoDatePickerPopover
-                          value={draft.dateIso}
-                          todayIso={todayIso}
-                          locale={locale}
-                          onChange={(nextIso) =>
-                            setDraft((prev) => ({ ...prev, dateIso: nextIso }))
-                          }
-                        />
-                        <TimePickerPopover
-                          value={formatEventTime24(draft.startHour, draft.startMinute)}
-                          onChange={handleTimePickerChange}
-                          locale={locale}
-                          align="end"
-                          className="cedar-cal-dock__tile"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="cedar-cal-dock__section">
-                      <span className="cedar-cal-dock__caption">{copy.durationCaption}</span>
-                      <LayoutGroup id={durationGroupId}>
-                        <div className="cedar-cal-dock__chips">
-                          {DURATION_OPTIONS.map((minutes) => {
-                            const active = draft.durationMinutes === minutes;
-                            return (
-                              <button
-                                key={minutes}
-                                type="button"
-                                aria-pressed={active}
-                                data-selected={active ? 'true' : undefined}
-                                className="cedar-cal-dock__chip cedar-tabular cedar-pressable"
-                                onClick={() =>
-                                  setDraft((prev) => ({ ...prev, durationMinutes: minutes }))
-                                }
-                              >
-                                {active ? (
-                                  <SelectionPill layoutId="cal-dur-pill" radius={999} />
-                                ) : null}
-                                <span>{formatDurationChip(minutes)}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </LayoutGroup>
-                    </div>
-
-                    <div className="cedar-cal-dock__section">
-                      <span className="cedar-cal-dock__caption">{copy.toneCaption}</span>
-                      <fieldset className="cedar-cal-dock__tones" aria-label={copy.toneCaption}>
-                        {EVENT_TONES.map((tone) => {
-                          const active = draft.colorTone === tone;
-                          return (
-                            <button
-                              key={tone}
-                              type="button"
-                              aria-label={copy.toneLabels[tone]}
-                              aria-pressed={active}
-                              data-tone={tone}
-                              data-selected={active ? 'true' : undefined}
-                              className="cedar-cal-dock__tone-btn cedar-pressable"
-                              onClick={() => setDraft((prev) => ({ ...prev, colorTone: tone }))}
-                            >
-                              <span
-                                className="cedar-cal-dock__tone-dot"
-                                data-tone={tone}
-                                aria-hidden="true"
-                              >
-                                {active ? <Check size={10} strokeWidth={2.2} /> : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </fieldset>
-                    </div>
-
-                    <textarea
-                      rows={3}
-                      autoComplete="off"
-                      aria-label={copy.notesPlaceholder}
-                      placeholder={copy.notesPlaceholder}
-                      value={draft.notes}
-                      onChange={(event) => {
-                        const nextVal = event.currentTarget.value;
-                        setDraft((prev) => ({ ...prev, notes: nextVal }));
-                      }}
-                      className="cedar-cal-dock__input cedar-cal-dock__input--notes"
-                    />
-                  </div>
-
-                  <div className="cedar-cal-dock__footer">
-                    {dock.mode === 'edit' ? (
-                      <button
-                        type="button"
-                        aria-label={copy.deleteEvent}
-                        className="cedar-cal-dock__delete cedar-pressable"
-                        onClick={handleDeleteCurrentEvent}
-                      >
-                        <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
-                        <span>{t('common.delete')}</span>
-                      </button>
-                    ) : (
-                      <span />
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={!draft.title.trim()}
-                      className="cedar-cal-dock__submit cedar-pressable"
-                    >
-                      {dock.mode === 'edit' ? copy.saveAction : copy.createAction}
-                    </button>
-                  </div>
-                </form>
-              </section>
-            )}
-          </div>
-        ) : null}
-      </div>
+      <ToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        position="top-center"
+        variant="pill"
+        label={copy.notificationsLabel}
+        dismissLabel={copy.dismissNotification}
+      />
     </section>
   );
 }

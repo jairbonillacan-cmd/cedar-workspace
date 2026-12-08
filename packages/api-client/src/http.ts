@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { CedarApiError, isUnauthorizedError, mapHttpStatusToErrorCode } from './errors';
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
+export const AI_TIMEOUT_MS = 60_000;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -33,7 +34,7 @@ export interface RequestOptions<TResponse = unknown> {
   query?: Record<string, QueryParamValue>;
   body?: unknown;
   headers?: Record<string, string>;
-  schema?: z.ZodType<TResponse>;
+  schema?: z.ZodType<TResponse, z.ZodTypeDef, unknown>;
   emptyResponseValue?: TResponse;
   timeoutMs?: number;
   signal?: AbortSignal;

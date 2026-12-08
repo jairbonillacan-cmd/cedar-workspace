@@ -7,8 +7,10 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import './AiFeatures.css';
 import type { SelectionQuickActionType } from './aiLocalExtractor';
@@ -41,6 +43,11 @@ interface ActionDescriptor {
 
 const VIEWPORT_PADDING_PX = 12;
 const BAR_ESTIMATED_HEIGHT_PX = 44;
+const COMPACT_VIEWPORT_BREAKPOINT_PX = 640;
+
+function readViewportWidth(): number {
+  return typeof window !== 'undefined' ? window.innerWidth : 1280;
+}
 
 export function AiSelectionBar({
   selectedText,
@@ -55,9 +62,12 @@ export function AiSelectionBar({
   className,
 }: AiSelectionBarProps): ReactNode {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const trimmedText = selectedText.trim();
   const isShown = visible && trimmedText.length > 0;
   const isBusy = pendingAction !== null;
+  const isCompactViewport = viewportWidth < COMPACT_VIEWPORT_BREAKPOINT_PX;
 
   const copy = useMemo(
     () =>
@@ -196,17 +206,55 @@ export function AiSelectionBar({
     };
   }, [isShown, onDismiss]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const layoutMeasureKey = `${actions.length}:${locale}:${viewportWidth}`;
+  useLayoutEffect(() => {
+    if (!isShown || layoutMeasureKey.length === 0) {
+      return;
+    }
+    const el = toolbarRef.current;
+    if (!el) {
+      return;
+    }
+    const width = el.offsetWidth;
+    if (width > 0) {
+      setMeasuredWidth((prev) => (prev === width ? prev : width));
+    }
+  }, [isShown, layoutMeasureKey]);
+
   const floatingStyle = useMemo<CSSProperties | undefined>(() => {
     if (!anchorRect) {
       return undefined;
     }
 
-    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    if (isCompactViewport) {
+      return {
+        position: 'fixed',
+        left: '50%',
+        bottom: 'max(5.5rem, env(safe-area-inset-bottom, 0px) + 5rem)',
+        transform: 'translateX(-50%)',
+        maxWidth: `calc(100vw - ${VIEWPORT_PADDING_PX * 2}px)`,
+      };
+    }
+
+    const fallbackWidth = Math.min(320, Math.max(120, viewportWidth - VIEWPORT_PADDING_PX * 2));
+    const effectiveWidth =
+      measuredWidth !== null && measuredWidth > 0 ? measuredWidth : fallbackWidth;
+    const halfWidth = effectiveWidth / 2;
+    const minX = VIEWPORT_PADDING_PX + halfWidth;
+    const maxX = Math.max(minX, viewportWidth - VIEWPORT_PADDING_PX - halfWidth);
     const anchorCenterX = anchorRect.left + (anchorRect.width ?? 0) / 2;
-    const clampedX = Math.max(
-      VIEWPORT_PADDING_PX + 120,
-      Math.min(viewportWidth - VIEWPORT_PADDING_PX - 120, anchorCenterX),
-    );
+    const clampedX = Math.max(minX, Math.min(maxX, anchorCenterX));
 
     const placeBelow = anchorRect.top < BAR_ESTIMATED_HEIGHT_PX + VIEWPORT_PADDING_PX * 2;
     const topPx = placeBelow
@@ -218,8 +266,9 @@ export function AiSelectionBar({
       left: `${Math.round(clampedX)}px`,
       top: `${Math.round(topPx)}px`,
       transform: 'translateX(-50%)',
+      maxWidth: `calc(100vw - ${VIEWPORT_PADDING_PX * 2}px)`,
     };
-  }, [anchorRect]);
+  }, [anchorRect, isCompactViewport, measuredWidth, viewportWidth]);
 
   const preserveEditorSelection = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -258,6 +307,12 @@ export function AiSelectionBar({
         data-testid="ai-selection-bar"
         data-state="open"
         data-origin="bottom-center"
+        data-docked={isCompactViewport && anchorRect ? 'bottom' : undefined}
+        style={
+          isCompactViewport
+            ? { flexWrap: 'wrap', justifyContent: 'center', maxWidth: '100%' }
+            : undefined
+        }
         className={cn('cedar-ai-selection-bar cedar-popover-pop', className)}
         {...focusgroupAttrs}
       >

@@ -10,7 +10,15 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import type { ComponentPropsWithoutRef } from 'react';
+import {
+  type ComponentPropsWithoutRef,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { cn } from '../../lib/cn';
 import './VoiceCapsule.css';
 
@@ -23,6 +31,11 @@ export type VoiceCapsuleState =
   | 'uploading'
   | 'error';
 
+export type VoicePlaybackRate = 1 | 1.5 | 2;
+
+const PLAYBACK_RATES: readonly VoicePlaybackRate[] = [1, 1.5, 2];
+const KEYBOARD_SEEK_STEP_SECONDS = 5;
+
 export interface VoiceCapsuleLabels {
   regionLabel: string;
   startRecording: string;
@@ -33,6 +46,8 @@ export interface VoiceCapsuleLabels {
   pausePlayback: string;
   discardRecording: string;
   retryRecording: string;
+  seekLabel: string;
+  playbackRateLabel: (rate: VoicePlaybackRate) => string;
   idleLabel: string;
   recordingStatus: string;
   pausedStatus: string;
@@ -48,6 +63,8 @@ export interface VoiceCapsuleProps extends Omit<ComponentPropsWithoutRef<'sectio
   state: VoiceCapsuleState;
   durationSeconds?: number;
   playbackSeconds?: number;
+  playbackRate?: VoicePlaybackRate;
+  defaultPlaybackRate?: VoicePlaybackRate;
   maxDurationSeconds?: number;
   warningThresholdSeconds?: number;
   levels?: readonly number[];
@@ -65,6 +82,8 @@ export interface VoiceCapsuleProps extends Omit<ComponentPropsWithoutRef<'sectio
   onResume?: () => void;
   onStop?: () => void;
   onPlayToggle?: () => void;
+  onSeek?: (seconds: number) => void;
+  onPlaybackRateChange?: (rate: VoicePlaybackRate) => void;
   onDiscard?: () => void;
   labels?: Partial<VoiceCapsuleLabels>;
 }
@@ -90,6 +109,8 @@ const DEFAULT_LABELS_BY_LOCALE: Record<SupportedLocale, VoiceCapsuleLabels> = {
     pausePlayback: 'Pausar reproducción',
     discardRecording: 'Descartar grabación',
     retryRecording: 'Reintentar grabación',
+    seekLabel: 'Posición de reproducción',
+    playbackRateLabel: (rate) => `Velocidad de reproducción ${rate}x`,
     idleLabel: 'Nota de voz',
     recordingStatus: 'Grabando',
     pausedStatus: 'En pausa',
@@ -110,6 +131,8 @@ const DEFAULT_LABELS_BY_LOCALE: Record<SupportedLocale, VoiceCapsuleLabels> = {
     pausePlayback: 'Pause playback',
     discardRecording: 'Discard recording',
     retryRecording: 'Retry recording',
+    seekLabel: 'Playback position',
+    playbackRateLabel: (rate) => `Playback speed ${rate}x`,
     idleLabel: 'Voice note',
     recordingStatus: 'Recording',
     pausedStatus: 'Paused',
@@ -171,6 +194,8 @@ export function VoiceCapsule({
   state,
   durationSeconds = 0,
   playbackSeconds,
+  playbackRate,
+  defaultPlaybackRate = 1,
   maxDurationSeconds = ATTACHMENT_LIMITS.MAX_VOICE_SECONDS,
   warningThresholdSeconds = 30,
   levels,
@@ -184,11 +209,24 @@ export function VoiceCapsule({
   onResume,
   onStop,
   onPlayToggle,
+  onSeek,
+  onPlaybackRateChange,
   onDiscard,
   labels: labelOverrides,
   className,
   ...rest
 }: VoiceCapsuleProps) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const waveformRef = useRef<HTMLDivElement | null>(null);
+  const scrubbingRef = useRef<{ pointerId: number } | null>(null);
+  const pointerSeekHandledRef = useRef(false);
+
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [internalPlaybackSeconds, setInternalPlaybackSeconds] = useState(0);
+  const [hasInternalPlayback, setHasInternalPlayback] = useState(false);
+  const [internalPlaybackRate, setInternalPlaybackRate] =
+    useState<VoicePlaybackRate>(defaultPlaybackRate);
+
   const defaultLabels =
     DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
   const labels: VoiceCapsuleLabels = {
@@ -196,6 +234,7 @@ export function VoiceCapsule({
     ...labelOverrides,
   };
   const shouldRenderAudioElement = renderAudioElement ?? onPlayToggle === undefined;
+  const resolvedPlaybackRate = playbackRate ?? internalPlaybackRate;
 
   const safeMaxSeconds =
     Number.isFinite(maxDurationSeconds) && maxDurationSeconds > 0
@@ -209,8 +248,139 @@ export function VoiceCapsule({
     remainingSeconds <= warningThresholdSeconds;
 
   const isPlaybackState = state === 'recorded' || state === 'playing';
+  const canScrub = isPlaybackState && !disabled && clampedDuration > 0;
+
+  useEffect(() => {
+    if (!isPlaybackState) {
+      setInternalPlaybackSeconds(0);
+      setHasInternalPlayback(false);
+    }
+  }, [isPlaybackState]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = resolvedPlaybackRate;
+    }
+  }, [resolvedPlaybackRate]);
+
   const clampedPlayback =
-    playbackSeconds !== undefined ? clampSeconds(playbackSeconds, clampedDuration) : undefined;
+    playbackSeconds !== undefined
+      ? clampSeconds(playbackSeconds, clampedDuration)
+      : hasInternalPlayback
+        ? clampSeconds(internalPlaybackSeconds, clampedDuration)
+        : undefined;
+
+  const sliderValueNow = clampedPlayback ?? 0;
+
+  const applySeek = (rawSeconds: number) => {
+    if (!canScrub) {
+      return;
+    }
+    const nextSeconds = Math.min(clampedDuration, Math.max(0, Math.round(rawSeconds)));
+    if (audioRef.current) {
+      audioRef.current.currentTime = nextSeconds;
+    }
+    if (playbackSeconds === undefined) {
+      setInternalPlaybackSeconds(nextSeconds);
+      setHasInternalPlayback(true);
+    }
+    onSeek?.(nextSeconds);
+  };
+
+  const seekFromClientX = (clientX: number) => {
+    const rect = waveformRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || clampedDuration <= 0) {
+      return;
+    }
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    applySeek(ratio * clampedDuration);
+  };
+
+  const handleWaveformPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (!canScrub || (event.pointerType === 'mouse' && event.button !== 0)) {
+      return;
+    }
+    const pointerId = event.pointerId ?? 0;
+    scrubbingRef.current = { pointerId };
+    pointerSeekHandledRef.current = true;
+    setIsScrubbing(true);
+    event.currentTarget.setPointerCapture?.(pointerId);
+    seekFromClientX(event.clientX);
+  };
+
+  const handleWaveformPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const pointerId = event.pointerId ?? 0;
+    if (!scrubbingRef.current || scrubbingRef.current.pointerId !== pointerId) {
+      return;
+    }
+    seekFromClientX(event.clientX);
+  };
+
+  const handleWaveformPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
+    const pointerId = event.pointerId ?? 0;
+    if (!scrubbingRef.current || scrubbingRef.current.pointerId !== pointerId) {
+      return;
+    }
+    scrubbingRef.current = null;
+    setIsScrubbing(false);
+    if (event.currentTarget.hasPointerCapture?.(pointerId)) {
+      event.currentTarget.releasePointerCapture(pointerId);
+    }
+  };
+
+  const handleWaveformClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (pointerSeekHandledRef.current) {
+      pointerSeekHandledRef.current = false;
+      return;
+    }
+    if (!canScrub) {
+      return;
+    }
+    seekFromClientX(event.clientX);
+  };
+
+  const handleWaveformKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!canScrub) {
+      return;
+    }
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowUp':
+        event.preventDefault();
+        applySeek(sliderValueNow + KEYBOARD_SEEK_STEP_SECONDS);
+        break;
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        event.preventDefault();
+        applySeek(sliderValueNow - KEYBOARD_SEEK_STEP_SECONDS);
+        break;
+      case 'Home':
+        event.preventDefault();
+        applySeek(0);
+        break;
+      case 'End':
+        event.preventDefault();
+        applySeek(clampedDuration);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleCyclePlaybackRate = () => {
+    if (disabled) {
+      return;
+    }
+    const currentIndex = PLAYBACK_RATES.indexOf(resolvedPlaybackRate);
+    const nextRate = PLAYBACK_RATES[(currentIndex + 1) % PLAYBACK_RATES.length] ?? 1;
+    if (playbackRate === undefined) {
+      setInternalPlaybackRate(nextRate);
+    }
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextRate;
+    }
+    onPlaybackRateChange?.(nextRate);
+  };
 
   const primaryTime =
     isPlaybackState && clampedPlayback !== undefined
@@ -388,13 +558,36 @@ export function VoiceCapsule({
               </span>
             </button>
 
-            <div className="cedar-voice-capsule__waveform" aria-hidden="true">
+            <div
+              ref={waveformRef}
+              role="slider"
+              tabIndex={canScrub ? 0 : -1}
+              aria-label={labels.seekLabel}
+              aria-valuemin={0}
+              aria-valuemax={clampedDuration}
+              aria-valuenow={sliderValueNow}
+              aria-valuetext={`${formatDuration(sliderValueNow)} / ${formatDuration(clampedDuration)}`}
+              aria-disabled={!canScrub ? 'true' : undefined}
+              data-scrubbable={canScrub ? 'true' : undefined}
+              data-scrubbing={isScrubbing ? 'true' : undefined}
+              className={cn(
+                'cedar-voice-capsule__waveform',
+                canScrub && 'cedar-voice-capsule__waveform--scrubbable',
+              )}
+              onPointerDown={handleWaveformPointerDown}
+              onPointerMove={handleWaveformPointerMove}
+              onPointerUp={handleWaveformPointerEnd}
+              onPointerCancel={handleWaveformPointerEnd}
+              onClick={handleWaveformClick}
+              onKeyDown={handleWaveformKeyDown}
+            >
               {rawBars.map((level, index) => {
                 const barProgress = (index + 1) / rawBars.length;
                 const isPlayed = playedRatio > 0 && barProgress <= playedRatio;
                 return (
                   <span
                     key={`bar-${index}-${rawBars.length}`}
+                    aria-hidden="true"
                     className="cedar-voice-capsule__bar"
                     data-played={isPlayed ? 'true' : undefined}
                     style={{ transform: `scaleY(${clampBarLevel(level)})` }}
@@ -411,8 +604,19 @@ export function VoiceCapsule({
               {secondaryTime}
             </span>
 
-            {onDiscard ? (
-              <div className="cedar-voice-capsule__controls">
+            <div className="cedar-voice-capsule__controls">
+              <button
+                type="button"
+                className="cedar-voice-capsule__rate"
+                data-active={resolvedPlaybackRate !== 1 ? 'true' : undefined}
+                aria-label={labels.playbackRateLabel(resolvedPlaybackRate)}
+                disabled={disabled}
+                onClick={handleCyclePlaybackRate}
+              >
+                {`${resolvedPlaybackRate}x`}
+              </button>
+
+              {onDiscard ? (
                 <button
                   type="button"
                   className="cedar-voice-capsule__btn cedar-voice-capsule__btn--danger"
@@ -422,11 +626,29 @@ export function VoiceCapsule({
                 >
                   <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
 
             {audioUrl && shouldRenderAudioElement ? (
-              <audio src={audioUrl} preload="metadata" hidden>
+              <audio
+                ref={(node) => {
+                  audioRef.current = node;
+                  if (node) {
+                    node.playbackRate = resolvedPlaybackRate;
+                  }
+                }}
+                src={audioUrl}
+                preload="metadata"
+                hidden
+                onTimeUpdate={(event) => {
+                  if (playbackSeconds === undefined && !scrubbingRef.current) {
+                    setInternalPlaybackSeconds(
+                      clampSeconds(event.currentTarget.currentTime, clampedDuration),
+                    );
+                    setHasInternalPlayback(true);
+                  }
+                }}
+              >
                 <track kind="captions" />
               </audio>
             ) : null}

@@ -16,6 +16,7 @@ export {
   clampHour,
   formatEventTime24,
   generateEventId,
+  isAllDayEvent,
   parseLocalDateIso,
   readStoredWorkspaceEvents,
   snapMinuteToQuarter,

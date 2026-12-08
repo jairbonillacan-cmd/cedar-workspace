@@ -15,12 +15,7 @@ import type { AttachmentCardStatus } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../lib/auth-context';
 import { useApiClient, useSyncEngine, useSyncSnapshot } from '../../lib/clients';
-import {
-  type CompressImageOptions,
-  type CompressedImageResult,
-  ImageCompressionError,
-  compressImageFile,
-} from './compressImage';
+import type { CompressImageOptions, CompressedImageResult } from './compressImage';
 import type { VoiceRecordingResult } from './useVoiceRecorder';
 
 export interface WorkspaceAttachment {
@@ -48,6 +43,7 @@ export interface NoteUpdatePatch {
   readonly captureType?: NoteCaptureType;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly conflictCopyBody?: string | null;
 }
 
 export type AttachmentActionErrorCode =
@@ -232,7 +228,13 @@ export function resolveNoteCaptureType(
 }
 
 function sortNotesDescending(items: readonly Note[]): Note[] {
-  return [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [...items].sort((a, b) => {
+    const pinnedDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pinnedDiff !== 0) {
+      return pinnedDiff;
+    }
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
 }
 
 function ensurePreviewBlob(data: Blob | ArrayBuffer, mimeType: string): Blob {
@@ -248,7 +250,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
     0,
     Math.floor(options.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS),
   );
-  const compressImage = options.compressImage ?? compressImageFile;
+  const customCompressImage = options.compressImage;
 
   const syncEngine = useSyncEngine();
   const apiClient = useApiClient();
@@ -371,9 +373,13 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
           ...(stored ?? draftNote),
           title: draftNote.title,
           body: draftNote.body,
+          transcript: draftNote.transcript,
           aiEnabled: draftNote.aiEnabled,
           aiStatus: draftNote.aiStatus,
           captureType: draftNote.captureType,
+          pinned: draftNote.pinned,
+          archived: draftNote.archived,
+          conflictCopyBody: draftNote.conflictCopyBody,
           updatedAt: draftNote.updatedAt,
         });
       }
@@ -647,6 +653,8 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         captureType: patch.captureType ?? existing.captureType,
         pinned: patch.pinned ?? existing.pinned,
         archived: patch.archived ?? existing.archived,
+        conflictCopyBody:
+          patch.conflictCopyBody !== undefined ? patch.conflictCopyBody : existing.conflictCopyBody,
         updatedAt: now,
       };
 
@@ -707,10 +715,11 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
       await enqueueWrite(async () => {
         await syncEngine.deleteNoteLocal(noteId);
       });
+      triggerBackgroundSync();
 
       return targetNote;
     },
-    [enqueueWrite, markNoteSaving, syncEngine],
+    [enqueueWrite, markNoteSaving, syncEngine, triggerBackgroundSync],
   );
 
   const restoreNote = useCallback(
@@ -909,17 +918,37 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
       await flushNoteSave(noteId);
 
+      const compressModule = customCompressImage ? null : await import('./compressImage');
+      const runCompress = customCompressImage ?? compressModule?.compressImageFile;
+      if (!runCompress) {
+        return {
+          ok: false,
+          addedCount: 0,
+          queuedOffline: !checkNavigatorOnline(),
+          attachmentIds: [],
+          errorCode: 'COMPRESSION_FAILED',
+        };
+      }
+
       const addedIds: string[] = [];
       for (const file of incoming) {
         let compressed: CompressedImageResult;
         try {
-          compressed = await compressImage(file);
+          compressed = await runCompress(file);
         } catch (error) {
-          if (error instanceof ImageCompressionError) {
+          const isCompressionError =
+            (compressModule !== null && error instanceof compressModule.ImageCompressionError) ||
+            (typeof error === 'object' &&
+              error !== null &&
+              'name' in error &&
+              (error as { name?: unknown }).name === 'ImageCompressionError' &&
+              'code' in error);
+          if (isCompressionError) {
+            const compressionCode = (error as { code?: string; message?: string }).code;
             const errorCode: AttachmentActionErrorCode =
-              error.code === 'UNSUPPORTED_MIME'
+              compressionCode === 'UNSUPPORTED_MIME'
                 ? 'INVALID_IMAGE'
-                : error.code === 'SIZE_EXCEEDED'
+                : compressionCode === 'SIZE_EXCEEDED'
                   ? 'IMAGE_SIZE_EXCEEDED'
                   : 'COMPRESSION_FAILED';
             if (addedIds.length > 0) {
@@ -932,7 +961,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
               queuedOffline: !checkNavigatorOnline(),
               attachmentIds: addedIds,
               errorCode,
-              errorMessage: error.message,
+              errorMessage: error instanceof Error ? error.message : undefined,
             };
           }
           return {
@@ -995,7 +1024,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
       };
     },
     [
-      compressImage,
+      customCompressImage,
       flushNoteSave,
       refreshFromStorage,
       syncCaptureTypeForNote,
@@ -1191,6 +1220,29 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // Flush debounced note drafts before pagehide / backgrounding so edits inside the 160ms window are never lost
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const flushDirtyOnExit = () => {
+      if (dirtyDraftsRef.current.size > 0) {
+        void flushNoteSave();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDirtyOnExit();
+      }
+    };
+    window.addEventListener('pagehide', flushDirtyOnExit);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushDirtyOnExit);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [flushNoteSave]);
 
   // Flush pending saves & revoke all temporary object URLs on unmount
   useEffect(() => {

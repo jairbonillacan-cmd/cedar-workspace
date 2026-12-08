@@ -11,6 +11,7 @@ import {
   type ProviderBusySlot,
   type ProviderSyncResult,
   type RegisterWatchInput,
+  type StopWatchInput,
   type WatchChannel,
 } from './types';
 
@@ -27,6 +28,7 @@ export const GOOGLE_CALENDAR_SCOPES = [
 export const GOOGLE_RESYNC_PAST_DAYS = 30;
 export const GOOGLE_RESYNC_FUTURE_DAYS = 180;
 export const GOOGLE_DEFAULT_WATCH_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const GOOGLE_FETCH_TIMEOUT_MS = 15_000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_SYNC_PAGES = 25;
@@ -180,6 +182,35 @@ const GoogleWatchResponseSchema = z.object({
 
 function defaultFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return globalThis.fetch(input, init);
+}
+
+async function fetchWithTimeout(
+  fetchFn: FetchLike,
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs: number = GOOGLE_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  if (init.signal) {
+    return fetchFn(input, init);
+  }
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return fetchFn(input, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Google API request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  try {
+    return await fetchFn(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function readJsonSafe(response: Response): Promise<unknown> {
@@ -382,7 +413,7 @@ export async function exchangeGoogleAuthCode(
     grant_type: 'authorization_code',
   });
 
-  const response = await fetchFn(endpoint, {
+  const response = await fetchWithTimeout(fetchFn, endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -443,7 +474,7 @@ export async function refreshGoogleAccessToken(
     grant_type: 'refresh_token',
   });
 
-  const response = await fetchFn(endpoint, {
+  const response = await fetchWithTimeout(fetchFn, endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -505,13 +536,17 @@ export class GoogleCalendarAdapter implements CalendarProvider {
   }
 
   async listCalendars(conn: CalendarProviderConnection): Promise<ExternalCalendar[]> {
-    const response = await this.fetchFn(`${this.apiBaseUrl}/users/me/calendarList`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${conn.accessToken}`,
-        Accept: 'application/json',
+    const response = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.apiBaseUrl}/users/me/calendarList`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${conn.accessToken}`,
+          Accept: 'application/json',
+        },
       },
-    });
+    );
 
     await this.assertOk(response);
     const rawBody = await readJsonSafe(response);
@@ -581,7 +616,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
       headers['If-Match'] = event.externalEtag;
     }
 
-    const response = await this.fetchFn(url, {
+    const response = await fetchWithTimeout(this.fetchFn, url, {
       method: isUpdate ? 'PATCH' : 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -610,7 +645,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     const calendarId = conn.externalCalendarId || 'primary';
     const url = `${this.apiBaseUrl}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(externalEventId)}`;
 
-    const response = await this.fetchFn(url, {
+    const response = await fetchWithTimeout(this.fetchFn, url, {
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${conn.accessToken}`,
@@ -631,7 +666,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     endIso: string,
   ): Promise<ProviderBusySlot[]> {
     const calendarId = conn.externalCalendarId || 'primary';
-    const response = await this.fetchFn(`${this.apiBaseUrl}/freeBusy`, {
+    const response = await fetchWithTimeout(this.fetchFn, `${this.apiBaseUrl}/freeBusy`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${conn.accessToken}`,
@@ -676,7 +711,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     const url = `${this.apiBaseUrl}/calendars/${encodeURIComponent(calendarId)}/events/watch`;
     const ttlSeconds = input.ttlSeconds ?? GOOGLE_DEFAULT_WATCH_TTL_SECONDS;
 
-    const response = await this.fetchFn(url, {
+    const response = await fetchWithTimeout(this.fetchFn, url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${conn.accessToken}`,
@@ -717,9 +752,31 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     };
   }
 
+  async stopWatch(conn: CalendarProviderConnection, input: StopWatchInput): Promise<void> {
+    const response = await fetchWithTimeout(this.fetchFn, `${this.apiBaseUrl}/channels/stop`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${conn.accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        id: input.channelId,
+        resourceId: input.resourceId,
+      }),
+    });
+
+    // 404/410 means the watch channel already expired or was stopped on Google's side.
+    if (response.status === 404 || response.status === 410) {
+      return;
+    }
+
+    await this.assertOk(response);
+  }
+
   async revokeToken(token: string): Promise<void> {
     const params = new URLSearchParams({ token });
-    const response = await this.fetchFn(this.revokeEndpoint, {
+    const response = await fetchWithTimeout(this.fetchFn, this.revokeEndpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -764,7 +821,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
         url.searchParams.set('pageToken', pageToken);
       }
 
-      const response = await this.fetchFn(url.toString(), {
+      const response = await fetchWithTimeout(this.fetchFn, url.toString(), {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${conn.accessToken}`,

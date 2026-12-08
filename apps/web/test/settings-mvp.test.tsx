@@ -625,11 +625,25 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
       expect(within(notifCard).getByText('Avisos push desactivados.')).toBeInTheDocument();
     });
 
-    // Update Quiet Hours + Morning Digest and save
-    const startInput = within(notifCard).getByLabelText('Inicio');
-    const endInput = within(notifCard).getByLabelText('Fin');
-    fireEvent.change(startInput, { target: { value: '23:00' } });
-    fireEvent.change(endInput, { target: { value: '07:30' } });
+    // Update Quiet Hours via Cedar TimePickerPopover spinbuttons + Morning Digest and save
+    const startTrigger = within(notifCard).getByLabelText(/Inicio/);
+    fireEvent.click(startTrigger);
+    const startHourSpin = await screen.findByRole('spinbutton', { name: 'Hora' });
+    fireEvent.keyDown(startHourSpin, { key: 'ArrowUp' }); // 22:00 -> 23:00
+    fireEvent.keyDown(startHourSpin, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.queryByRole('spinbutton', { name: 'Hora' })).not.toBeInTheDocument();
+    });
+
+    const endTrigger = within(notifCard).getByLabelText(/Fin/);
+    fireEvent.click(endTrigger);
+    const endMinuteSpin = await screen.findByRole('spinbutton', { name: 'Minuto' });
+    endMinuteSpin.focus();
+    fireEvent.keyDown(endMinuteSpin, { key: 'PageUp' }); // 07:00 -> 07:15
+    expect(endMinuteSpin).toHaveAttribute('aria-valuenow', '15');
+    fireEvent.keyDown(endMinuteSpin, { key: 'PageUp' }); // 07:15 -> 07:30
+    expect(endMinuteSpin).toHaveAttribute('aria-valuenow', '30');
+    fireEvent.keyDown(endMinuteSpin, { key: 'Enter' });
 
     const digestToggle = within(notifCard).getByRole('switch', { name: 'Resumen matutino' });
     expect(digestToggle).toHaveAttribute('aria-checked', 'false');
@@ -717,19 +731,27 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
 
     const privacyCard = await screen.findByTestId('settings-account-privacy-card');
 
-    // 1. JSON Export download + ObjectURL cleanup
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+
+    // 1. JSON Export download + deferred ObjectURL cleanup (prevents Safari/Firefox download race)
     fireEvent.click(within(privacyCard).getByRole('button', { name: 'Exportar datos (JSON)' }));
 
     await waitFor(() => {
       expect(exportCalls).toBe(1);
       expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
-      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:cedar-export-test-url');
       expect(clickedDownloads).toHaveLength(1);
       expect(clickedDownloads[0]).toMatch(/^cedar-export-\d{4}-\d{2}-\d{2}\.json$/);
       expect(
         within(privacyCard).getByText('Copia de tus datos descargada en formato JSON.'),
       ).toBeInTheDocument();
     });
+
+    // Verify revokeObjectURL was deferred (not called synchronously before the browser starts the download)
+    const deferredRevokeCall = setTimeoutSpy.mock.calls.find((call) => call[1] === 5_000);
+    expect(deferredRevokeCall).toBeDefined();
+    (deferredRevokeCall?.[0] as (() => void) | undefined)?.();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:cedar-export-test-url');
+    setTimeoutSpy.mockRestore();
 
     anchorClickSpy.mockRestore();
 

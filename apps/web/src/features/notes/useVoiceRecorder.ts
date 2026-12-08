@@ -225,6 +225,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
   mediaRecorderCtorRef.current = options.mediaRecorderCtor;
 
   const mountedRef = useRef(true);
+  const startRequestIdRef = useRef(0);
   const recorderRef = useRef<MediaRecorderLike | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -420,6 +421,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
     }
 
     cleanupResources();
+    const requestId = ++startRequestIdRef.current;
     chunksRef.current = [];
     accumulatedMsRef.current = 0;
     discardingRef.current = false;
@@ -434,6 +436,9 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
     try {
       stream = await devices.getUserMedia({ audio: true });
     } catch (err) {
+      if (startRequestIdRef.current !== requestId) {
+        return false;
+      }
       const mapped = mapMediaError(err, localeRef.current);
       if (mountedRef.current) {
         setError(mapped);
@@ -443,7 +448,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): UseVoic
       return false;
     }
 
-    if (!mountedRef.current) {
+    if (!mountedRef.current || startRequestIdRef.current !== requestId) {
       for (const track of stream.getTracks()) {
         track.stop();
       }

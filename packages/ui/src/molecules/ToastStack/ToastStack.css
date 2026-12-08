@@ -24,12 +24,12 @@
   }
 }
 
-/* Pill: squeezes out of the top edge like a capsule inflating, then settles. */
+/* Pill: drops cleanly from the top edge within Cedar's 0.93-0.985 scale floor. */
 @keyframes cedar-toast-pill-enter {
   from {
     opacity: 0;
     filter: blur(8px);
-    transform: translateY(-16px) scale(0.55, 0.7);
+    transform: translateY(-16px) scale(0.94);
   }
   to {
     opacity: 1;
@@ -47,7 +47,7 @@
   to {
     opacity: 0;
     filter: blur(6px);
-    transform: translateY(-10px) scale(0.7, 0.8);
+    transform: translateY(-10px) scale(0.95);
   }
 }
 
@@ -114,20 +114,43 @@
     background-color: var(--bg-surface);
     color: var(--text-primary);
     border: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
-    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.14));
+    box-shadow: var(--shadow-modal);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .cedar-toast-item[data-state="open"] {
     animation: cedar-toast-enter 280ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1))
-      forwards;
-    will-change: transform, opacity, filter;
+      backwards;
   }
 
   .cedar-toast-item[data-state="closed"] {
     pointer-events: none;
     animation: cedar-toast-exit var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1))
       forwards;
-    will-change: transform, opacity, filter;
+  }
+
+  .cedar-toast-item[data-swiping="true"] {
+    animation: none;
+    transition: none;
+    cursor: grabbing;
+    will-change: transform, opacity;
+  }
+
+  .cedar-toast-item[data-snapping="true"] {
+    animation: none;
+    transition: transform 220ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1)), opacity
+      180ms var(--ease-out);
+    will-change: transform, opacity;
+  }
+
+  .cedar-toast-item[data-swiping="dismissed"],
+  .cedar-toast-region--pill .cedar-toast-item[data-swiping="dismissed"] {
+    animation: none;
+    pointer-events: none;
+    transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+    will-change: transform, opacity;
   }
 
   :root[data-theme="dark"] .cedar-toast-item,
@@ -314,7 +337,7 @@
     border-color: transparent;
     background-color: var(--bg-inverse, var(--text-primary));
     color: var(--text-inverse, var(--bg-canvas));
-    box-shadow: 0 10px 30px -8px rgb(0 0 0 / 0.35);
+    box-shadow: var(--shadow-toast-pill);
     transform-origin: 50% 0;
   }
 
@@ -405,8 +428,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cedar-toast-item[data-state="open"],
-  .cedar-toast-region--pill .cedar-toast-item[data-state="open"] {
+  .cedar-toast-item[data-state="open"]:not([data-swiping="true"], [data-snapping="true"]),
+  .cedar-toast-region--pill
+    .cedar-toast-item[data-state="open"]:not([data-swiping="true"], [data-snapping="true"]) {
     animation: cedar-toast-fade-in var(--dur-micro) ease forwards;
     transform: none;
     filter: none;
@@ -421,6 +445,20 @@
     will-change: auto;
   }
 
+  .cedar-toast-item[data-swiping="true"],
+  .cedar-toast-item[data-snapping="true"] {
+    animation: none;
+    transition: none;
+    will-change: auto;
+  }
+
+  .cedar-toast-item[data-swiping="dismissed"],
+  .cedar-toast-region--pill .cedar-toast-item[data-swiping="dismissed"] {
+    animation: cedar-toast-fade-out var(--dur-micro) ease forwards;
+    transition: none;
+    will-change: auto;
+  }
+
   .cedar-toast-item__action,
   .cedar-toast-item__close {
     transition: none;
@@ -430,4 +468,47 @@
   .cedar-toast-item__close:active:not(:disabled) {
     transform: none;
   }
+}
+
+[data-reduce-motion="true"]
+  .cedar-toast-item[data-state="open"]:not([data-swiping="true"], [data-snapping="true"]),
+[data-reduce-motion="true"]
+  .cedar-toast-region--pill
+  .cedar-toast-item[data-state="open"]:not([data-swiping="true"], [data-snapping="true"]) {
+  animation: cedar-toast-fade-in var(--dur-micro) ease forwards;
+  transform: none;
+  filter: none;
+  will-change: auto;
+}
+
+[data-reduce-motion="true"] .cedar-toast-item[data-state="closed"],
+[data-reduce-motion="true"] .cedar-toast-region--pill .cedar-toast-item[data-state="closed"] {
+  animation: cedar-toast-fade-out var(--dur-micro) ease forwards;
+  transform: none;
+  filter: none;
+  will-change: auto;
+}
+
+[data-reduce-motion="true"] .cedar-toast-item[data-swiping="true"],
+[data-reduce-motion="true"] .cedar-toast-item[data-snapping="true"] {
+  animation: none;
+  transition: none;
+  will-change: auto;
+}
+
+[data-reduce-motion="true"] .cedar-toast-item[data-swiping="dismissed"],
+[data-reduce-motion="true"] .cedar-toast-region--pill .cedar-toast-item[data-swiping="dismissed"] {
+  animation: cedar-toast-fade-out var(--dur-micro) ease forwards;
+  transition: none;
+  will-change: auto;
+}
+
+[data-reduce-motion="true"] .cedar-toast-item__action,
+[data-reduce-motion="true"] .cedar-toast-item__close {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-toast-item__action:active:not(:disabled),
+[data-reduce-motion="true"] .cedar-toast-item__close:active:not(:disabled) {
+  transform: none;
 }

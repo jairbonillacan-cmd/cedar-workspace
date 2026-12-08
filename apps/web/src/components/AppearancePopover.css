@@ -214,17 +214,12 @@
     cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
-    transition:
-      padding 300ms var(--ease-nav-morph),
-      border-radius 280ms var(--ease-nav-morph),
-      background-color 280ms var(--ease-out),
-      color 260ms var(--ease-orb-morph),
-      transform 440ms var(--ease-button-rebound);
+    transition: border-radius 280ms var(--ease-nav-morph), background-color 280ms var(--ease-out),
+      color 260ms var(--ease-orb-morph), transform 440ms var(--ease-button-rebound);
   }
 
   .cedar-nav-picker.is-active,
   .cedar-nav-picker[aria-pressed="true"] {
-    padding-inline: 1.25rem;
     border-radius: var(--radius-pill);
     background-color: var(--action-primary);
     color: var(--on-action-primary);

@@ -22,6 +22,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react';
 import {
   type FocusEvent,
   type MouseEvent,
@@ -34,6 +35,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { isReduceMotionPreferred, morphListItemMotion } from '../../components/morph-motion';
 import './AiFeatures.css';
 
 export type ProposalKind = 'task' | 'event' | 'in_mind';
@@ -189,6 +191,9 @@ export function AiProposalTray({
 }: AiProposalTrayProps): ReactNode {
   const headingId = useId();
   const referenceNow = useMemo(() => now ?? new Date(), [now]);
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
+  const proposalRowMotion = isReducedMotion ? {} : morphListItemMotion;
 
   const [resolvedKeys, setResolvedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [editedTitles, setEditedTitles] = useState<Readonly<Record<string, string>>>({});
@@ -645,118 +650,121 @@ export function AiProposalTray({
                 <span className="cedar-tabular">{pendingTasks.length}</span>
               </div>
               <ul className="cedar-ai-tray__list" aria-label={copy.tasksGroup}>
-                {pendingTasks.map((entry) => {
-                  const titleValue = getEditedTitle(entry.key, entry.item.title);
-                  const dueText = formatFriendlyDateTime(
-                    entry.item.dueAt,
-                    locale,
-                    referenceNow,
-                    false,
-                  );
-                  const priorityText = formatPriorityLabel(entry.item.priority, locale);
-                  const subtasksLength = entry.item.subtasks?.length ?? 0;
-                  const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {pendingTasks.map((entry) => {
+                    const titleValue = getEditedTitle(entry.key, entry.item.title);
+                    const dueText = formatFriendlyDateTime(
+                      entry.item.dueAt,
+                      locale,
+                      referenceNow,
+                      false,
+                    );
+                    const priorityText = formatPriorityLabel(entry.item.priority, locale);
+                    const subtasksLength = entry.item.subtasks?.length ?? 0;
+                    const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
-                  return (
-                    <li
-                      key={entry.key}
-                      data-testid={`proposal-task-${entry.index}`}
-                      data-source-quote={rowQuote}
-                      className="cedar-ai-proposal"
-                      onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseOver={() => emitHoverSourceQuote(rowQuote)}
-                      onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseLeave={handleRowHoverEnd}
-                      onPointerLeave={handleRowHoverEnd}
-                      onFocus={() => emitHoverSourceQuote(rowQuote)}
-                      onBlur={handleRowFocusOut}
-                    >
-                      <div className="cedar-ai-proposal__main">
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
-                          value={titleValue}
-                          onChange={(event) =>
-                            handleTitleChange(entry.key, event.currentTarget.value)
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                              event.currentTarget.blur();
+                    return (
+                      <motion.li
+                        key={entry.key}
+                        {...proposalRowMotion}
+                        data-testid={`proposal-task-${entry.index}`}
+                        data-source-quote={rowQuote}
+                        className="cedar-ai-proposal"
+                        onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseOver={() => emitHoverSourceQuote(rowQuote)}
+                        onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseLeave={handleRowHoverEnd}
+                        onPointerLeave={handleRowHoverEnd}
+                        onFocus={() => emitHoverSourceQuote(rowQuote)}
+                        onBlur={handleRowFocusOut}
+                      >
+                        <div className="cedar-ai-proposal__main">
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
+                            value={titleValue}
+                            onChange={(event) =>
+                              handleTitleChange(entry.key, event.currentTarget.value)
                             }
-                          }}
-                          className="cedar-ai-proposal__title-input"
-                        />
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            className="cedar-ai-proposal__title-input"
+                          />
 
-                        <div className="cedar-ai-proposal__actions">
-                          <button
-                            type="button"
-                            aria-label={`${copy.accept}: ${titleValue}`}
-                            title={copy.accept}
-                            className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
-                            onClick={() => handleAcceptTaskRow(entry)}
-                          >
-                            <Check size={14} strokeWidth={1.7} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${copy.dismiss}: ${titleValue}`}
-                            title={copy.dismiss}
-                            className="cedar-ai-proposal__action cedar-pressable"
-                            onClick={() =>
-                              handleDismissRow(
-                                'task',
-                                entry.index,
-                                entry.key,
-                                entry.item.sourceQuote,
-                              )
-                            }
-                          >
-                            <X size={14} strokeWidth={1.6} aria-hidden="true" />
-                          </button>
+                          <div className="cedar-ai-proposal__actions">
+                            <button
+                              type="button"
+                              aria-label={`${copy.accept}: ${titleValue}`}
+                              title={copy.accept}
+                              className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
+                              onClick={() => handleAcceptTaskRow(entry)}
+                            >
+                              <Check size={14} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${copy.dismiss}: ${titleValue}`}
+                              title={copy.dismiss}
+                              className="cedar-ai-proposal__action cedar-pressable"
+                              onClick={() =>
+                                handleDismissRow(
+                                  'task',
+                                  entry.index,
+                                  entry.key,
+                                  entry.item.sourceQuote,
+                                )
+                              }
+                            >
+                              <X size={14} strokeWidth={1.6} aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="cedar-ai-proposal__meta">
-                        <span
-                          className="cedar-ai-proposal__meta-item"
-                          data-priority={entry.item.priority}
-                        >
-                          <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
-                          <span>{priorityText}</span>
-                        </span>
-
-                        {dueText ? (
-                          <span className="cedar-ai-proposal__meta-item cedar-tabular">
-                            <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{dueText}</span>
+                        <div className="cedar-ai-proposal__meta">
+                          <span
+                            className="cedar-ai-proposal__meta-item"
+                            data-priority={entry.item.priority}
+                          >
+                            <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
+                            <span>{priorityText}</span>
                           </span>
-                        ) : null}
 
-                        {entry.item.estimatedMinutes ? (
-                          <span className="cedar-ai-proposal__meta-item cedar-tabular">
-                            <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{entry.item.estimatedMinutes} min</span>
-                          </span>
-                        ) : null}
+                          {dueText ? (
+                            <span className="cedar-ai-proposal__meta-item cedar-tabular">
+                              <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{dueText}</span>
+                            </span>
+                          ) : null}
 
-                        {primaryTagLabel ? (
-                          <span className="cedar-ai-proposal__meta-item">
-                            <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{primaryTagLabel}</span>
-                          </span>
-                        ) : null}
+                          {entry.item.estimatedMinutes ? (
+                            <span className="cedar-ai-proposal__meta-item cedar-tabular">
+                              <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{entry.item.estimatedMinutes} min</span>
+                            </span>
+                          ) : null}
 
-                        {subtasksLength > 0 ? (
-                          <span className="cedar-ai-proposal__meta-item cedar-tabular">
-                            <ListTree size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{copy.subtasksCount(subtasksLength)}</span>
-                          </span>
-                        ) : null}
-                      </div>
-                    </li>
-                  );
-                })}
+                          {primaryTagLabel ? (
+                            <span className="cedar-ai-proposal__meta-item">
+                              <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{primaryTagLabel}</span>
+                            </span>
+                          ) : null}
+
+                          {subtasksLength > 0 ? (
+                            <span className="cedar-ai-proposal__meta-item cedar-tabular">
+                              <ListTree size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{copy.subtasksCount(subtasksLength)}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </motion.li>
+                    );
+                  })}
+                </AnimatePresence>
               </ul>
             </div>
           ) : null}
@@ -768,96 +776,99 @@ export function AiProposalTray({
                 <span className="cedar-tabular">{pendingEvents.length}</span>
               </div>
               <ul className="cedar-ai-tray__list" aria-label={copy.eventsGroup}>
-                {pendingEvents.map((entry) => {
-                  const titleValue = getEditedTitle(entry.key, entry.item.title);
-                  const rangeText = formatEventTimeRange(entry.item, locale, referenceNow);
-                  const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {pendingEvents.map((entry) => {
+                    const titleValue = getEditedTitle(entry.key, entry.item.title);
+                    const rangeText = formatEventTimeRange(entry.item, locale, referenceNow);
+                    const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
-                  return (
-                    <li
-                      key={entry.key}
-                      data-testid={`proposal-event-${entry.index}`}
-                      data-source-quote={rowQuote}
-                      className="cedar-ai-proposal"
-                      onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseOver={() => emitHoverSourceQuote(rowQuote)}
-                      onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseLeave={handleRowHoverEnd}
-                      onPointerLeave={handleRowHoverEnd}
-                      onFocus={() => emitHoverSourceQuote(rowQuote)}
-                      onBlur={handleRowFocusOut}
-                    >
-                      <div className="cedar-ai-proposal__main">
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
-                          value={titleValue}
-                          onChange={(event) =>
-                            handleTitleChange(entry.key, event.currentTarget.value)
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                              event.currentTarget.blur();
+                    return (
+                      <motion.li
+                        key={entry.key}
+                        {...proposalRowMotion}
+                        data-testid={`proposal-event-${entry.index}`}
+                        data-source-quote={rowQuote}
+                        className="cedar-ai-proposal"
+                        onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseOver={() => emitHoverSourceQuote(rowQuote)}
+                        onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseLeave={handleRowHoverEnd}
+                        onPointerLeave={handleRowHoverEnd}
+                        onFocus={() => emitHoverSourceQuote(rowQuote)}
+                        onBlur={handleRowFocusOut}
+                      >
+                        <div className="cedar-ai-proposal__main">
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
+                            value={titleValue}
+                            onChange={(event) =>
+                              handleTitleChange(entry.key, event.currentTarget.value)
                             }
-                          }}
-                          className="cedar-ai-proposal__title-input"
-                        />
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            className="cedar-ai-proposal__title-input"
+                          />
 
-                        <div className="cedar-ai-proposal__actions">
-                          <button
-                            type="button"
-                            aria-label={`${copy.accept}: ${titleValue}`}
-                            title={copy.accept}
-                            className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
-                            onClick={() => handleAcceptEventRow(entry)}
-                          >
-                            <Check size={14} strokeWidth={1.7} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${copy.dismiss}: ${titleValue}`}
-                            title={copy.dismiss}
-                            className="cedar-ai-proposal__action cedar-pressable"
-                            onClick={() =>
-                              handleDismissRow(
-                                'event',
-                                entry.index,
-                                entry.key,
-                                entry.item.sourceQuote,
-                              )
-                            }
-                          >
-                            <X size={14} strokeWidth={1.6} aria-hidden="true" />
-                          </button>
+                          <div className="cedar-ai-proposal__actions">
+                            <button
+                              type="button"
+                              aria-label={`${copy.accept}: ${titleValue}`}
+                              title={copy.accept}
+                              className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
+                              onClick={() => handleAcceptEventRow(entry)}
+                            >
+                              <Check size={14} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${copy.dismiss}: ${titleValue}`}
+                              title={copy.dismiss}
+                              className="cedar-ai-proposal__action cedar-pressable"
+                              onClick={() =>
+                                handleDismissRow(
+                                  'event',
+                                  entry.index,
+                                  entry.key,
+                                  entry.item.sourceQuote,
+                                )
+                              }
+                            >
+                              <X size={14} strokeWidth={1.6} aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="cedar-ai-proposal__meta">
-                        {rangeText ? (
-                          <span className="cedar-ai-proposal__meta-item cedar-tabular">
-                            <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{rangeText}</span>
-                          </span>
-                        ) : null}
+                        <div className="cedar-ai-proposal__meta">
+                          {rangeText ? (
+                            <span className="cedar-ai-proposal__meta-item cedar-tabular">
+                              <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{rangeText}</span>
+                            </span>
+                          ) : null}
 
-                        {entry.item.location ? (
-                          <span className="cedar-ai-proposal__meta-item">
-                            <MapPin size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{entry.item.location}</span>
-                          </span>
-                        ) : null}
+                          {entry.item.location ? (
+                            <span className="cedar-ai-proposal__meta-item">
+                              <MapPin size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{entry.item.location}</span>
+                            </span>
+                          ) : null}
 
-                        {entry.item.conflictDetected ? (
-                          <span className="cedar-ai-proposal__meta-item" data-tone="warning">
-                            <AlertCircle size={11} strokeWidth={1.5} aria-hidden="true" />
-                            <span>{copy.conflictLabel}</span>
-                          </span>
-                        ) : null}
-                      </div>
-                    </li>
-                  );
-                })}
+                          {entry.item.conflictDetected ? (
+                            <span className="cedar-ai-proposal__meta-item" data-tone="warning">
+                              <AlertCircle size={11} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{copy.conflictLabel}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </motion.li>
+                    );
+                  })}
+                </AnimatePresence>
               </ul>
             </div>
           ) : null}
@@ -869,79 +880,82 @@ export function AiProposalTray({
                 <span className="cedar-tabular">{pendingInMind.length}</span>
               </div>
               <ul className="cedar-ai-tray__list" aria-label={copy.inMindGroup}>
-                {pendingInMind.map((entry) => {
-                  const titleValue = getEditedTitle(entry.key, entry.item.title);
-                  const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {pendingInMind.map((entry) => {
+                    const titleValue = getEditedTitle(entry.key, entry.item.title);
+                    const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
-                  return (
-                    <li
-                      key={entry.key}
-                      data-testid={`proposal-in-mind-${entry.index}`}
-                      data-source-quote={rowQuote}
-                      className="cedar-ai-proposal"
-                      onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseOver={() => emitHoverSourceQuote(rowQuote)}
-                      onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
-                      onMouseLeave={handleRowHoverEnd}
-                      onPointerLeave={handleRowHoverEnd}
-                      onFocus={() => emitHoverSourceQuote(rowQuote)}
-                      onBlur={handleRowFocusOut}
-                    >
-                      <div className="cedar-ai-proposal__main">
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
-                          value={titleValue}
-                          onChange={(event) =>
-                            handleTitleChange(entry.key, event.currentTarget.value)
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                              event.currentTarget.blur();
+                    return (
+                      <motion.li
+                        key={entry.key}
+                        {...proposalRowMotion}
+                        data-testid={`proposal-in-mind-${entry.index}`}
+                        data-source-quote={rowQuote}
+                        className="cedar-ai-proposal"
+                        onMouseEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseOver={() => emitHoverSourceQuote(rowQuote)}
+                        onPointerEnter={() => emitHoverSourceQuote(rowQuote)}
+                        onMouseLeave={handleRowHoverEnd}
+                        onPointerLeave={handleRowHoverEnd}
+                        onFocus={() => emitHoverSourceQuote(rowQuote)}
+                        onBlur={handleRowFocusOut}
+                      >
+                        <div className="cedar-ai-proposal__main">
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            aria-label={`${copy.editTitlePrefix}: ${entry.item.title}`}
+                            value={titleValue}
+                            onChange={(event) =>
+                              handleTitleChange(entry.key, event.currentTarget.value)
                             }
-                          }}
-                          className="cedar-ai-proposal__title-input"
-                        />
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            className="cedar-ai-proposal__title-input"
+                          />
 
-                        <div className="cedar-ai-proposal__actions">
-                          <button
-                            type="button"
-                            aria-label={`${copy.accept}: ${titleValue}`}
-                            title={copy.accept}
-                            className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
-                            onClick={() => handleAcceptInMindRow(entry)}
-                          >
-                            <Check size={14} strokeWidth={1.7} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${copy.dismiss}: ${titleValue}`}
-                            title={copy.dismiss}
-                            className="cedar-ai-proposal__action cedar-pressable"
-                            onClick={() =>
-                              handleDismissRow(
-                                'in_mind',
-                                entry.index,
-                                entry.key,
-                                entry.item.sourceQuote,
-                              )
-                            }
-                          >
-                            <X size={14} strokeWidth={1.6} aria-hidden="true" />
-                          </button>
+                          <div className="cedar-ai-proposal__actions">
+                            <button
+                              type="button"
+                              aria-label={`${copy.accept}: ${titleValue}`}
+                              title={copy.accept}
+                              className="cedar-ai-proposal__action cedar-ai-proposal__action--accept cedar-pressable"
+                              onClick={() => handleAcceptInMindRow(entry)}
+                            >
+                              <Check size={14} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${copy.dismiss}: ${titleValue}`}
+                              title={copy.dismiss}
+                              className="cedar-ai-proposal__action cedar-pressable"
+                              onClick={() =>
+                                handleDismissRow(
+                                  'in_mind',
+                                  entry.index,
+                                  entry.key,
+                                  entry.item.sourceQuote,
+                                )
+                              }
+                            >
+                              <X size={14} strokeWidth={1.6} aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="cedar-ai-proposal__meta">
-                        <span className="cedar-ai-proposal__meta-item cedar-tabular">
-                          <Lightbulb size={11} strokeWidth={1.5} aria-hidden="true" />
-                          <span>{copy.nudgeDays(entry.item.suggestedNudgeDays)}</span>
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
+                        <div className="cedar-ai-proposal__meta">
+                          <span className="cedar-ai-proposal__meta-item cedar-tabular">
+                            <Lightbulb size={11} strokeWidth={1.5} aria-hidden="true" />
+                            <span>{copy.nudgeDays(entry.item.suggestedNudgeDays)}</span>
+                          </span>
+                        </div>
+                      </motion.li>
+                    );
+                  })}
+                </AnimatePresence>
               </ul>
             </div>
           ) : null}

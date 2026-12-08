@@ -129,6 +129,11 @@ export interface WatchChannel {
   expiresAt: string;
 }
 
+export interface StopWatchInput {
+  channelId: string;
+  resourceId: string;
+}
+
 /**
  * Common adapter contract for external calendar providers (ADR-006).
  * Phase 1 implements Google Calendar; Phase 2 adds Apple Calendar and Outlook behind this interface.
@@ -154,5 +159,6 @@ export interface CalendarProvider {
     conn: CalendarProviderConnection,
     input: RegisterWatchInput,
   ): Promise<WatchChannel>;
+  stopWatch?(conn: CalendarProviderConnection, input: StopWatchInput): Promise<void>;
   revokeToken?(token: string): Promise<void>;
 }

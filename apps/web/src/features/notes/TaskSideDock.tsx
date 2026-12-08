@@ -31,7 +31,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { LayoutGroup } from 'motion/react';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
 import {
   type FormEvent,
   type ReactNode,
@@ -42,6 +42,7 @@ import {
   useState,
 } from 'react';
 import { SelectionPill } from '../../components/morph';
+import { isReduceMotionPreferred, morphListItemMotion } from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
@@ -61,6 +62,24 @@ export type TaskDockMode = null | 'create' | 'filters' | 'archived';
 
 const CHIP_RADIUS = 999;
 
+const ARCHIVED_DOT_GRID: ReadonlyArray<{
+  readonly id: string;
+  readonly cx: number;
+  readonly cy: number;
+  readonly opacity: number;
+}> = Array.from({ length: 25 }, (_, index) => {
+  const row = Math.floor(index / 5);
+  const col = index % 5;
+  const dist = Math.hypot(row - 2, col - 2);
+  const opacity = dist === 0 ? 0.85 : dist <= 1.5 ? 0.58 : dist <= 2.25 ? 0.34 : 0.18;
+  return {
+    id: `archived-dot-${row}-${col}`,
+    cx: 6 + col * 7,
+    cy: 6 + row * 7,
+    opacity,
+  };
+});
+
 interface DockChoiceOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
@@ -72,6 +91,7 @@ interface DockChoiceChipsProps<Value extends string> {
   readonly value: Value;
   readonly onChange: (next: Value) => void;
   readonly options: ReadonlyArray<DockChoiceOption<Value>>;
+  readonly reduceMotion: boolean;
 }
 
 /**
@@ -83,6 +103,7 @@ function DockChoiceChips<Value extends string>({
   value,
   onChange,
   options,
+  reduceMotion,
 }: DockChoiceChipsProps<Value>): ReactNode {
   return (
     <LayoutGroup id={groupId}>
@@ -98,7 +119,17 @@ function DockChoiceChips<Value extends string>({
               className="cedar-dock-chip cedar-pressable"
               onClick={() => onChange(opt.value)}
             >
-              {active ? <SelectionPill layoutId="chip-pill" radius={CHIP_RADIUS} /> : null}
+              {active ? (
+                reduceMotion ? (
+                  <span
+                    aria-hidden="true"
+                    className="cedar-selection-pill"
+                    style={{ borderRadius: CHIP_RADIUS }}
+                  />
+                ) : (
+                  <SelectionPill layoutId="chip-pill" radius={CHIP_RADIUS} />
+                )
+              ) : null}
               {opt.icon ? (
                 <span className="cedar-dock-chip__icon" aria-hidden="true">
                   {opt.icon}
@@ -168,9 +199,12 @@ export function TaskSideDock({
   onDeleteTask,
   className,
 }: TaskSideDockProps): ReactNode {
+  const dockRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const subtaskInputRef = useRef<HTMLInputElement | null>(null);
   const chipGroupId = useId();
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -306,7 +340,7 @@ export function TaskSideDock({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (isEscapeOwnedByLayerAbove(event)) {
+        if (isEscapeOwnedByLayerAbove(event, dockRef.current)) {
           return;
         }
         event.stopPropagation();
@@ -383,8 +417,13 @@ export function TaskSideDock({
 
   return (
     <div
+      ref={dockRef}
       key={mode}
-      className={cn('cedar-dock-card', !isInlineOverlay && 'cedar-dock-reveal', className)}
+      className={cn(
+        'cedar-dock-card',
+        !isInlineOverlay && !isReducedMotion && 'cedar-dock-reveal',
+        className,
+      )}
     >
       {mode === 'create' ? (
         <section
@@ -541,7 +580,7 @@ export function TaskSideDock({
               </div>
 
               {subtasksOpen || pendingSubtasks.length > 0 ? (
-                <div className="cedar-dock-subtasks cedar-dock-reveal">
+                <div className={cn('cedar-dock-subtasks', !isReducedMotion && 'cedar-dock-reveal')}>
                   <div className="cedar-dock-subtask-row">
                     <input
                       ref={subtaskInputRef}
@@ -668,33 +707,58 @@ export function TaskSideDock({
           <div className="cedar-dock-panel__body cedar-scroll-contain">
             {archivedTasks.length === 0 ? (
               <div className="cedar-dock-empty-box">
-                <Archive size={22} strokeWidth={1.5} aria-hidden="true" />
+                <svg
+                  viewBox="0 0 40 40"
+                  width={40}
+                  height={40}
+                  fill="none"
+                  className="cedar-dock-empty__dot-grid"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  {ARCHIVED_DOT_GRID.map((dot) => (
+                    <circle
+                      key={dot.id}
+                      cx={dot.cx}
+                      cy={dot.cy}
+                      r={1.65}
+                      fill="currentColor"
+                      opacity={dot.opacity}
+                    />
+                  ))}
+                </svg>
                 <p className="cedar-dock-empty-box__text">{copy.archivedEmpty}</p>
               </div>
             ) : (
               <ul className="cedar-tasks-panel__list">
-                {archivedTasks.map((item) => (
-                  <li key={item.id} className="cedar-archived-card">
-                    <span className="cedar-archived-card__title">{item.title}</span>
-                    <div className="cedar-archived-card__actions">
-                      <button
-                        type="button"
-                        className="cedar-dock-chip cedar-dock-chip--compact cedar-pressable"
-                        onClick={() => onRestoreTask(item.id)}
-                      >
-                        <ArchiveRestore size={13} strokeWidth={1.5} aria-hidden="true" />
-                        <span>{copy.restore}</span>
-                      </button>
-                      <IconButton
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`${copy.deleteTask}: ${item.title}`}
-                        icon={<Trash2 size={14} strokeWidth={1.5} />}
-                        onClick={() => onDeleteTask(item.id)}
-                      />
-                    </div>
-                  </li>
-                ))}
+                <AnimatePresence initial={false}>
+                  {archivedTasks.map((item) => (
+                    <motion.li
+                      key={item.id}
+                      className="cedar-archived-card"
+                      {...(isReducedMotion ? {} : morphListItemMotion)}
+                    >
+                      <span className="cedar-archived-card__title">{item.title}</span>
+                      <div className="cedar-archived-card__actions">
+                        <button
+                          type="button"
+                          className="cedar-dock-chip cedar-dock-chip--compact cedar-pressable"
+                          onClick={() => onRestoreTask(item.id)}
+                        >
+                          <ArchiveRestore size={13} strokeWidth={1.5} aria-hidden="true" />
+                          <span>{copy.restore}</span>
+                        </button>
+                        <IconButton
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`${copy.deleteTask}: ${item.title}`}
+                          icon={<Trash2 size={14} strokeWidth={1.5} />}
+                          onClick={() => onDeleteTask(item.id)}
+                        />
+                      </div>
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
               </ul>
             )}
           </div>
@@ -739,6 +803,7 @@ export function TaskSideDock({
                 groupId={`${chipGroupId}-group`}
                 value={groupBy}
                 onChange={onGroupByChange}
+                reduceMotion={isReducedMotion}
                 options={[
                   {
                     value: 'none',
@@ -770,6 +835,7 @@ export function TaskSideDock({
                 groupId={`${chipGroupId}-sort`}
                 value={sortBy}
                 onChange={onSortByChange}
+                reduceMotion={isReducedMotion}
                 options={[
                   {
                     value: 'recent',
@@ -801,6 +867,7 @@ export function TaskSideDock({
                 groupId={`${chipGroupId}-status`}
                 value={filterStatus}
                 onChange={onFilterStatusChange}
+                reduceMotion={isReducedMotion}
                 options={[
                   {
                     value: 'all',
@@ -835,6 +902,7 @@ export function TaskSideDock({
                 groupId={`${chipGroupId}-completed`}
                 value={showCompleted ? 'show' : 'hide'}
                 onChange={(next) => onShowCompletedChange(next === 'show')}
+                reduceMotion={isReducedMotion}
                 options={[
                   {
                     value: 'show',

@@ -51,8 +51,61 @@ export interface AuthProviderProps {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const CreditsContext = createContext<CreditSummary | null>(null);
 
 export const SYNC_OWNER_STORAGE_KEY = 'cedar-sync-owner';
+const CACHED_AUTH_USER_KEY = 'cedar-cached-auth-user-v1';
+
+function readCachedAuthUser(): AuthUser | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(CACHED_AUTH_USER_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<AuthUser>;
+    if (
+      typeof parsed?.id === 'string' &&
+      parsed.id.length > 0 &&
+      typeof parsed?.email === 'string' &&
+      parsed.email.length > 0 &&
+      typeof parsed?.name === 'string'
+    ) {
+      return parsed as AuthUser;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAuthUser(user: AuthUser): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    window.localStorage.setItem(CACHED_AUTH_USER_KEY, JSON.stringify(user));
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
+}
+
+function clearCachedAuthUser(): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    window.localStorage.removeItem(CACHED_AUTH_USER_KEY);
+  } catch {
+    // Ignore restricted-mode errors.
+  }
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 const WORKSPACE_CACHE_SPECS = [
   { prefix: 'cedar-workspace-tasks-v1:', eventName: 'cedar-workspace-tasks-updated' },
@@ -332,14 +385,26 @@ export function AuthProvider({
         statusRef.current === 'authenticated' ||
         userRef.current !== null ||
         readStoredSyncOwner() !== null;
+      const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
       const epoch = ++authEpochRef.current;
       closeSyncWebSocket();
+      clearCachedAuthUser();
+      statusRef.current = 'unauthenticated';
+      userRef.current = null;
+
+      if (hasPendingLocalWork) {
+        // Preserve unsynced IndexedDB outbox + owner marker so the user can re-sign in
+        // without losing offline edits; if a different account signs in, ensureSyncCacheOwner wipes it.
+        if (mountedRef.current) {
+          setAuthState('unauthenticated', null, null);
+        }
+        return;
+      }
+
       clearStoredSyncOwner();
       if (hadActiveOwner) {
         clearWorkspaceCachesForUser(previousOwner);
       }
-      statusRef.current = 'unauthenticated';
-      userRef.current = null;
 
       if (hadActiveOwner) {
         void runClearLocalSyncData().finally(() => {
@@ -351,7 +416,7 @@ export function AuthProvider({
         setAuthState('unauthenticated', null, null);
       }
     },
-    [closeSyncWebSocket, runClearLocalSyncData, setAuthState],
+    [closeSyncWebSocket, runClearLocalSyncData, setAuthState, syncEngine],
   );
 
   useEffect(() => {
@@ -406,9 +471,11 @@ export function AuthProvider({
 
       if (session === null || !session.user) {
         closeSyncWebSocket();
+        clearCachedAuthUser();
         const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
-        if (hadActiveOwner) {
+        const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
+        if (hadActiveOwner && !hasPendingLocalWork) {
           clearStoredSyncOwner();
           clearWorkspaceCachesForUser(previousOwner);
           await runClearLocalSyncData();
@@ -425,6 +492,7 @@ export function AuthProvider({
         return null;
       }
 
+      writeCachedAuthUser(session.user);
       setAuthState('authenticated', session.user);
       await fetchCreditsSafely(epoch);
 
@@ -439,9 +507,11 @@ export function AuthProvider({
 
       if (isUnauthorizedError(error)) {
         closeSyncWebSocket();
+        clearCachedAuthUser();
         const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
-        if (hadActiveOwner) {
+        const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
+        if (hadActiveOwner && !hasPendingLocalWork) {
           clearStoredSyncOwner();
           clearWorkspaceCachesForUser(previousOwner);
           await runClearLocalSyncData();
@@ -454,6 +524,12 @@ export function AuthProvider({
       }
 
       if (statusRef.current === 'loading') {
+        const cachedUser = isBrowserOffline() ? readCachedAuthUser() : null;
+        if (cachedUser !== null && readStoredSyncOwner() === cachedUser.id) {
+          closeSyncWebSocket();
+          setAuthState('authenticated', cachedUser, null);
+          return cachedUser;
+        }
         closeSyncWebSocket();
         setAuthState('unauthenticated', null, null);
         return null;
@@ -468,6 +544,7 @@ export function AuthProvider({
     fetchCreditsSafely,
     runClearLocalSyncData,
     setAuthState,
+    syncEngine,
   ]);
 
   useEffect(() => {
@@ -500,6 +577,10 @@ export function AuthProvider({
           wsOptions?.onUnauthorizedClose?.();
           handleUnauthorized();
         },
+        onAuthCheckNeeded: () => {
+          wsOptions?.onAuthCheckNeeded?.();
+          void refreshSession();
+        },
       },
     );
 
@@ -511,7 +592,15 @@ export function AuthProvider({
       }
       connection.close();
     };
-  }, [status, isWsEnabled, apiClient.baseUrl, syncEngine, handleUnauthorized, closeSyncWebSocket]);
+  }, [
+    status,
+    isWsEnabled,
+    apiClient.baseUrl,
+    syncEngine,
+    handleUnauthorized,
+    refreshSession,
+    closeSyncWebSocket,
+  ]);
 
   const signInEmail = useCallback(
     async (input: SignInEmailInput): Promise<AuthActionResponse> => {
@@ -543,6 +632,7 @@ export function AuthProvider({
         return response;
       }
 
+      writeCachedAuthUser(resolvedUser);
       setAuthState('authenticated', resolvedUser);
       await fetchCreditsSafely(epoch);
 
@@ -597,6 +687,7 @@ export function AuthProvider({
           return response;
         }
 
+        writeCachedAuthUser(activeUser);
         setAuthState('authenticated', activeUser);
         await fetchCreditsSafely(epoch);
 
@@ -649,6 +740,7 @@ export function AuthProvider({
     }
 
     const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
+    clearCachedAuthUser();
     clearStoredSyncOwner();
     clearWorkspaceCachesForUser(previousOwner);
     await runClearLocalSyncData();
@@ -688,7 +780,15 @@ export function AuthProvider({
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <CreditsContext.Provider value={credits}>{children}</CreditsContext.Provider>
+    </AuthContext.Provider>
+  );
+}
+
+export function useCredits(): CreditSummary | null {
+  return useContext(CreditsContext);
 }
 
 export function useOptionalAuth(): AuthContextValue | null {

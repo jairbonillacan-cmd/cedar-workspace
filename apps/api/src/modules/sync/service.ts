@@ -19,8 +19,9 @@ import {
   TaskPrioritySchema,
   TaskStatusSchema,
   getRemainingCredits,
+  normalizeTagSlug,
 } from '@cedar/domain';
-import { and, asc, desc, eq, gt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { type CedarDb, createDb } from '../../db/client';
 import {
@@ -29,14 +30,17 @@ import {
   creditBalances,
   inMindItems,
   noteConflictCopies,
+  noteTags,
   notes,
   planDefinitions,
   subtasks,
   syncMutationsLog,
+  tags,
   tasks,
   userSubscriptions,
   userSyncCursors,
 } from '../../db/schema';
+import { chunkArray } from '../../lib/d1-utils';
 
 const DEFAULT_PULL_LIMIT = 100;
 const MIN_PULL_LIMIT = 1;
@@ -78,6 +82,7 @@ const NoteUpsertPayloadSchema = z.object({
   pinned: z.boolean().optional(),
   archived: z.boolean().optional(),
   conflictCopyBody: z.string().max(100_000).nullable().optional(),
+  tagSlugs: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
 });
 
 const TaskUpsertPayloadSchema = z.object({
@@ -234,7 +239,26 @@ async function validateOwnedConnection(
   return { ok: true };
 }
 
-function serializeNoteRow(row: typeof notes.$inferSelect): Record<string, unknown> {
+function normalizeTagSlugs(rawSlugs: readonly string[] | undefined): string[] {
+  if (!rawSlugs || rawSlugs.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of rawSlugs) {
+    const slug = normalizeTagSlug(raw);
+    if (slug.length > 0 && !seen.has(slug)) {
+      seen.add(slug);
+      normalized.push(slug);
+    }
+  }
+  return normalized;
+}
+
+function serializeNoteRow(
+  row: typeof notes.$inferSelect,
+  tagSlugs?: readonly string[],
+): Record<string, unknown> {
   return {
     id: row.id,
     userId: row.userId,
@@ -249,6 +273,7 @@ function serializeNoteRow(row: typeof notes.$inferSelect): Record<string, unknow
     conflictCopyBody: row.conflictCopyBody,
     pinned: row.pinned,
     archived: row.archived,
+    ...(tagSlugs !== undefined ? { tagSlugs: [...tagSlugs] } : {}),
     version: row.version,
     syncSeq: row.syncSeq,
     createdAt: row.createdAt,
@@ -459,6 +484,86 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }).totalRemaining;
   }
 
+  async function syncNoteTags(
+    userId: string,
+    noteId: string,
+    rawTagSlugs: readonly string[],
+    nowIso: string,
+    clearExisting: boolean,
+  ): Promise<void> {
+    const normalizedSlugs = normalizeTagSlugs(rawTagSlugs);
+    const statements: D1PreparedStatement[] = [];
+    if (clearExisting) {
+      statements.push(
+        d1.prepare('DELETE FROM note_tags WHERE note_id = ? AND user_id = ?').bind(noteId, userId),
+      );
+    }
+    for (const slug of normalizedSlugs) {
+      const candidateTagId = generateId();
+      statements.push(
+        d1
+          .prepare(
+            `INSERT INTO tags (id, user_id, name, slug, created_at, updated_at, deleted_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)
+             ON CONFLICT(user_id, slug) DO UPDATE SET
+               deleted_at = NULL,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(candidateTagId, userId, slug, slug, nowIso, nowIso),
+        d1
+          .prepare(
+            `INSERT OR IGNORE INTO note_tags (note_id, tag_id, user_id, source, created_at)
+             SELECT ?, id, ?, 'manual', ?
+             FROM tags
+             WHERE user_id = ? AND slug = ?`,
+          )
+          .bind(noteId, userId, nowIso, userId, slug),
+      );
+    }
+    if (statements.length > 0) {
+      await d1.batch(statements);
+    }
+  }
+
+  async function loadTagSlugsForNotes(
+    userId: string,
+    noteIds: readonly string[],
+  ): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>();
+    if (noteIds.length === 0) {
+      return result;
+    }
+
+    for (const noteIdChunk of chunkArray(noteIds)) {
+      const rows = await db
+        .select({
+          noteId: noteTags.noteId,
+          slug: tags.slug,
+        })
+        .from(noteTags)
+        .innerJoin(tags, eq(tags.id, noteTags.tagId))
+        .where(
+          and(
+            eq(noteTags.userId, userId),
+            eq(tags.userId, userId),
+            inArray(noteTags.noteId, noteIdChunk),
+            isNull(tags.deletedAt),
+          ),
+        )
+        .orderBy(asc(tags.slug));
+
+      for (const row of rows) {
+        const existing = result.get(row.noteId);
+        if (existing) {
+          existing.push(row.slug);
+        } else {
+          result.set(row.noteId, [row.slug]);
+        }
+      }
+    }
+    return result;
+  }
+
   async function handleNoteMutation(
     userId: string,
     clientId: string | null,
@@ -566,6 +671,10 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         })
         .run();
 
+      if (payload.tagSlugs !== undefined && payload.tagSlugs.length > 0) {
+        await syncNoteTags(userId, mutation.entityId, payload.tagSlugs, nowIso, false);
+      }
+
       await recordMutationLog({
         userId,
         mutation,
@@ -597,6 +706,39 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         serverVersion,
         syncSeq,
       };
+    }
+
+    // Guard against stale upserts silently resurrecting remotely deleted notes.
+    if (existing.deletedAt !== null) {
+      const hasStaleVersion =
+        mutation.baseVersion !== undefined && mutation.baseVersion < existing.version;
+      const deletedAtMs = Date.parse(existing.deletedAt);
+      const clientUpdatedAtMs = Date.parse(mutation.clientUpdatedAt);
+      const isOlderThanDeletedAt =
+        Number.isFinite(deletedAtMs) &&
+        Number.isFinite(clientUpdatedAtMs) &&
+        clientUpdatedAtMs < deletedAtMs;
+
+      if (hasStaleVersion || isOlderThanDeletedAt) {
+        await recordMutationLog({
+          userId,
+          mutation,
+          clientId,
+          status: 'conflict_resolved',
+          resultVersion: existing.version,
+          syncSeq: existing.syncSeq,
+          processedAt: nowIso,
+        });
+
+        return {
+          mutationId: mutation.mutationId,
+          entityType: 'note',
+          entityId: existing.id,
+          status: 'conflict_resolved',
+          serverVersion: existing.version,
+          syncSeq: existing.syncSeq,
+        };
+      }
     }
 
     // Existing note owned by userId -> evaluate LWW conflict and AI credits
@@ -684,6 +826,10 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       })
       .where(and(eq(notes.id, existing.id), eq(notes.userId, userId)))
       .run();
+
+    if (payload.tagSlugs !== undefined) {
+      await syncNoteTags(userId, existing.id, payload.tagSlugs, nowIso, true);
+    }
 
     const itemStatus: SyncPushItemStatus = hasBodyConflict
       ? 'conflict_resolved'
@@ -1604,6 +1750,9 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         .all(),
     ]);
 
+    const activeNoteIds = noteRows.filter((row) => row.deletedAt === null).map((row) => row.id);
+    const noteTagMap = await loadTagSlugsForNotes(userId, activeNoteIds);
+
     const merged: SyncPullChange[] = [];
 
     for (const row of noteRows) {
@@ -1613,7 +1762,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         entityId: row.id,
         op: row.deletedAt !== null ? 'delete' : 'upsert',
         version: row.version,
-        data: row.deletedAt !== null ? null : serializeNoteRow(row),
+        data: row.deletedAt !== null ? null : serializeNoteRow(row, noteTagMap.get(row.id) ?? []),
         updatedAt: row.updatedAt,
         deletedAt: row.deletedAt,
       });

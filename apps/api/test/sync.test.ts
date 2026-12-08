@@ -1161,4 +1161,216 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
     await harness.hub.alarm();
     expect(harness.setAlarm).toHaveBeenCalledWith(futureFireAt);
   });
+
+  it('evicts oldest UserHubDO WebSocket above 16 concurrent sockets with 4409 and closes with 4401 by default', async () => {
+    const harness = createMockUserHubDO();
+    openSqlites.push(harness.sqlite);
+    await harness.ready;
+
+    // Seed 16 existing sockets
+    const seededSockets: MockHubWebSocket[] = [];
+    for (let index = 0; index < 16; index += 1) {
+      const sock = createMockHubSocket(false);
+      seededSockets.push(sock);
+      harness.sockets.push(sock);
+    }
+
+    // Mock global WebSocketPair + Response(status: 101) for workerd DO upgrade path in Node Vitest
+    const originalWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    const originalResponse = globalThis.Response;
+    class MockWebSocketPair {
+      0: MockHubWebSocket;
+      1: MockHubWebSocket;
+      constructor() {
+        this[0] = createMockHubSocket(false);
+        this[1] = createMockHubSocket(false);
+      }
+    }
+    class MockUpgradeResponse {
+      readonly status: number;
+      readonly webSocket: unknown;
+      constructor(_body: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        this.status = init?.status ?? 200;
+        this.webSocket = init?.webSocket;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).WebSocketPair = MockWebSocketPair;
+    (globalThis as Record<string, unknown>).Response = MockUpgradeResponse;
+    try {
+      const upgradeRes = await harness.hub.fetch(
+        new Request('https://api.cedar.local/ws?clientId=tab-17', {
+          headers: { Upgrade: 'websocket' },
+        }),
+      );
+      expect(upgradeRes.status).toBe(101);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = originalWebSocketPair;
+      (globalThis as Record<string, unknown>).Response = originalResponse;
+    }
+
+    // Oldest socket (index 0) was evicted with 4409, NOT 1008
+    expect(seededSockets[0]?.closedWith).toEqual({
+      code: 4409,
+      reason: 'Too many concurrent connections',
+    });
+    expect(seededSockets[1]?.closedWith).toBeNull();
+
+    // closeWebSockets defaults to 4401 (revoked/deleted session)
+    const closed = await harness.hub.closeWebSockets('Account deleted');
+    expect(closed.closedCount).toBe(harness.sockets.length);
+    expect(seededSockets[1]?.closedWith).toEqual({
+      code: 4401,
+      reason: 'Account deleted',
+    });
+  });
+
+  it('persists note tagSlugs on sync push/pull and prevents stale upserts from resurrecting remotely deleted notes', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-fidelity', 'fidelity@cedar.local');
+
+    let currentIso = '2026-12-06T12:00:00.000Z';
+    const service = createSyncService(d1, { now: () => new Date(currentIso) });
+
+    // 1. Create note with tagSlugs
+    const createRes = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-tag-create',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'upsert',
+          payload: {
+            title: 'Nota con etiquetas',
+            body: 'Contenido inicial',
+            tagSlugs: ['Trabajo', 'Finanzas', 'trabajo'],
+          },
+          clientUpdatedAt: '2026-12-06T12:00:00.000Z',
+        },
+      ],
+    });
+    expect(createRes.results[0]?.status).toBe('applied');
+
+    const pull1 = await service.pullChanges('user-fidelity', { cursor: 0 });
+    expect(pull1.changes[0]?.data?.tagSlugs).toEqual(['finanzas', 'trabajo']);
+
+    // 2. Update tagSlugs replaces tags cleanly
+    currentIso = '2026-12-06T12:02:00.000Z';
+    const updateTagsRes = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-tag-update',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: {
+            body: 'Contenido actualizado',
+            tagSlugs: ['personal'],
+          },
+          clientUpdatedAt: '2026-12-06T12:02:00.000Z',
+        },
+      ],
+    });
+    expect(updateTagsRes.results[0]?.status).toBe('applied');
+
+    const pull2 = await service.pullChanges('user-fidelity', { cursor: 1 });
+    expect(pull2.changes[0]?.data?.tagSlugs).toEqual(['personal']);
+
+    // 3. Soft-delete note (version becomes 3, deletedAt = 12:05)
+    currentIso = '2026-12-06T12:05:00.000Z';
+    const delRes = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-note-del',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'delete',
+          baseVersion: 2,
+          clientUpdatedAt: '2026-12-06T12:05:00.000Z',
+        },
+      ],
+    });
+    expect(delRes.results[0]).toMatchObject({ status: 'applied', serverVersion: 3, syncSeq: 3 });
+
+    // 4a. Stale offline edit (baseVersion: 2 < 3) must NOT resurrect the deleted note
+    currentIso = '2026-12-06T12:06:00.000Z';
+    const staleByVersion = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-stale-version',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'upsert',
+          baseVersion: 2,
+          payload: { body: 'Edición offline obsoleta' },
+          clientUpdatedAt: '2026-12-06T12:06:00.000Z',
+        },
+      ],
+    });
+    expect(SyncPushResponseSchema.safeParse(staleByVersion).success).toBe(true);
+    expect(staleByVersion.results[0]).toMatchObject({
+      status: 'conflict_resolved',
+      serverVersion: 3,
+      syncSeq: 3,
+    });
+
+    // 4b. Stale edit without baseVersion but older clientUpdatedAt (< deletedAt) also preserves tombstone
+    const staleByTimestamp = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-stale-ts',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'upsert',
+          payload: { body: 'Edición anterior al borrado' },
+          clientUpdatedAt: '2026-12-06T12:04:00.000Z',
+        },
+      ],
+    });
+    expect(staleByTimestamp.results[0]).toMatchObject({
+      status: 'conflict_resolved',
+      serverVersion: 3,
+      syncSeq: 3,
+    });
+
+    const tombstoneRow = await d1
+      .prepare('SELECT deleted_at, body, version FROM notes WHERE id = ?')
+      .bind('note-tags-1')
+      .first<{ deleted_at: string | null; body: string; version: number }>();
+    expect(tombstoneRow?.deleted_at).toBe('2026-12-06T12:05:00.000Z');
+    expect(tombstoneRow?.body).toBe('Contenido actualizado');
+    expect(tombstoneRow?.version).toBe(3);
+
+    // 5. Explicit restore with current baseVersion (3) and newer clientUpdatedAt restores cleanly
+    currentIso = '2026-12-06T12:10:00.000Z';
+    const restoreRes = await service.pushMutations('user-fidelity', {
+      mutations: [
+        {
+          mutationId: 'mut-explicit-restore',
+          entityType: 'note',
+          entityId: 'note-tags-1',
+          op: 'upsert',
+          baseVersion: 3,
+          payload: { body: 'Nota restaurada explícitamente', tagSlugs: ['restaurada'] },
+          clientUpdatedAt: '2026-12-06T12:10:00.000Z',
+        },
+      ],
+    });
+    expect(restoreRes.results[0]).toMatchObject({
+      status: 'applied',
+      serverVersion: 4,
+      syncSeq: 4,
+    });
+
+    const restoredRow = await d1
+      .prepare('SELECT deleted_at, body, version FROM notes WHERE id = ?')
+      .bind('note-tags-1')
+      .first<{ deleted_at: string | null; body: string; version: number }>();
+    expect(restoredRow).toEqual({
+      deleted_at: null,
+      body: 'Nota restaurada explícitamente',
+      version: 4,
+    });
+  });
 });

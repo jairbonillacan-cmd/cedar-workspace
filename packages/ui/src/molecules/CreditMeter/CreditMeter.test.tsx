@@ -98,9 +98,9 @@ describe('CreditMeter', () => {
     );
   });
 
-  it('supports English locale formatting, clamping overflow ratios, and optional hidden storage', () => {
+  it('supports English default labels, formatting, clamping overflow ratios, and optional hidden storage', () => {
     const onViewDetails = vi.fn();
-    const { container } = render(
+    const { container, rerender } = render(
       <CreditMeter
         variant="detailed"
         locale="en"
@@ -111,15 +111,35 @@ describe('CreditMeter', () => {
       />,
     );
 
+    expect(screen.getByText('Usage & credits')).toBeInTheDocument();
+    expect(screen.getByText('Free beta')).toBeInTheDocument();
+    expect(screen.getByText('Monthly credits')).toBeInTheDocument();
     expect(screen.getByText(`150 / ${formatCredits(100, 'en')}`)).toBeInTheDocument();
     expect(
-      screen.queryByRole('progressbar', { name: 'Almacenamiento utilizado' }),
-    ).not.toBeInTheDocument();
+      screen.getByRole('progressbar', { name: 'Available monthly credits' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'Storage used' })).not.toBeInTheDocument();
 
     const fill = container.querySelector<HTMLElement>('.cedar-credit-meter__fill--credits');
     expect(fill?.style.transform).toBe('scaleX(1)');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ver desglose' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View breakdown' }));
     expect(onViewDetails).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CreditMeter
+        variant="detailed"
+        locale="en"
+        remaining={10}
+        monthlyAllowance={100}
+        topupBalance={25}
+      />,
+    );
+    expect(screen.getByText('Top-up balance')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Storage used' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Running low on AI credits this month');
+
+    rerender(<CreditMeter variant="detailed" locale="en" remaining={0} monthlyAllowance={100} />);
+    expect(screen.getByRole('status')).toHaveTextContent('No AI credits left this month.');
   });
 });

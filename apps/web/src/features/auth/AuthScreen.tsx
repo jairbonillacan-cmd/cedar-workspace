@@ -1,13 +1,14 @@
 import { isCedarApiError } from '@cedar/api-client';
 import type { SupportedLocale, TranslateFn, TranslationKey } from '@cedar/i18n';
 import { Button, Input } from '@cedar/ui';
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Globe, Moon, Sun, X } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { CedarMark } from '../../components/CedarMark';
 import { useAuth } from '../../lib/auth-context';
 import { appEnv } from '../../lib/env';
 import { useI18n } from '../../lib/i18n';
 import { Link, useRouter } from '../../lib/router';
+import { useTheme } from '../../lib/theme';
 import { TurnstileWidget } from './TurnstileWidget';
 import './AuthScreen.css';
 
@@ -27,6 +28,10 @@ interface AuthLocalCopy {
   readonly passwordRequired: string;
   readonly passwordMinLength: string;
   readonly backToNotes: string;
+  readonly verificationSentProd: string;
+  readonly switchLanguage: string;
+  readonly switchToLight: string;
+  readonly switchToDark: string;
 }
 
 const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
@@ -43,6 +48,11 @@ const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
     passwordRequired: 'Ingresa tu contraseña para continuar',
     passwordMinLength: 'La contraseña debe tener al menos 8 caracteres',
     backToNotes: 'Volver a notas',
+    verificationSentProd:
+      'Revisa tu correo electrónico y abre el enlace de verificación para continuar.',
+    switchLanguage: 'Cambiar idioma',
+    switchToLight: 'Cambiar a tema claro',
+    switchToDark: 'Cambiar a tema oscuro',
   },
   en: {
     dividerLabel: 'or',
@@ -57,6 +67,10 @@ const AUTH_LOCAL_COPY: Readonly<Record<SupportedLocale, AuthLocalCopy>> = {
     passwordRequired: 'Enter your password to continue',
     passwordMinLength: 'Password must be at least 8 characters',
     backToNotes: 'Back to notes',
+    verificationSentProd: 'Check your inbox and open the verification link to continue.',
+    switchLanguage: 'Switch language',
+    switchToLight: 'Switch to light theme',
+    switchToDark: 'Switch to dark theme',
   },
 };
 
@@ -116,7 +130,8 @@ export function AuthScreen({
   const resolvedTurnstileSiteKey = (turnstileSiteKey ?? appEnv.turnstileSiteKey).trim();
   const isTurnstileRequired = resolvedTurnstileSiteKey.length > 0;
 
-  const { locale, t } = useI18n();
+  const { locale, setLocale, t } = useI18n();
+  const { resolvedTheme, setMode } = useTheme();
   const { signInEmail, signUpEmail, signInWithGoogle } = useAuth();
   const { replace } = useRouter();
 
@@ -297,10 +312,14 @@ export function AuthScreen({
       const message = mapApiErrorMessage(error, t);
       setFormError(message);
 
+      // Turnstile tokens are single-use: reset the challenge on every failed submit
+      // so the user can retry immediately after fixing credentials or form fields.
+      if (isTurnstileRequired) {
+        setTurnstileResetKey((count) => count + 1);
+      }
+
       if (isCedarApiError(error)) {
-        if (error.code === 'TURNSTILE_FAILED') {
-          setTurnstileResetKey((count) => count + 1);
-        } else if (error.code === 'UNAUTHORIZED' || error.code === 'VALIDATION_ERROR') {
+        if (error.code === 'UNAUTHORIZED' || error.code === 'VALIDATION_ERROR') {
           setEmailShakeKey((count) => count + 1);
           setPasswordShakeKey((count) => count + 1);
         }
@@ -356,6 +375,30 @@ export function AuthScreen({
           <X size={18} strokeWidth={1.5} aria-hidden="true" />
         </Link>
 
+        <div className="cedar-auth__corner-controls">
+          <button
+            type="button"
+            className="cedar-auth__corner-btn cedar-pressable"
+            aria-label={copy.switchLanguage}
+            onClick={() => setLocale(locale === 'es' ? 'en' : 'es')}
+          >
+            <Globe size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{locale.toUpperCase()}</span>
+          </button>
+          <button
+            type="button"
+            className="cedar-auth__corner-btn cedar-pressable"
+            aria-label={resolvedTheme === 'dark' ? copy.switchToLight : copy.switchToDark}
+            onClick={() => setMode(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          >
+            {resolvedTheme === 'dark' ? (
+              <Sun size={14} strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <Moon size={14} strokeWidth={1.6} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
         <header className="cedar-auth__header">
           <div className="cedar-auth__logo" aria-hidden="true">
             <CedarMark size={26} />
@@ -388,7 +431,9 @@ export function AuthScreen({
               className="cedar-auth__notice-icon"
               aria-hidden="true"
             />
-            <p className="cedar-auth__notice-text">{t('auth.verifyNoticeLocal')}</p>
+            <p className="cedar-auth__notice-text">
+              {import.meta.env.DEV ? t('auth.verifyNoticeLocal') : copy.verificationSentProd}
+            </p>
           </output>
         ) : null}
 
@@ -532,18 +577,6 @@ export function AuthScreen({
           <Link to={isLogin ? '/register' : '/login'} className="cedar-auth__switch-link">
             {isLogin ? t('auth.switchToSignUp') : t('auth.switchToSignIn')}
           </Link>
-
-          {!isLogin && !verificationSent ? (
-            <div className="cedar-auth__notice">
-              <Info
-                size={16}
-                strokeWidth={1.5}
-                className="cedar-auth__notice-icon"
-                aria-hidden="true"
-              />
-              <p className="cedar-auth__notice-text">{t('auth.verifyNoticeLocal')}</p>
-            </div>
-          ) : null}
         </footer>
       </section>
     </main>

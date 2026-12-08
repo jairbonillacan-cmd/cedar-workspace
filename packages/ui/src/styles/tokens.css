@@ -158,11 +158,19 @@
     --status-danger-soft: color-mix(in srgb, #b91c1c 10%, transparent);
 
     --shadow-soft: 0 2px 12px rgba(0, 0, 0, 0.045), 0 0 0 1px rgba(27, 27, 30, 0.06);
+    --shadow-control: 0 1px 3px rgba(0, 0, 0, 0.04);
+    --shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.08);
+    --shadow-thumb-checked: 0 1px 3px rgba(0, 0, 0, 0.16);
     --shadow-floating: 0 10px 30px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05);
     --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.16), 0 4px 18px rgba(0, 0, 0, 0.06);
     --shadow-pill: 0 8px 28px rgba(0, 0, 0, 0.1);
+    --shadow-toast-pill: 0 10px 30px -8px rgba(0, 0, 0, 0.32);
+    --scrim-subtle: rgba(16, 16, 18, 0.16);
+    --scrim-strong: rgba(16, 16, 18, 0.48);
 
-    --scrollbar-thumb: rgba(27, 27, 30, 0.2);
+    /* Calibrated for WCAG 1.4.11 >= 3:1 across all light surface tiers */
+    --scrollbar-thumb: rgba(27, 27, 30, 0.54);
+    --scrollbar-thumb-hover: rgba(27, 27, 30, 0.72);
     --scrollbar-track: transparent;
 
     --shimmer-base: var(--text-secondary);
@@ -189,8 +197,8 @@
       --bg-surface-active-orb: #38383d;
       --bg-overlay: rgba(0, 0, 0, 0.68);
 
-      /* True frosted inverted light glass over OLED black canvas */
-      --bg-glass-inverted: rgba(228, 226, 229, 0.56);
+      /* True frosted inverted light glass over OLED black canvas (>= 4.5:1 with #141416) */
+      --bg-glass-inverted: rgba(228, 226, 229, 0.86);
       --bg-glass-inverted-fallback: rgba(218, 216, 220, 0.94);
       --text-on-glass-inverted: #141416;
       --border-glass-inverted: rgba(255, 255, 255, 0.22);
@@ -224,11 +232,19 @@
       --status-danger-soft: color-mix(in srgb, #f87171 12%, transparent);
 
       --shadow-soft: 0 0 0 1px var(--border-pane);
+      --shadow-control: 0 1px 3px rgba(0, 0, 0, 0.28);
+      --shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.36);
+      --shadow-thumb-checked: 0 1px 3px rgba(0, 0, 0, 0.48);
       --shadow-floating: 0 14px 38px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-pane);
       --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.84), 0 0 0 1px var(--border-subtle);
       --shadow-pill: 0 10px 32px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--border-subtle);
+      --shadow-toast-pill: 0 12px 32px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-subtle);
+      --scrim-subtle: rgba(0, 0, 0, 0.42);
+      --scrim-strong: rgba(0, 0, 0, 0.8);
 
-      --scrollbar-thumb: rgba(228, 226, 229, 0.2);
+      /* Calibrated for WCAG 1.4.11 >= 3:1 across all OLED dark surface tiers */
+      --scrollbar-thumb: rgba(228, 226, 229, 0.46);
+      --scrollbar-thumb-hover: rgba(228, 226, 229, 0.66);
       --scrollbar-track: transparent;
 
       --shimmer-base: var(--text-secondary);
@@ -252,8 +268,8 @@
     --bg-surface-active-orb: #38383d;
     --bg-overlay: rgba(0, 0, 0, 0.68);
 
-    /* True frosted inverted light glass over OLED black canvas */
-    --bg-glass-inverted: rgba(228, 226, 229, 0.56);
+    /* True frosted inverted light glass over OLED black canvas (>= 4.5:1 with #141416) */
+    --bg-glass-inverted: rgba(228, 226, 229, 0.86);
     --bg-glass-inverted-fallback: rgba(218, 216, 220, 0.94);
     --text-on-glass-inverted: #141416;
     --border-glass-inverted: rgba(255, 255, 255, 0.22);
@@ -287,11 +303,19 @@
     --status-danger-soft: color-mix(in srgb, #f87171 12%, transparent);
 
     --shadow-soft: 0 0 0 1px var(--border-pane);
+    --shadow-control: 0 1px 3px rgba(0, 0, 0, 0.28);
+    --shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.36);
+    --shadow-thumb-checked: 0 1px 3px rgba(0, 0, 0, 0.48);
     --shadow-floating: 0 14px 38px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-pane);
     --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.84), 0 0 0 1px var(--border-subtle);
     --shadow-pill: 0 10px 32px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--border-subtle);
+    --shadow-toast-pill: 0 12px 32px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-subtle);
+    --scrim-subtle: rgba(0, 0, 0, 0.42);
+    --scrim-strong: rgba(0, 0, 0, 0.8);
 
-    --scrollbar-thumb: rgba(228, 226, 229, 0.2);
+    /* Calibrated for WCAG 1.4.11 >= 3:1 across all OLED dark surface tiers */
+    --scrollbar-thumb: rgba(228, 226, 229, 0.46);
+    --scrollbar-thumb-hover: rgba(228, 226, 229, 0.66);
     --scrollbar-track: transparent;
 
     --shimmer-base: var(--text-secondary);
@@ -725,9 +749,13 @@
       --text-on-glass-inverted: CanvasText;
       --focus-ring-color: Highlight;
       --shadow-soft: none;
+      --shadow-control: none;
+      --shadow-thumb: none;
+      --shadow-thumb-checked: none;
       --shadow-floating: none;
       --shadow-modal: none;
       --shadow-pill: none;
+      --shadow-toast-pill: none;
     }
   }
 }

@@ -77,14 +77,14 @@
     background-color: var(--action-primary);
     color: var(--on-action-primary);
     border-color: transparent;
-    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: var(--shadow-soft);
   }
 
   .cedar-button--accent {
     background-color: var(--accent);
     color: var(--on-accent);
     border-color: transparent;
-    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: var(--shadow-soft);
   }
 
   .cedar-button--secondary {
@@ -104,7 +104,7 @@
     background-color: var(--status-danger);
     color: var(--on-accent);
     border-color: transparent;
-    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: var(--shadow-soft);
   }
 
   /* Pointer-scoped hover prevents sticky hover on touch screens */
@@ -122,7 +122,7 @@
     .cedar-button--secondary:hover:not(:disabled, [aria-disabled="true"]) {
       background-color: var(--bg-surface-high, var(--bg-surface-hover));
       border-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
-      box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+      box-shadow: var(--shadow-soft);
     }
 
     .cedar-button--ghost:hover:not(:disabled, [aria-disabled="true"]) {
@@ -253,5 +253,30 @@
 
   .cedar-button__spinner {
     animation: none;
+    will-change: auto;
   }
+}
+
+[data-reduce-motion="true"] .cedar-button,
+[data-reduce-motion="true"] .cedar-button:active:not(:disabled, [aria-disabled="true"]) {
+  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+    var(--dur-micro) ease;
+  transform: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-reduce-motion="true"] .cedar-button--primary:hover:not(:disabled, [aria-disabled="true"]),
+  [data-reduce-motion="true"] .cedar-button--accent:hover:not(:disabled, [aria-disabled="true"]),
+  [data-reduce-motion="true"] .cedar-button--danger:hover:not(:disabled, [aria-disabled="true"]) {
+    transform: none;
+  }
+}
+
+[data-reduce-motion="true"] .cedar-button__content {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-button__spinner {
+  animation: none;
+  will-change: auto;
 }

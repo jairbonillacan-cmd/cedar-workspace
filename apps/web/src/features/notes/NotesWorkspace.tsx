@@ -7,14 +7,15 @@ import {
   cn,
   useToastQueue,
 } from '@cedar/ui';
-import { ChevronDown, FileText } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, FileText, ListChecks } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../lib/auth-context';
 import { useI18n } from '../../lib/i18n';
 import { type RouterContextValue, useRouter } from '../../lib/router';
 import { NoteEditor } from './NoteEditor';
 import { NoteList } from './NoteList';
 import './NotesWorkspace.css';
-import { TasksSidePanel } from './TasksSidePanel';
+import { TasksSidePanel, type TasksSidePanelCounts } from './TasksSidePanel';
 import { type AiSyncMode, writeAiSyncMode } from './aiNoteScheduler';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
@@ -24,7 +25,11 @@ import {
   useNotesWorkspace,
 } from './useNotesWorkspace';
 import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRecorder';
-import type { CreateWorkspaceTaskInput, WorkspaceTaskItem } from './useWorkspaceTasks';
+import {
+  type CreateWorkspaceTaskInput,
+  type WorkspaceTaskItem,
+  readStoredWorkspaceTasks,
+} from './useWorkspaceTasks';
 
 export interface NotesWorkspaceProps {
   readonly defaultAiEnabled?: boolean;
@@ -39,7 +44,9 @@ export interface NotesWorkspaceProps {
 }
 
 const UNDO_TOAST_DURATION_MS = 8000;
-const MOBILE_BREAKPOINT_QUERY = '(max-width: 959px)';
+const MOBILE_BREAKPOINT_REM_QUERY = '(max-width: 59.99rem)';
+const MOBILE_BREAKPOINT_PX_QUERY = '(max-width: 959px)';
+const TASKS_SYNC_EVENT = 'cedar-workspace-tasks-updated';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -62,33 +69,43 @@ function isEditableElement(target: EventTarget | null): boolean {
   return false;
 }
 
-function useIsNarrowViewport(): boolean {
-  const [isNarrow, setIsNarrow] = useState<boolean>(() => {
+function useIsCompactWorkspace(): boolean {
+  const [isCompact, setIsCompact] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return false;
     }
-    return window.matchMedia(MOBILE_BREAKPOINT_QUERY).matches;
+    return (
+      window.matchMedia(MOBILE_BREAKPOINT_REM_QUERY).matches ||
+      window.matchMedia(MOBILE_BREAKPOINT_PX_QUERY).matches
+    );
   });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return;
     }
-    const mql = window.matchMedia(MOBILE_BREAKPOINT_QUERY);
-    setIsNarrow(mql.matches);
-
-    const handleChange = (event: MediaQueryListEvent) => {
-      setIsNarrow(event.matches);
+    const mqlRem = window.matchMedia(MOBILE_BREAKPOINT_REM_QUERY);
+    const mqlPx = window.matchMedia(MOBILE_BREAKPOINT_PX_QUERY);
+    const sync = () => {
+      setIsCompact(mqlRem.matches || mqlPx.matches);
     };
+    sync();
 
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', handleChange);
-      return () => mql.removeEventListener('change', handleChange);
+    if (
+      typeof mqlRem.addEventListener === 'function' &&
+      typeof mqlPx.addEventListener === 'function'
+    ) {
+      mqlRem.addEventListener('change', sync);
+      mqlPx.addEventListener('change', sync);
+      return () => {
+        mqlRem.removeEventListener('change', sync);
+        mqlPx.removeEventListener('change', sync);
+      };
     }
     return undefined;
   }, []);
 
-  return isNarrow;
+  return isCompact;
 }
 
 function useOptionalRouter(): RouterContextValue | null {
@@ -108,9 +125,11 @@ export function NotesWorkspace({
   className,
 }: NotesWorkspaceProps): ReactNode {
   const { t, locale } = useI18n();
+  const { user } = useAuth();
+  const userId = user?.id ?? 'local';
   const router = useOptionalRouter();
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastQueue({ maxQueue: 6 });
-  const isNarrowViewport = useIsNarrowViewport();
+  const isCompactWorkspace = useIsCompactWorkspace();
 
   const workspace = useNotesWorkspace({
     defaultAiEnabled,
@@ -118,11 +137,25 @@ export function NotesWorkspace({
     compressImage,
   });
 
-  const { createNote, selectNote, deleteNote, restoreNote, attachVoice, attachImages, attachPdf } =
-    workspace;
+  const {
+    createNote,
+    selectNote,
+    updateNote,
+    deleteNote,
+    restoreNote,
+    attachVoice,
+    attachImages,
+    attachPdf,
+  } = workspace;
 
   const [filterQuery, setFilterQuery] = useState('');
   const [notesSwitcherOpen, setNotesSwitcherOpen] = useState(false);
+  const [mobileTasksSheetOpen, setMobileTasksSheetOpen] = useState(false);
+  const [panelCounts, setPanelCounts] = useState<TasksSidePanelCounts>({
+    openTaskCount: 0,
+    linkedTaskCount: 0,
+    pendingProposalCount: 0,
+  });
   const [focusSignal, setFocusSignal] = useState(0);
   const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
   const [hoveredLinkedTaskId, setHoveredLinkedTaskId] = useState<string | null>(null);
@@ -155,11 +188,17 @@ export function NotesWorkspace({
     setHighlightedQuote(item.sourceQuote);
   }, []);
 
-  const handleClickLinkedItemFromEditor = useCallback((item: LinkedSourceQuoteItem) => {
-    if (item.kind === 'task') {
-      setFocusedTaskSignal((prev) => ({ taskId: item.id, seq: (prev?.seq ?? 0) + 1 }));
-    }
-  }, []);
+  const handleClickLinkedItemFromEditor = useCallback(
+    (item: LinkedSourceQuoteItem) => {
+      if (item.kind === 'task') {
+        if (isCompactWorkspace) {
+          setMobileTasksSheetOpen(true);
+        }
+        setFocusedTaskSignal((prev) => ({ taskId: item.id, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    },
+    [isCompactWorkspace],
+  );
 
   const handleHoverLinkedTaskFromPanel = useCallback(
     (taskId: string | null, quote: string | null) => {
@@ -176,6 +215,71 @@ export function NotesWorkspace({
   const handleQuickAddTask = useCallback((input: CreateWorkspaceTaskInput) => {
     return addTaskHandlerRef.current?.(input);
   }, []);
+
+  const handlePanelCountsChange = useCallback((next: TasksSidePanelCounts) => {
+    setPanelCounts((prev) =>
+      prev.openTaskCount === next.openTaskCount &&
+      prev.linkedTaskCount === next.linkedTaskCount &&
+      prev.pendingProposalCount === next.pendingProposalCount
+        ? prev
+        : next,
+    );
+  }, []);
+
+  const handleEditorBlur = useCallback(() => {
+    setBlurFlushSignal((count) => count + 1);
+  }, []);
+
+  const handleOpenNotesSwitcherMobile = useCallback(() => {
+    setNotesSwitcherOpen(true);
+  }, []);
+
+  const handleOpenMobileTasksSheet = useCallback(() => {
+    setMobileTasksSheetOpen(true);
+  }, []);
+
+  // Close mobile Tasks BottomSheet automatically if viewport expands to desktop split view
+  useEffect(() => {
+    if (!isCompactWorkspace && mobileTasksSheetOpen) {
+      setMobileTasksSheetOpen(false);
+    }
+  }, [isCompactWorkspace, mobileTasksSheetOpen]);
+
+  // Keep mobile trigger task count accurate without mounting a hidden duplicate TasksSidePanel
+  const activeNoteId = workspace.selectedNoteId;
+  useEffect(() => {
+    if (!isCompactWorkspace || mobileTasksSheetOpen) {
+      return undefined;
+    }
+    const syncStoredCounts = () => {
+      const stored = readStoredWorkspaceTasks(userId);
+      let openTaskCount = 0;
+      let linkedTaskCount = 0;
+      for (const task of stored) {
+        if (!task.archived && task.status !== 'done') {
+          openTaskCount += 1;
+          if (activeNoteId && task.noteId === activeNoteId) {
+            linkedTaskCount += 1;
+          }
+        }
+      }
+      setPanelCounts((prev) =>
+        prev.openTaskCount === openTaskCount && prev.linkedTaskCount === linkedTaskCount
+          ? prev
+          : { ...prev, openTaskCount, linkedTaskCount },
+      );
+    };
+    syncStoredCounts();
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    window.addEventListener('storage', syncStoredCounts);
+    window.addEventListener(TASKS_SYNC_EVENT, syncStoredCounts);
+    return () => {
+      window.removeEventListener('storage', syncStoredCounts);
+      window.removeEventListener(TASKS_SYNC_EVENT, syncStoredCounts);
+    };
+  }, [activeNoteId, isCompactWorkspace, mobileTasksSheetOpen, userId]);
 
   const prevSyncStateRef = useRef(workspace.syncSnapshot.state);
   const handledNoteQueryRef = useRef<URLSearchParams | null>(null);
@@ -195,7 +299,6 @@ export function NotesWorkspace({
   }, [pushToast, t, workspace.syncSnapshot.state]);
 
   // Clear hovered quote highlight when switching notes
-  const activeNoteId = workspace.selectedNoteId;
   useEffect(() => {
     if (activeNoteId === null || activeNoteId.length >= 0) {
       setHighlightedQuote(null);
@@ -402,6 +505,58 @@ export function NotesWorkspace({
     [deleteNote, locale, pushToast, restoreNote, t],
   );
 
+  const handleDeleteNoteClick = useCallback(
+    (noteId: string) => {
+      void handleDeleteNote(noteId);
+    },
+    [handleDeleteNote],
+  );
+
+  const handleCreateBlankNote = useCallback(() => {
+    handleCreateNote();
+  }, [handleCreateNote]);
+
+  const handleTogglePinNote = useCallback(
+    (noteId: string, nextPinned: boolean) => {
+      updateNote(noteId, { pinned: nextPinned }, { immediate: true });
+      pushToast({
+        tone: 'neutral',
+        title: nextPinned
+          ? locale === 'en'
+            ? 'Note pinned'
+            : 'Nota fijada'
+          : locale === 'en'
+            ? 'Note unpinned'
+            : 'Nota desfijada',
+      });
+    },
+    [locale, pushToast, updateNote],
+  );
+
+  const handleToggleArchiveNote = useCallback(
+    (noteId: string, nextArchived: boolean) => {
+      updateNote(noteId, { archived: nextArchived }, { immediate: true });
+      pushToast({
+        tone: 'neutral',
+        title: nextArchived
+          ? locale === 'en'
+            ? 'Note archived'
+            : 'Nota archivada'
+          : locale === 'en'
+            ? 'Note restored'
+            : 'Nota restaurada',
+        duration: UNDO_TOAST_DURATION_MS,
+        action: {
+          label: t('notes.undo'),
+          onClick: () => {
+            updateNote(noteId, { archived: !nextArchived }, { immediate: true });
+          },
+        },
+      });
+    },
+    [locale, pushToast, t, updateNote],
+  );
+
   const handleAttachVoice = useCallback(
     async (noteId: string, recording: VoiceRecordingResult) => {
       const result = await attachVoice(noteId, recording);
@@ -434,10 +589,15 @@ export function NotesWorkspace({
     });
   }, [pushToast, t]);
 
+  const activeNotesCount = useMemo(
+    () => workspace.notes.filter((item) => !item.archived).length,
+    [workspace.notes],
+  );
+
   const switcherTriggerLabel =
     locale === 'en'
-      ? `Recent notes (${workspace.notes.length})`
-      : `Notas recientes (${workspace.notes.length})`;
+      ? `Recent notes (${activeNotesCount})`
+      : `Notas recientes (${activeNotesCount})`;
 
   const switcherTriggerButton = (
     <button
@@ -446,13 +606,11 @@ export function NotesWorkspace({
       aria-label={switcherTriggerLabel}
       aria-expanded={notesSwitcherOpen}
       className="cedar-note-toolbar__notes-pill cedar-pressable"
-      onClick={isNarrowViewport ? () => setNotesSwitcherOpen(true) : undefined}
+      onClick={isCompactWorkspace ? handleOpenNotesSwitcherMobile : undefined}
     >
       <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
       <span>{t('nav.notes')}</span>
-      <span className="cedar-note-toolbar__notes-count cedar-tabular">
-        {workspace.notes.length}
-      </span>
+      <span className="cedar-note-toolbar__notes-count cedar-tabular">{activeNotesCount}</span>
       <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
     </button>
   );
@@ -464,17 +622,17 @@ export function NotesWorkspace({
       attachmentsByNoteId={workspace.attachmentsByNoteId}
       filterQuery={filterQuery}
       isLoading={workspace.isInitialLoading}
-      hideHeading={isNarrowViewport}
+      hideHeading={isCompactWorkspace}
       onFilterChange={setFilterQuery}
       onSelectNote={handleSelectNote}
-      onCreateNote={() => {
-        handleCreateNote();
-      }}
-      onDeleteNote={(id) => void handleDeleteNote(id)}
+      onCreateNote={handleCreateBlankNote}
+      onTogglePinNote={handleTogglePinNote}
+      onToggleArchiveNote={handleToggleArchiveNote}
+      onDeleteNote={handleDeleteNoteClick}
     />
   );
 
-  const notesSwitcher = isNarrowViewport ? (
+  const notesSwitcher = isCompactWorkspace ? (
     <>
       {switcherTriggerButton}
       <BottomSheet
@@ -494,6 +652,65 @@ export function NotesWorkspace({
         {noteListNode}
       </PopoverContent>
     </Popover>
+  );
+
+  const mobileTasksBadgeCount =
+    panelCounts.linkedTaskCount > 0 ? panelCounts.linkedTaskCount : panelCounts.openTaskCount;
+  const hasPendingProposals = panelCounts.pendingProposalCount > 0;
+  const mobileTasksAriaLabel =
+    locale === 'en'
+      ? hasPendingProposals
+        ? `Tasks (${mobileTasksBadgeCount}), ${panelCounts.pendingProposalCount} AI suggestions pending`
+        : `Tasks (${mobileTasksBadgeCount})`
+      : hasPendingProposals
+        ? `Tareas (${mobileTasksBadgeCount}), ${panelCounts.pendingProposalCount} sugerencias de IA pendientes`
+        : `Tareas (${mobileTasksBadgeCount})`;
+
+  const mobileTasksTrigger = isCompactWorkspace ? (
+    <button
+      type="button"
+      data-testid="mobile-tasks-trigger"
+      aria-label={mobileTasksAriaLabel}
+      aria-expanded={mobileTasksSheetOpen}
+      data-has-proposals={hasPendingProposals ? 'true' : undefined}
+      className="cedar-note-toolbar__mobile-tasks-btn cedar-pressable"
+      onClick={handleOpenMobileTasksSheet}
+    >
+      <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
+      <span>{t('nav.tasks')}</span>
+      {mobileTasksBadgeCount > 0 ? (
+        <span className="cedar-note-toolbar__mobile-tasks-count cedar-tabular">
+          {mobileTasksBadgeCount}
+        </span>
+      ) : null}
+      {hasPendingProposals ? (
+        <span className="cedar-note-toolbar__mobile-tasks-dot" aria-hidden="true" />
+      ) : null}
+    </button>
+  ) : null;
+
+  const tasksSidePanelNode = (
+    <TasksSidePanel
+      activeNote={workspace.selectedNote}
+      isOnline={workspace.isOnline}
+      hideHeading={isCompactWorkspace}
+      aiSyncMode={aiSyncMode}
+      onAiSyncModeChange={handleAiSyncModeChange}
+      hoveredLinkedTaskId={hoveredLinkedTaskId}
+      focusedTaskSignal={focusedTaskSignal}
+      blurFlushSignal={blurFlushSignal}
+      feedbackHandlerRef={feedbackHandlerRef}
+      addTaskHandlerRef={addTaskHandlerRef}
+      onAiAnalyzingChange={setIsAiAnalyzing}
+      onSubmittingCaretFeedbackChange={setIsSubmittingCaretFeedback}
+      onLinkedItemsChange={setLinkedQuoteItems}
+      onPanelCountsChange={handlePanelCountsChange}
+      onFlushNoteSave={workspace.flushNoteSave}
+      onSyncNow={workspace.syncNow}
+      onHoverSourceQuote={setHighlightedQuote}
+      onHoverLinkedTask={handleHoverLinkedTaskFromPanel}
+      onNotify={handleWorkspaceNotice}
+    />
   );
 
   return (
@@ -518,16 +735,19 @@ export function NotesWorkspace({
             linkedQuoteItems={linkedQuoteItems}
             isSubmittingCaretFeedback={isSubmittingCaretFeedback}
             notesSwitcher={notesSwitcher}
+            mobileTasksTrigger={mobileTasksTrigger}
             voiceRecorderOptions={voiceRecorderOptions}
             onCreateNote={handleCreateNote}
             onUpdateNote={workspace.updateNote}
             onFlushNoteSave={workspace.flushNoteSave}
             onSyncNow={workspace.syncNow}
-            onEditorBlur={() => setBlurFlushSignal((count) => count + 1)}
+            onEditorBlur={handleEditorBlur}
             onHoverLinkedItem={handleHoverLinkedItemFromEditor}
             onClickLinkedItem={handleClickLinkedItemFromEditor}
             onSubmitCaretFeedback={handleSubmitCaretFeedback}
-            onDeleteNote={(id) => void handleDeleteNote(id)}
+            onTogglePinNote={handleTogglePinNote}
+            onToggleArchiveNote={handleToggleArchiveNote}
+            onDeleteNote={handleDeleteNoteClick}
             onAttachVoice={handleAttachVoice}
             onAttachImages={handleAttachImages}
             onAttachPdf={handleAttachPdf}
@@ -538,27 +758,19 @@ export function NotesWorkspace({
           />
         </div>
 
-        <div className="cedar-notes-workspace__tasks-pane">
-          <TasksSidePanel
-            activeNote={workspace.selectedNote}
-            isOnline={workspace.isOnline}
-            aiSyncMode={aiSyncMode}
-            onAiSyncModeChange={handleAiSyncModeChange}
-            hoveredLinkedTaskId={hoveredLinkedTaskId}
-            focusedTaskSignal={focusedTaskSignal}
-            blurFlushSignal={blurFlushSignal}
-            feedbackHandlerRef={feedbackHandlerRef}
-            addTaskHandlerRef={addTaskHandlerRef}
-            onAiAnalyzingChange={setIsAiAnalyzing}
-            onSubmittingCaretFeedbackChange={setIsSubmittingCaretFeedback}
-            onLinkedItemsChange={setLinkedQuoteItems}
-            onFlushNoteSave={workspace.flushNoteSave}
-            onSyncNow={workspace.syncNow}
-            onHoverSourceQuote={setHighlightedQuote}
-            onHoverLinkedTask={handleHoverLinkedTaskFromPanel}
-            onNotify={handleWorkspaceNotice}
-          />
-        </div>
+        {isCompactWorkspace ? (
+          <BottomSheet
+            open={mobileTasksSheetOpen}
+            onOpenChange={setMobileTasksSheetOpen}
+            title={t('nav.tasks')}
+            closeLabel={t('common.close')}
+            className="cedar-mobile-tasks-sheet"
+          >
+            {tasksSidePanelNode}
+          </BottomSheet>
+        ) : (
+          <div className="cedar-notes-workspace__tasks-pane">{tasksSidePanelNode}</div>
+        )}
       </div>
 
       <ToastStack

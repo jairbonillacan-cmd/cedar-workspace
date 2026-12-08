@@ -3,4 +3,5 @@ export type {
   VoiceCapsuleLabels,
   VoiceCapsuleProps,
   VoiceCapsuleState,
+  VoicePlaybackRate,
 } from './VoiceCapsule';

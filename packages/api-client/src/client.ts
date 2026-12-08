@@ -58,7 +58,7 @@ import type {
   UpdateTaskInput,
 } from '@cedar/domain';
 import { z } from 'zod';
-import { createHttpClient } from './http';
+import { AI_TIMEOUT_MS, createHttpClient } from './http';
 import type { HttpClient, HttpClientOptions, RequestOptions, UploadRequestOptions } from './http';
 
 export type CedarApiClientOptions = HttpClientOptions;
@@ -147,11 +147,32 @@ export const CreditLedgerResponseSchema = z.object({
 });
 export type CreditLedgerResponse = z.infer<typeof CreditLedgerResponseSchema>;
 
-export const NoteListResponseSchema = z.object({
-  items: z.array(NoteSchema),
-  nextCursor: z.string().nullable().optional(),
-  hasMore: z.boolean().optional(),
-});
+export const NoteListResponseSchema = z
+  .object({
+    items: z.array(NoteSchema).optional(),
+    notes: z.array(NoteSchema).optional(),
+    nextCursor: z.string().nullable().optional(),
+    hasMore: z.boolean().optional(),
+  })
+  .refine((data) => data.items !== undefined || data.notes !== undefined, {
+    message: 'Note list response must include items or notes',
+  })
+  .transform((data) => {
+    const normalized: {
+      items: Note[];
+      nextCursor?: string | null;
+      hasMore?: boolean;
+    } = {
+      items: data.items ?? data.notes ?? [],
+    };
+    if (data.nextCursor !== undefined) {
+      normalized.nextCursor = data.nextCursor;
+    }
+    if (data.hasMore !== undefined) {
+      normalized.hasMore = data.hasMore;
+    }
+    return normalized;
+  });
 export type NoteListResponse = z.infer<typeof NoteListResponseSchema>;
 
 export const DeleteResourceResponseSchema = z
@@ -869,6 +890,7 @@ export function createCedarApiClient(options: CedarApiClientOptions): CedarApiCl
           body: input,
           schema: AiExtractNoteResponseSchema,
           ...callOptions,
+          timeoutMs: callOptions?.timeoutMs ?? AI_TIMEOUT_MS,
         });
       },
 
@@ -879,6 +901,7 @@ export function createCedarApiClient(options: CedarApiClientOptions): CedarApiCl
           body: input,
           schema: AiQuickActionResponseSchema,
           ...callOptions,
+          timeoutMs: callOptions?.timeoutMs ?? AI_TIMEOUT_MS,
         });
       },
 

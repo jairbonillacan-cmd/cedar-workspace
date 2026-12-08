@@ -115,7 +115,7 @@
 
     .cedar-icon-button--secondary:hover:not(:disabled, [aria-disabled="true"]) {
       background-color: var(--bg-surface-high, var(--bg-surface-hover));
-      box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+      box-shadow: var(--shadow-soft);
     }
 
     .cedar-icon-button--danger:hover:not(:disabled, [aria-disabled="true"]) {
@@ -206,5 +206,22 @@
 
   .cedar-icon-button__spinner {
     animation: none;
+    will-change: auto;
   }
+}
+
+[data-reduce-motion="true"] .cedar-icon-button,
+[data-reduce-motion="true"] .cedar-icon-button:active:not(:disabled, [aria-disabled="true"]) {
+  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color
+    var(--dur-micro) ease;
+  transform: none;
+}
+
+[data-reduce-motion="true"] .cedar-icon-button__icon {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-icon-button__spinner {
+  animation: none;
+  will-change: auto;
 }

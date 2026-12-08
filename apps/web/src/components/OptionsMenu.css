@@ -5,8 +5,8 @@
     padding: 1.5rem 0.875rem 1.125rem;
     border-radius: 2.25rem;
     background-color: var(--bg-glass-inverted);
-    backdrop-filter: blur(26px) saturate(1.9);
-    -webkit-backdrop-filter: blur(26px) saturate(1.9);
+    backdrop-filter: blur(20px) saturate(1.75);
+    -webkit-backdrop-filter: blur(20px) saturate(1.75);
     color: var(--text-on-glass-inverted);
     border: 1px solid var(--border-glass-inverted);
     box-shadow: var(--shadow-modal);
@@ -80,7 +80,7 @@
   }
 
   .cedar-options-menu__hover-pill {
-    background-color: color-mix(in srgb, var(--action-primary) 24%, transparent);
+    background-color: color-mix(in srgb, var(--text-on-glass-inverted) 15%, transparent);
   }
 
   .cedar-options-menu__item:focus-visible {

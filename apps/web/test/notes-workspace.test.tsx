@@ -1147,7 +1147,7 @@ describe('NotesWorkspace integration', () => {
 
     // Open inline docked Crear tarea panel with primary + button (zero dark backdrop)
     fireEvent.click(within(tasksPanel).getByRole('button', { name: 'Nueva tarea' }));
-    const creator = within(tasksPanel).getByTestId('quick-task-creator');
+    const creator = await within(tasksPanel).findByTestId('quick-task-creator');
 
     fireEvent.change(within(creator).getByLabelText('Título'), {
       target: { value: 'Confirmar salón principal' },
@@ -1169,7 +1169,10 @@ describe('NotesWorkspace integration', () => {
 
     // Pick today via architectural calendar popover
     fireEvent.click(within(creator).getByRole('button', { name: 'Fecha' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Hoy' }));
+    const calendarGrid = await screen.findByTestId('calendar-days-grid');
+    const todayCell = calendarGrid.querySelector<HTMLButtonElement>('button[data-today="true"]');
+    expect(todayCell).not.toBeNull();
+    fireEvent.click(todayCell as HTMLButtonElement);
 
     // Toggle inline subtasks drawer and add a subtask
     fireEvent.click(within(creator).getByRole('button', { name: 'Subtareas' }));
@@ -1564,7 +1567,7 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
 
     // Create a task via the primary + button (inline right dock without dark backdrop)
     fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
-    const creator = screen.getByTestId('quick-task-creator');
+    const creator = await screen.findByTestId('quick-task-creator');
     fireEvent.change(within(creator).getByLabelText('Título'), {
       target: { value: 'Revisar calendario editorial' },
     });
@@ -1586,7 +1589,7 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
 
     // Open draggable TaskDetailModal by clicking the task title, trigger inline Archive confirm morph, and restore from Archivadas dock
     fireEvent.click(screen.getByRole('button', { name: 'Revisar calendario editorial' }));
-    const inspector = screen.getByTestId('task-detail-modal');
+    const inspector = await screen.findByTestId('task-detail-modal');
     expect(within(inspector).getByDisplayValue('Revisar calendario editorial')).toBeInTheDocument();
 
     fireEvent.click(within(inspector).getByRole('button', { name: 'Archivar tarea' }));
@@ -1611,14 +1614,14 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     renderRouteSection('tasks');
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
-    const creator = screen.getByTestId('quick-task-creator');
+    const creator = await screen.findByTestId('quick-task-creator');
     fireEvent.change(within(creator).getByLabelText('Título'), {
       target: { value: 'Fijar fecha' },
     });
     fireEvent.click(within(creator).getByRole('button', { name: 'Crear' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Fijar fecha' }));
-    const inspector = screen.getByTestId('task-detail-modal');
+    const inspector = await screen.findByTestId('task-detail-modal');
     fireEvent.click(within(inspector).getByRole('button', { name: 'Fecha' }));
     const popover = await waitFor(() => {
       const layer = document.querySelector<HTMLElement>('[data-radix-popper-content-wrapper]');
@@ -1642,7 +1645,7 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     renderRouteSection('tasks');
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Nueva tarea' })[0] as HTMLElement);
-    const creator = screen.getByTestId('quick-task-creator');
+    const creator = await screen.findByTestId('quick-task-creator');
     fireEvent.change(within(creator).getByLabelText('Título'), {
       target: { value: 'Enviar propuesta' },
     });
@@ -1652,7 +1655,7 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
 
     // Archive → "Tarea archivada · Deshacer" brings it straight back
     fireEvent.click(screen.getByRole('button', { name: 'Enviar propuesta' }));
-    const inspector = screen.getByTestId('task-detail-modal');
+    const inspector = await screen.findByTestId('task-detail-modal');
     fireEvent.click(within(inspector).getByRole('button', { name: 'Archivar tarea' }));
     fireEvent.click(
       within(within(inspector).getByTestId('task-confirm-archive')).getByRole('button', {

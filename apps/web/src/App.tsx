@@ -1,9 +1,11 @@
 import { MotionConfig } from 'motion/react';
 import { type ReactNode, Suspense, lazy, useEffect, useRef } from 'react';
 import { AppShell } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { readAiSyncMode } from './features/notes/aiNoteScheduler';
 import { AuthProvider, useAuth } from './lib/auth-context';
 import { ClientsProvider } from './lib/clients';
+import { readDefaultAiPreference } from './lib/default-ai';
 import { I18nProvider, useI18n } from './lib/i18n';
 import { RouterProvider, useRouter } from './lib/router';
 import { ThemeProvider, useTheme } from './lib/theme';
@@ -32,17 +34,6 @@ const CalendarWorkspace = lazy(() =>
   })),
 );
 const WorkspacePlaceholderRoute = lazy(() => import('./routes/WorkspacePlaceholderRoute'));
-
-function readDefaultAiPreference(): boolean {
-  try {
-    if (typeof window === 'undefined') {
-      return true;
-    }
-    return window.localStorage?.getItem('cedar-default-ai') !== 'false';
-  } catch {
-    return true;
-  }
-}
 
 function RouteFallback(): ReactNode {
   const { t } = useI18n();
@@ -75,9 +66,11 @@ function ActiveRouteView(): ReactNode {
   if (route === '/login') {
     return (
       <div className="cedar-app-viewport bg-canvas">
-        <Suspense fallback={<RouteFallback />}>
-          <AuthScreen mode="login" />
-        </Suspense>
+        <ErrorBoundary resetKey={route} variant="route">
+          <Suspense fallback={<RouteFallback />}>
+            <AuthScreen mode="login" />
+          </Suspense>
+        </ErrorBoundary>
       </div>
     );
   }
@@ -85,9 +78,11 @@ function ActiveRouteView(): ReactNode {
   if (route === '/register') {
     return (
       <div className="cedar-app-viewport bg-canvas">
-        <Suspense fallback={<RouteFallback />}>
-          <AuthScreen mode="register" />
-        </Suspense>
+        <ErrorBoundary resetKey={route} variant="route">
+          <Suspense fallback={<RouteFallback />}>
+            <AuthScreen mode="register" />
+          </Suspense>
+        </ErrorBoundary>
       </div>
     );
   }
@@ -115,11 +110,13 @@ function ActiveRouteView(): ReactNode {
 
   return (
     <AppShell>
-      <Suspense fallback={<RouteFallback />}>
-        <div key={route} className={hasNavigatedRef.current ? 'cedar-route-stage' : undefined}>
-          {content}
-        </div>
-      </Suspense>
+      <ErrorBoundary resetKey={route} variant="route">
+        <Suspense fallback={<RouteFallback />}>
+          <div key={route} className={hasNavigatedRef.current ? 'cedar-route-stage' : undefined}>
+            {content}
+          </div>
+        </Suspense>
+      </ErrorBoundary>
     </AppShell>
   );
 }
@@ -130,19 +127,21 @@ export interface AppProps {
 
 export function App({ initialUrl }: AppProps): ReactNode {
   return (
-    <ThemeProvider>
-      <MotionPreferences>
-        <I18nProvider>
-          <ClientsProvider>
-            <AuthProvider>
-              <RouterProvider initialUrl={initialUrl}>
-                <ActiveRouteView />
-              </RouterProvider>
-            </AuthProvider>
-          </ClientsProvider>
-        </I18nProvider>
-      </MotionPreferences>
-    </ThemeProvider>
+    <ErrorBoundary variant="app">
+      <ThemeProvider>
+        <MotionPreferences>
+          <I18nProvider>
+            <ClientsProvider>
+              <AuthProvider>
+                <RouterProvider initialUrl={initialUrl}>
+                  <ActiveRouteView />
+                </RouterProvider>
+              </AuthProvider>
+            </ClientsProvider>
+          </I18nProvider>
+        </MotionPreferences>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }
 

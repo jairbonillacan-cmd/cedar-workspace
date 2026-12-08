@@ -733,3 +733,16 @@
     transform: none;
   }
 }
+
+[data-reduce-motion="true"] .cedar-doc-orb-item,
+[data-reduce-motion="true"] .cedar-doc-accent-btn,
+[data-reduce-motion="true"] .cedar-doc-primary-btn,
+[data-reduce-motion="true"] .cedar-doc-secondary-btn,
+[data-reduce-motion="true"] .cedar-doc-demo-input,
+[data-reduce-motion="true"] .cedar-doc-check-btn {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-doc-orb--selected {
+  transform: none;
+}

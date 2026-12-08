@@ -24,6 +24,7 @@ export interface SyncSnapshot {
   state: SyncEngineState;
   cursor: number;
   pendingMutationsCount: number;
+  failedMutationsCount?: number;
   pendingAttachmentsCount: number;
   lastSyncedAt: string | null;
   lastErrorCode: string | null;
@@ -198,6 +199,8 @@ export interface SyncEngine {
   enqueueMutation(input: EnqueueMutationInput): Promise<QueuedMutation>;
   enqueueAttachment(input: EnqueueAttachmentInput): Promise<QueuedAttachment>;
   retryQuotaBlocked(): Promise<SyncSnapshot>;
+  retryFailedMutations(): Promise<SyncSnapshot>;
+  discardFailedMutations(): Promise<SyncSnapshot>;
   syncNow(): Promise<SyncSnapshot>;
   handleSyncHint(event: SyncHintEvent): void;
   dispose(): void;

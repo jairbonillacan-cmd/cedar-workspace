@@ -391,12 +391,26 @@
     align-items: center;
     flex-wrap: nowrap;
     gap: var(--space-0-5);
+    max-inline-size: calc(100vw - 1.5rem);
+    max-width: calc(100vw - 1.5rem);
     padding: var(--space-1);
     border-radius: var(--radius-pill);
     border: 1px solid var(--border-strong);
     background-color: var(--bg-surface);
     box-shadow: var(--shadow-floating);
     color: var(--text-primary);
+  }
+
+  @media (max-width: 39.99rem) {
+    .cedar-ai-selection-bar {
+      flex-wrap: wrap;
+      justify-content: center;
+      border-radius: var(--radius-card, 1.25rem);
+    }
+
+    .cedar-ai-selection-bar__sep {
+      display: none;
+    }
   }
 
   .cedar-ai-selection-bar__slot {

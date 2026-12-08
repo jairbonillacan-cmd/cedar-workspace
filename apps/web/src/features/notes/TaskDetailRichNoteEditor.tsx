@@ -34,6 +34,8 @@ export interface TaskDetailRichNoteEditorCopy {
   readonly strike: string;
   readonly bulletList: string;
   readonly orderedList: string;
+  readonly toolbarLabel?: string;
+  readonly textStyleLabel?: string;
 }
 
 export interface TaskDetailRichNoteEditorProps {
@@ -42,6 +44,8 @@ export interface TaskDetailRichNoteEditorProps {
   readonly copy: TaskDetailRichNoteEditorCopy;
   readonly onChangeNotes: (taskId: string, nextNotes: string | null) => void;
 }
+
+const NOTES_DEBOUNCE_MS = 250;
 
 export default function TaskDetailRichNoteEditor({
   taskId,
@@ -59,6 +63,20 @@ export default function TaskDetailRichNoteEditor({
   notesPlaceholderRef.current = copy.notesPlaceholder;
 
   const lastNotesRef = useRef<{ taskId: string; notes: string }>({ taskId, notes });
+  const pendingFlushRef = useRef<{ taskId: string; notes: string | null } | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const flushPendingNotes = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingFlushRef.current;
+    if (pending !== null) {
+      pendingFlushRef.current = null;
+      onChangeNotesRef.current(pending.taskId, pending.notes);
+    }
+  }, []);
 
   const miniEditor = useEditor(
     {
@@ -92,7 +110,21 @@ export default function TaskDetailRichNoteEditor({
         }
         const md = editorJsonToMarkdown(instance.getJSON());
         lastNotesRef.current = { taskId: currentId, notes: md };
-        onChangeNotesRef.current(currentId, md || null);
+        pendingFlushRef.current = { taskId: currentId, notes: md || null };
+        if (debounceTimerRef.current !== null) {
+          window.clearTimeout(debounceTimerRef.current);
+        }
+        debounceTimerRef.current = window.setTimeout(() => {
+          debounceTimerRef.current = null;
+          const pending = pendingFlushRef.current;
+          if (pending !== null) {
+            pendingFlushRef.current = null;
+            onChangeNotesRef.current(pending.taskId, pending.notes);
+          }
+        }, NOTES_DEBOUNCE_MS);
+      },
+      onBlur() {
+        flushPendingNotes();
       },
     },
     [],
@@ -102,12 +134,23 @@ export default function TaskDetailRichNoteEditor({
     if (!miniEditor || miniEditor.isDestroyed) {
       return;
     }
+    if (lastNotesRef.current.taskId !== taskId) {
+      flushPendingNotes();
+    } else if (pendingFlushRef.current?.taskId === taskId) {
+      return;
+    }
     if (lastNotesRef.current.taskId === taskId && lastNotesRef.current.notes === notes) {
       return;
     }
     lastNotesRef.current = { taskId, notes };
     miniEditor.commands.setContent(markdownToEditorHtml(notes), { emitUpdate: false });
-  }, [miniEditor, notes, taskId]);
+  }, [flushPendingNotes, miniEditor, notes, taskId]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingNotes();
+    };
+  }, [flushPendingNotes]);
 
   const miniToolbarState = useEditorState({
     editor: miniEditor,
@@ -155,10 +198,18 @@ export default function TaskDetailRichNoteEditor({
 
   return (
     <div className="cedar-task-inspector__editor">
-      <div className="cedar-task-inspector__editor-toolbar">
+      <div
+        role="toolbar"
+        aria-label={copy.toolbarLabel ?? copy.notesPlaceholder}
+        className="cedar-task-inspector__editor-toolbar"
+      >
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button type="button" className="cedar-note-toolbar__format-trigger cedar-pressable">
+            <button
+              type="button"
+              aria-label={`${copy.textStyleLabel ?? copy.blockLabels.paragraph}: ${copy.blockLabels[miniToolbarState.block]}`}
+              className="cedar-note-toolbar__format-trigger cedar-pressable"
+            >
               <span>{copy.blockLabels[miniToolbarState.block]}</span>
               <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>

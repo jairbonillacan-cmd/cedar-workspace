@@ -331,7 +331,7 @@ export function AppearancePopover({
                     aria-label={label}
                     title={label}
                     className={cn(
-                      'cedar-color-orb cedar-spring-pop cedar-pressable',
+                      'cedar-color-orb cedar-pressable',
                       `cedar-color-orb--${paletteKey}`,
                       isSelected && 'is-active',
                     )}

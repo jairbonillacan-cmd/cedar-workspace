@@ -87,6 +87,7 @@ export interface ConnectSyncWebSocketOptions {
   readonly webSocketFactory?: SyncWebSocketFactory;
   readonly onStateChange?: (state: SyncWebSocketState) => void;
   readonly onUnauthorizedClose?: () => void;
+  readonly onAuthCheckNeeded?: () => void;
 }
 
 export interface SyncWebSocketHandle {
@@ -99,8 +100,11 @@ const DEFAULT_WS_BASE_DELAY_MS = 1_000;
 const DEFAULT_WS_MAX_DELAY_MS = 30_000;
 const DEFAULT_WS_JITTER_RATIO = 0.2;
 const WS_CLOSE_NORMAL = 1000;
+const WS_CLOSE_ABNORMAL = 1006;
 const WS_CLOSE_POLICY_VIOLATION = 1008;
 const WS_CLOSE_UNAUTHORIZED = 4401;
+const WS_CLOSE_TOO_MANY_CONNECTIONS = 4409;
+const MAX_CONSECUTIVE_ABNORMAL_CLOSES_BEFORE_AUTH_CHECK = 4;
 
 function isBrowserOnline(): boolean {
   if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
@@ -241,6 +245,8 @@ export function connectSyncWebSocket(
   let state: SyncWebSocketState = 'closed';
   let disposed = false;
   let retryAttempt = 0;
+  let consecutiveAbnormalCloses = 0;
+  let openedSinceLastConnect = false;
   let activeSocket: SyncWebSocketLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForOnline = false;
@@ -355,12 +361,15 @@ export function connectSyncWebSocket(
       return;
     }
 
+    openedSinceLastConnect = false;
     activeSocket = socket;
 
     socket.onopen = () => {
       if (disposed || activeSocket !== socket) {
         return;
       }
+      openedSinceLastConnect = true;
+      consecutiveAbnormalCloses = 0;
       retryAttempt = 0;
       setState('open');
     };
@@ -423,10 +432,26 @@ export function connectSyncWebSocket(
       }
 
       const closeCode = typeof event?.code === 'number' ? event.code : 0;
+      if (closeCode === WS_CLOSE_TOO_MANY_CONNECTIONS) {
+        // Tab was evicted because too many concurrent tabs are open; pause cleanly without logging out.
+        setState('closed');
+        return;
+      }
+
       if (closeCode === WS_CLOSE_UNAUTHORIZED || closeCode === WS_CLOSE_POLICY_VIOLATION) {
         setState('closed');
         options.onUnauthorizedClose?.();
         return;
+      }
+
+      if (closeCode === WS_CLOSE_ABNORMAL && !openedSinceLastConnect && checkOnline()) {
+        consecutiveAbnormalCloses += 1;
+        if (consecutiveAbnormalCloses >= MAX_CONSECUTIVE_ABNORMAL_CLOSES_BEFORE_AUTH_CHECK) {
+          consecutiveAbnormalCloses = 0;
+          options.onAuthCheckNeeded?.();
+        }
+      } else {
+        consecutiveAbnormalCloses = 0;
       }
 
       scheduleReconnect();

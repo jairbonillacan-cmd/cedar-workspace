@@ -111,7 +111,11 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
     }
 
     try {
-      const result = await extractNoteWithAi(c.env, userId, parsed.data, deps);
+      const requestDeps: AiServiceDeps = {
+        ...deps,
+        signal: deps?.signal ?? c.req.raw.signal,
+      };
+      const result = await extractNoteWithAi(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
       return c.json(result, 200);
     } catch (error) {
@@ -138,7 +142,11 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
     }
 
     try {
-      const result = await runQuickAction(c.env, userId, parsed.data, deps);
+      const requestDeps: AiServiceDeps = {
+        ...deps,
+        signal: deps?.signal ?? c.req.raw.signal,
+      };
+      const result = await runQuickAction(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
       return c.json(result, 200);
     } catch (error) {
@@ -165,7 +173,11 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
     }
 
     try {
-      const result = await runNoteFeedback(c.env, userId, parsed.data, deps);
+      const requestDeps: AiServiceDeps = {
+        ...deps,
+        signal: deps?.signal ?? c.req.raw.signal,
+      };
+      const result = await runNoteFeedback(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
       return c.json(result, 200);
     } catch (error) {
@@ -192,7 +204,11 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
     }
 
     try {
-      const result = await runAgentTurn(c.env, userId, parsed.data, deps);
+      const requestDeps: AiServiceDeps = {
+        ...deps,
+        signal: deps?.signal ?? c.req.raw.signal,
+      };
+      const result = await runAgentTurn(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
       return c.json(result, 200);
     } catch (error) {

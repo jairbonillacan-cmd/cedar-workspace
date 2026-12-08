@@ -94,50 +94,79 @@ export const morphSurfaceMotion = {
 } as const;
 
 /**
+ * Returns true when either the in-app Reduce Motion toggle or OS
+ * prefers-reduced-motion is active. Used to suppress `filter: blur(...)`
+ * animations because Framer Motion's `<MotionConfig reducedMotion="always">`
+ * only skips transform/layout animations, not CSS filter blur transitions.
+ */
+export function isReduceMotionPreferred(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  return false;
+}
+
+/**
  * Parent variants: the body blooms out of focus as one composited layer while
- * its children cascade in smoothly.
+ * its children cascade in smoothly. Drops blur & scale under reduced motion.
  */
 export const morphStaggerParent: Variants = {
-  hidden: { opacity: 0, filter: 'blur(16px)', scale: 0.94 },
-  shown: {
-    opacity: 1,
-    filter: 'blur(0px)',
-    scale: 1,
-    transition: {
-      opacity: { duration: 0.34, ease: [0.22, 1, 0.36, 1] },
-      filter: { duration: 0.42, ease: liquidMorphEase },
-      scale: { duration: 0.44, ease: liquidMorphEase },
-      delayChildren: 0.06,
-      staggerChildren: 0.036,
-    },
-  },
-  gone: {
-    opacity: 0,
-    filter: 'blur(12px)',
-    scale: 0.96,
-    transition: {
-      opacity: { duration: 0.18, ease: [0.4, 0, 1, 1] },
-      filter: { duration: 0.2, ease: [0.4, 0, 1, 1] },
-      scale: { duration: 0.2, ease: [0.4, 0, 1, 1] },
-      staggerChildren: 0.015,
-      staggerDirection: -1,
-    },
-  },
+  hidden: () =>
+    isReduceMotionPreferred() ? { opacity: 0 } : { opacity: 0, filter: 'blur(12px)', scale: 0.95 },
+  shown: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.12 } }
+      : {
+          opacity: 1,
+          filter: 'blur(0px)',
+          scale: 1,
+          transition: {
+            opacity: { duration: 0.3, ease: [0.22, 1, 0.36, 1] },
+            filter: { duration: 0.36, ease: liquidMorphEase },
+            scale: { duration: 0.38, ease: liquidMorphEase },
+            delayChildren: 0.05,
+            staggerChildren: 0.032,
+          },
+        },
+  gone: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          filter: 'blur(8px)',
+          scale: 0.96,
+          transition: {
+            opacity: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+            filter: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+            scale: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+            staggerChildren: 0.012,
+            staggerDirection: -1,
+          },
+        },
 };
 
 /** Child variants: soft fade-and-lift cascade. */
 export const morphStaggerChild: Variants = {
-  hidden: { opacity: 0, y: 8 },
-  shown: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.36, ease: liquidMorphEase },
-  },
-  gone: {
-    opacity: 0,
-    y: 4,
-    transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
-  },
+  hidden: () => (isReduceMotionPreferred() ? { opacity: 0 } : { opacity: 0, y: 8 }),
+  shown: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.1 } }
+      : {
+          opacity: 1,
+          y: 0,
+          transition: { duration: 0.32, ease: liquidMorphEase },
+        },
+  gone: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.08 } }
+      : {
+          opacity: 0,
+          y: 4,
+          transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
+        },
 };
 
 export const morphStaggerProps = {
@@ -154,30 +183,36 @@ export const morphStaggerProps = {
  */
 export const morphStaggerParentRising: Variants = {
   hidden: morphStaggerParent.hidden as Variants[string],
-  shown: {
-    opacity: 1,
-    filter: 'blur(0px)',
-    scale: 1,
-    transition: {
-      opacity: { duration: 0.32, ease: [0.22, 1, 0.36, 1] },
-      filter: { duration: 0.4, ease: liquidMorphEase },
-      scale: { duration: 0.42, ease: liquidMorphEase },
-      delayChildren: 0.05,
-      staggerChildren: 0.032,
-      staggerDirection: -1,
-    },
-  },
-  gone: {
-    opacity: 0,
-    filter: 'blur(10px)',
-    scale: 0.96,
-    transition: {
-      opacity: { duration: 0.16, ease: [0.4, 0, 1, 1] },
-      filter: { duration: 0.18, ease: [0.4, 0, 1, 1] },
-      staggerChildren: 0.016,
-      staggerDirection: 1,
-    },
-  },
+  shown: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.12 } }
+      : {
+          opacity: 1,
+          filter: 'blur(0px)',
+          scale: 1,
+          transition: {
+            opacity: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
+            filter: { duration: 0.34, ease: liquidMorphEase },
+            scale: { duration: 0.36, ease: liquidMorphEase },
+            delayChildren: 0.04,
+            staggerChildren: 0.028,
+            staggerDirection: -1,
+          },
+        },
+  gone: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          filter: 'blur(8px)',
+          scale: 0.96,
+          transition: {
+            opacity: { duration: 0.15, ease: [0.4, 0, 1, 1] },
+            filter: { duration: 0.16, ease: [0.4, 0, 1, 1] },
+            staggerChildren: 0.014,
+            staggerDirection: 1,
+          },
+        },
 };
 
 export const morphStaggerRisingProps = {
@@ -186,50 +221,58 @@ export const morphStaggerRisingProps = {
 } as const;
 
 /**
- * List rows: entry stays on the CSS `.cedar-flow-in` stagger; removal blurs the
- * row out (`blur(16px)`) while its siblings glide smoothly into the gap.
+ * List rows: entry stays on the CSS `.cedar-flow-in` stagger; removal fades
+ * cleanly while siblings glide smoothly into the gap.
  */
 export const morphListItemMotion = {
   layout: 'position',
   exit: {
     opacity: 0,
-    scale: 0.95,
-    filter: 'blur(14px)',
-    transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+    scale: 0.96,
+    transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
   },
-  transition: { layout: { duration: 0.42, ease: liquidMorphEase } },
+  transition: { layout: { duration: 0.38, ease: liquidMorphEase } },
 } as const;
 
 /**
- * Shared-axis horizontal slide transition (450ms emphasized liquid curve, 30px
+ * Shared-axis horizontal slide transition (420ms emphasized liquid curve, 28px
  * travel with smooth crossfade) for stepping calendar months, weeks, or views.
  */
 export const sharedAxisSlideVariants: Variants = {
-  enter: (direction: number) => ({
-    opacity: 0,
-    x: direction * 30,
-    filter: 'blur(4px)',
-  }),
-  center: {
-    opacity: 1,
-    x: 0,
-    filter: 'blur(0px)',
-    transition: {
-      duration: 0.44,
-      ease: liquidMorphEase,
-      opacity: { duration: 0.24, delay: 0.04, ease: [0.22, 1, 0.36, 1] },
-      filter: { duration: 0.3, ease: [0.22, 1, 0.36, 1] },
-    },
-  },
-  exit: (direction: number) => ({
-    opacity: 0,
-    x: direction * -30,
-    filter: 'blur(4px)',
-    transition: {
-      duration: 0.2,
-      ease: [0.4, 0, 1, 1],
-    },
-  }),
+  enter: (direction: number) =>
+    isReduceMotionPreferred()
+      ? { opacity: 0 }
+      : {
+          opacity: 0,
+          x: direction * 28,
+          filter: 'blur(4px)',
+        },
+  center: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.14 } }
+      : {
+          opacity: 1,
+          x: 0,
+          filter: 'blur(0px)',
+          transition: {
+            duration: 0.42,
+            ease: liquidMorphEase,
+            opacity: { duration: 0.22, delay: 0.03, ease: [0.22, 1, 0.36, 1] },
+            filter: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
+          },
+        },
+  exit: (direction: number) =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          x: direction * -28,
+          filter: 'blur(4px)',
+          transition: {
+            duration: 0.18,
+            ease: [0.4, 0, 1, 1],
+          },
+        },
 };
 
 /**
@@ -237,30 +280,39 @@ export const sharedAxisSlideVariants: Variants = {
  * (`days` ↔ `months` ↔ `years`). `direction > 0` zooms out, `< 0` zooms in.
  */
 export const sharedAxisZoomVariants: Variants = {
-  enter: (direction: number) => ({
-    opacity: 0,
-    scale: direction >= 0 ? 0.92 : 1.07,
-    filter: 'blur(6px)',
-  }),
-  center: {
-    opacity: 1,
-    scale: 1,
-    filter: 'blur(0px)',
-    transition: {
-      duration: 0.38,
-      ease: liquidMorphEase,
-      opacity: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
-    },
-  },
-  exit: (direction: number) => ({
-    opacity: 0,
-    scale: direction >= 0 ? 1.06 : 0.93,
-    filter: 'blur(5px)',
-    transition: {
-      duration: 0.18,
-      ease: [0.4, 0, 1, 1],
-    },
-  }),
+  enter: (direction: number) =>
+    isReduceMotionPreferred()
+      ? { opacity: 0 }
+      : {
+          opacity: 0,
+          scale: direction >= 0 ? 0.93 : 1.06,
+          filter: 'blur(5px)',
+        },
+  center: () =>
+    isReduceMotionPreferred()
+      ? { opacity: 1, transition: { duration: 0.14 } }
+      : {
+          opacity: 1,
+          scale: 1,
+          filter: 'blur(0px)',
+          transition: {
+            duration: 0.36,
+            ease: liquidMorphEase,
+            opacity: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+          },
+        },
+  exit: (direction: number) =>
+    isReduceMotionPreferred()
+      ? { opacity: 0, transition: { duration: 0.1 } }
+      : {
+          opacity: 0,
+          scale: direction >= 0 ? 1.05 : 0.94,
+          filter: 'blur(4px)',
+          transition: {
+            duration: 0.16,
+            ease: [0.4, 0, 1, 1],
+          },
+        },
 };
 
 interface ToggleTriggerProps {

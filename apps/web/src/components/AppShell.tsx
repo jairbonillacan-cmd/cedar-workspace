@@ -35,6 +35,9 @@ function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey) {
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         onToggle();
@@ -328,7 +331,11 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       </a>
 
       {/* ── Desktop Sidebar / Floating Orb Rail (>= 768px) ─────── */}
-      <aside className="cedar-shell__rail" data-nav-style={navStyle}>
+      <aside
+        className="cedar-shell__rail"
+        data-nav-style={navStyle}
+        aria-label={copy.primaryNavLabel}
+      >
         {isEditorial ? (
           <div className="cedar-shell__rail-top">
             <div className="cedar-shell__rail-utility">
@@ -401,6 +408,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
               to="/notes"
               className="cedar-shell__orb-brand cedar-morph-pill cedar-pressable"
               aria-label={resolvedAppName}
+              data-tooltip={resolvedAppName}
             >
               <CedarMark size={isCompactRail ? 18 : 22} />
             </Link>
@@ -414,6 +422,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     key={item.to}
                     to={item.to}
                     aria-label={label}
+                    data-tooltip={label}
                     className="cedar-shell__orb-link cedar-morph-pill cedar-pressable"
                   >
                     <span className="cedar-shell__orb-icon" aria-hidden="true">
@@ -436,6 +445,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                   type="button"
                   className="cedar-shell__orb-utility cedar-morph-pill cedar-pressable"
                   aria-label={copy.searchLabel}
+                  data-tooltip={`${copy.searchLabel} · ⌘K`}
                   aria-haspopup="dialog"
                   aria-expanded={paletteOpen}
                   onClick={openPalette}
@@ -510,6 +520,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                           type="button"
                           className="cedar-shell__orb-options cedar-morph-pill cedar-pressable"
                           aria-label={copy.optionsLabel}
+                          data-tooltip={copy.optionsLabel}
                           data-active={isDesktopOptionsActive ? 'true' : undefined}
                         >
                           {isDesktopOptionsActive ? null : (
@@ -595,6 +606,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 overlapTrigger
                 morphId={MOBILE_OPTIONS_MORPH_ID}
                 onOpenAppearance={() => setActiveOverlay('mobile-appearance')}
+                onOpenSearch={openPalette}
                 trigger={
                   <button
                     type="button"

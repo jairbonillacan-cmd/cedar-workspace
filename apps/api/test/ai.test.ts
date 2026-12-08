@@ -2368,4 +2368,174 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     expect(activityBody.items[0]?.inputTokens).toBe(510);
     expect(activityBody.items[1]?.inputTokens).toBe(420);
   });
+
+  it('returns cached extraction at 0 credits for unchanged notes, skips re-billing processed PDFs, bumps notes.sync_seq, and forwards AbortSignal', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-cache', 'cache@cedar.local');
+    await seedNote(d1, {
+      id: 'note-cache',
+      userId: 'user-cache',
+      title: 'Reporte semanal',
+      body: 'Revisar métricas y PDF adjunto.',
+    });
+
+    const initialNoteRow = await d1
+      .prepare('SELECT sync_seq FROM notes WHERE id = ?')
+      .bind('note-cache')
+      .first<{ sync_seq: number }>();
+    const initialSyncSeq = Number(initialNoteRow?.sync_seq ?? 0);
+
+    const nowIso = '2026-12-06T12:00:00.000Z';
+    const pdfKey = 'user-cache/note-cache/metrics.pdf';
+    const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key,
+           upload_status, page_count, extracted_text, created_at, updated_at
+         ) VALUES (
+           'att-pdf-cached', 'note-cache', 'user-cache', 'pdf', 'application/pdf', 'metrics.pdf', ?, ?,
+           'uploaded', 2, NULL, ?, ?
+         )`,
+      )
+      .bind(pdfBytes.byteLength, pdfKey, nowIso, nowIso)
+      .run();
+
+    const toMarkdownSpy = vi.fn(
+      async (): Promise<ConversionResponse[]> => [
+        {
+          id: 'conv-cache-1',
+          name: 'metrics.pdf',
+          mimeType: 'application/pdf',
+          format: 'markdown',
+          tokens: 300,
+          data: '# Métricas Q4\nAumentar conversión 15%.',
+        },
+      ],
+    );
+    const mockAi = createMockWorkersAi({ toMarkdown: toMarkdownSpy });
+    const mockBucket = createR2BucketWithObjects({ [pdfKey]: pdfBytes });
+
+    let openRouterCalls = 0;
+    let lastSignalAborted = false;
+    const fetchMock: typeof globalThis.fetch = async (_input, init) => {
+      openRouterCalls += 1;
+      if (init?.signal) {
+        if (init.signal.aborted) {
+          lastSignalAborted = true;
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        init.signal.addEventListener('abort', () => {
+          lastSignalAborted = true;
+        });
+      }
+      return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+    };
+
+    const client = createMountedAiApp({
+      d1,
+      userId: 'user-cache',
+      envOverrides: { MEDIA_BUCKET: mockBucket, AI: mockAi },
+      fetchMock,
+    });
+
+    // 1. First extraction processes PDF (1 base + 1 PDF = 2 credits) and bumps notes.sync_seq
+    const firstRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-cache' }),
+    });
+    expect(firstRes.status).toBe(200);
+    const firstJson = (await firstRes.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { id: string; creditsCharged: number };
+      output: Record<string, unknown>;
+    };
+    expect(firstJson.actionType).toBe('pdf_digital');
+    expect(firstJson.extraction.creditsCharged).toBe(2);
+    expect(firstJson.creditsRemaining).toBe(98);
+    expect(openRouterCalls).toBe(1);
+    expect(toMarkdownSpy).toHaveBeenCalledTimes(1);
+
+    const afterFirstNote = await d1
+      .prepare('SELECT sync_seq, ai_status, summary FROM notes WHERE id = ?')
+      .bind('note-cache')
+      .first<{ sync_seq: number; ai_status: string; summary: string | null }>();
+    expect(Number(afterFirstNote?.sync_seq ?? 0)).toBeGreaterThan(initialSyncSeq);
+    expect(afterFirstNote?.ai_status).toBe('ready');
+
+    // 2. Second extraction on unchanged note (forceReanalyze omitted) -> 0-credit cache hit!
+    const cachedRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-cache' }),
+    });
+    expect(cachedRes.status).toBe(200);
+    const cachedJson = (await cachedRes.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { id: string; creditsCharged: number };
+      output: Record<string, unknown>;
+    };
+    expect(cachedJson.extraction.id).toBe(firstJson.extraction.id);
+    expect(cachedJson.extraction.creditsCharged).toBe(0);
+    expect(cachedJson.creditsRemaining).toBe(98);
+    expect(cachedJson.output).toEqual(firstJson.output);
+    expect(openRouterCalls).toBe(1);
+    expect(toMarkdownSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Forced re-analyze skips re-billing the already-processed PDF (1 reconcile credit, not 2!)
+    const forcedRes = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-cache', forceReanalyze: true }),
+    });
+    expect(forcedRes.status).toBe(200);
+    const forcedJson = (await forcedRes.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { creditsCharged: number };
+    };
+    expect(forcedJson.actionType).toBe('reconcile');
+    expect(forcedJson.extraction.creditsCharged).toBe(1);
+    expect(forcedJson.creditsRemaining).toBe(97);
+    expect(openRouterCalls).toBe(2);
+    expect(toMarkdownSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Aborting the incoming HTTP Request forwards AbortSignal and stops upstream OpenRouter work
+    const abortController = new AbortController();
+    const slowClient = createMountedAiApp({
+      d1,
+      userId: 'user-cache',
+      envOverrides: { MEDIA_BUCKET: mockBucket, AI: mockAi },
+      fetchMock: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const sig = init?.signal;
+          if (sig?.aborted) {
+            lastSignalAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          sig?.addEventListener('abort', () => {
+            lastSignalAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+          setTimeout(() => abortController.abort(), 15);
+        }),
+    });
+
+    const abortedRes = await slowClient.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-cache', forceReanalyze: true }),
+      signal: abortController.signal,
+    });
+    expect(abortedRes.status).toBe(502);
+    expect(lastSignalAborted).toBe(true);
+
+    // Credits were refunded after mid-flight abort
+    const creditsAfterAbort = await createCreditsService(d1).getCreditSummary('user-cache');
+    expect(creditsAfterAbort.totalRemaining).toBe(97);
+  });
 });

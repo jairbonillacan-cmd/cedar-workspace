@@ -24,6 +24,7 @@ export {
   GOOGLE_CALENDAR_API_BASE,
   GOOGLE_CALENDAR_SCOPES,
   GOOGLE_DEFAULT_WATCH_TTL_SECONDS,
+  GOOGLE_FETCH_TIMEOUT_MS,
   GOOGLE_OAUTH_AUTH_ENDPOINT,
   GOOGLE_OAUTH_REVOKE_ENDPOINT,
   GOOGLE_OAUTH_TOKEN_ENDPOINT,
@@ -51,5 +52,6 @@ export {
   type ProviderBusySlot,
   type ProviderSyncResult,
   type RegisterWatchInput,
+  type StopWatchInput,
   type WatchChannel,
 } from './types';

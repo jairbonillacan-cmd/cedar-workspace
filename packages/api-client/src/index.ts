@@ -135,7 +135,7 @@ export {
 } from './errors';
 export type { CedarApiErrorOptions } from './errors';
 
-export { DEFAULT_TIMEOUT_MS, createHttpClient } from './http';
+export { AI_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, createHttpClient } from './http';
 export type {
   BearerTokenProvider,
   FetchLike,

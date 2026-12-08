@@ -146,6 +146,7 @@ export interface ExtractionRequestContext {
   currentDateTimeIso: string;
   timezone: string;
   locale: Locale;
+  signal?: AbortSignal;
 }
 
 export interface ExtractionProviderResult {
@@ -163,6 +164,7 @@ export interface QuickActionRequestContext {
   locale: Locale;
   currentDateTimeIso: string;
   timezone: string;
+  signal?: AbortSignal;
 }
 
 export interface QuickActionProviderResult {
@@ -185,6 +187,7 @@ export interface NoteFeedbackRequestContext {
   currentDateTimeIso: string;
   timezone: string;
   locale: Locale;
+  signal?: AbortSignal;
 }
 
 export interface NoteFeedbackProviderResult {
@@ -215,6 +218,7 @@ export interface AgentTurnRequestContext {
   currentDateTimeIso: string;
   timezone: string;
   locale: Locale;
+  signal?: AbortSignal;
 }
 
 export interface AgentTurnProviderResult {
@@ -599,6 +603,48 @@ function resolveExtractionReasoning(context: ExtractionRequestContext): OpenRout
   return { enabled: false };
 }
 
+function createRequestAbortSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => {
+    timeoutController.abort(new Error(`OpenRouter request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  if (!externalSignal) {
+    return {
+      signal: timeoutController.signal,
+      cleanup: () => clearTimeout(timer),
+    };
+  }
+
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return {
+      signal: AbortSignal.any([timeoutController.signal, externalSignal]),
+      cleanup: () => clearTimeout(timer),
+    };
+  }
+
+  const onExternalAbort = () => {
+    timeoutController.abort(externalSignal.reason);
+  };
+
+  if (externalSignal.aborted) {
+    timeoutController.abort(externalSignal.reason);
+  } else {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  return {
+    signal: timeoutController.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
 export class OpenRouterExtractionProvider implements ExtractionProvider {
   private readonly apiKey: string;
   private readonly primaryModel: string;
@@ -636,6 +682,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       userMessage,
       AiExtractionOutputSchema,
       resolveExtractionReasoning(context),
+      context.signal,
     );
   }
 
@@ -646,6 +693,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       userMessage,
       QuickActionOutputSchema,
       { enabled: false },
+      context.signal,
     );
   }
 
@@ -672,6 +720,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       userMessage,
       NoteFeedbackOutputSchema,
       { enabled: false },
+      context.signal,
     );
   }
 
@@ -697,6 +746,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       userMessage,
       AgentTurnOutputSchema,
       { enabled: false },
+      context.signal,
     );
   }
 
@@ -705,6 +755,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     userContent: ChatMessageContent,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     reasoning: OpenRouterReasoningConfig,
+    signal?: AbortSignal,
   ): Promise<{
     output: T;
     modelId: string;
@@ -718,7 +769,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       { role: 'user', content: userContent },
     ];
 
-    const firstAttempt = await this.callOpenRouter(initialMessages, reasoning);
+    const firstAttempt = await this.callOpenRouter(initialMessages, reasoning, signal);
     const firstCheck = tryParseAndValidate(firstAttempt.rawText, schema);
     if (firstCheck.ok) {
       return {
@@ -729,6 +780,13 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         estimatedCostUsd: firstAttempt.estimatedCostUsd,
         repaired: false,
       };
+    }
+
+    if (signal?.aborted) {
+      throw new OpenRouterProviderError(
+        'UPSTREAM_NETWORK_ERROR',
+        'OpenRouter request aborted by caller',
+      );
     }
 
     // 1 automatic JSON repair retry per ADR-005
@@ -748,7 +806,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       },
     ];
 
-    const repairAttempt = await this.callOpenRouter(repairMessages, { enabled: false });
+    const repairAttempt = await this.callOpenRouter(repairMessages, { enabled: false }, signal);
     const repairCheck = tryParseAndValidate(repairAttempt.rawText, schema);
     if (!repairCheck.ok) {
       throw new OpenRouterValidationError(
@@ -773,7 +831,15 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
   private async callOpenRouter(
     messages: OpenRouterChatMessage[],
     reasoning: OpenRouterReasoningConfig,
+    externalSignal?: AbortSignal,
   ): Promise<SingleCompletionResult> {
+    if (externalSignal?.aborted) {
+      throw new OpenRouterProviderError(
+        'UPSTREAM_NETWORK_ERROR',
+        'OpenRouter request aborted by caller',
+      );
+    }
+
     const payload: OpenRouterRequestPayload = {
       models: buildModelsList(this.primaryModel, this.fallbackModel),
       provider: {
@@ -798,10 +864,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       headers['HTTP-Referer'] = this.referer;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort();
-    }, this.timeoutMs);
+    const { signal, cleanup } = createRequestAbortSignal(this.timeoutMs, externalSignal);
 
     let response: Response;
     try {
@@ -809,7 +872,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal,
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Network error';
@@ -818,7 +881,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         `OpenRouter request failed: ${reason}`,
       );
     } finally {
-      clearTimeout(timer);
+      cleanup();
     }
 
     if (!response.ok) {

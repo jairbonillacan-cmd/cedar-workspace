@@ -134,7 +134,10 @@ export function parseSafeDeepLink(deepLink: string | null | undefined): SafeDeep
   if (matchAppRoute(normalizedPath) !== null) {
     to = normalizedPath as RouteTarget;
   } else if (normalizedPath === '/inbox') {
-    to = '/notes';
+    to = '/tasks';
+    if (!parsed.searchParams.has('view')) {
+      parsed.searchParams.set('view', 'in_mind');
+    }
   }
 
   if (to === null) {
@@ -157,6 +160,9 @@ function useOptionalRouter(): RouterContextValue | null {
   }
 }
 
+const relativeTimeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+const shortDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function formatRelativeTimestamp(
   isoDate: string,
   locale: SupportedLocale,
@@ -177,7 +183,11 @@ function formatRelativeTimestamp(
   const intlLocale = locale === 'en' ? 'en-US' : 'es-MX';
   try {
     if (typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat === 'function') {
-      const rtf = new Intl.RelativeTimeFormat(intlLocale, { numeric: 'auto', style: 'narrow' });
+      let rtf = relativeTimeFormatters.get(intlLocale);
+      if (!rtf) {
+        rtf = new Intl.RelativeTimeFormat(intlLocale, { numeric: 'auto', style: 'narrow' });
+        relativeTimeFormatters.set(intlLocale, rtf);
+      }
       if (absSeconds < 3_600) {
         return rtf.format(Math.round(diffSeconds / 60), 'minute');
       }
@@ -189,12 +199,15 @@ function formatRelativeTimestamp(
       }
     }
 
-    return new Intl.DateTimeFormat(intlLocale, {
-      day: 'numeric',
-      month: 'short',
-    })
-      .format(date)
-      .replace(/\.$/, '');
+    let dtf = shortDateFormatters.get(intlLocale);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat(intlLocale, {
+        day: 'numeric',
+        month: 'short',
+      });
+      shortDateFormatters.set(intlLocale, dtf);
+    }
+    return dtf.format(date).replace(/\.$/, '');
   } catch {
     return '';
   }

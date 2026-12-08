@@ -3,6 +3,7 @@ import './DateTimePickers.css';
 import { Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from 'motion/react';
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
@@ -12,10 +13,25 @@ import {
   useState,
 } from 'react';
 import { RadialReveal, SelectionPill } from '../../components/morph';
-import { sharedAxisSlideVariants, sharedAxisZoomVariants } from '../../components/morph-motion';
+import {
+  isReduceMotionPreferred,
+  sharedAxisSlideVariants,
+  sharedAxisZoomVariants,
+} from '../../components/morph-motion';
 
 /** Digits roll vertically when they change (odometer feel). */
 function RollingDigits({ value }: { readonly value: string }): ReactNode {
+  const reduceMotionConfig = useReducedMotionConfig();
+  const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
+
+  if (isReducedMotion) {
+    return (
+      <span className="cedar-rolling-digits">
+        <span className="cedar-rolling-digits__value">{value}</span>
+      </span>
+    );
+  }
+
   return (
     <span className="cedar-rolling-digits">
       <AnimatePresence mode="popLayout" initial={false}>
@@ -70,6 +86,7 @@ const SHORT_MONTH_LOOKUP: Readonly<Record<string, number>> = {
   abr: 3,
   apr: 3,
   may: 4,
+  mayo: 4,
   jun: 5,
   jul: 6,
   ago: 7,
@@ -82,11 +99,59 @@ const SHORT_MONTH_LOOKUP: Readonly<Record<string, number>> = {
   dec: 11,
 };
 
+const SHORT_DATE_FORMATTERS: Readonly<Record<'es' | 'en', Intl.DateTimeFormat>> = {
+  es: new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short' }),
+  en: new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short' }),
+};
+
+const SHORT_DATE_WITH_YEAR_FORMATTERS: Readonly<Record<'es' | 'en', Intl.DateTimeFormat>> = {
+  es: new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }),
+  en: new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+};
+
+const MONTH_LONG_FORMATTERS: Readonly<Record<'es' | 'en', Intl.DateTimeFormat>> = {
+  es: new Intl.DateTimeFormat('es-MX', { month: 'long' }),
+  en: new Intl.DateTimeFormat('en-US', { month: 'long' }),
+};
+
+const FULL_DAY_ARIA_FORMATTERS: Readonly<Record<'es' | 'en', Intl.DateTimeFormat>> = {
+  es: new Intl.DateTimeFormat('es-MX', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }),
+  en: new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }),
+};
+
 function isSameDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
+  );
+}
+
+function addDays(date: Date, days: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+function shiftMonthClamped(date: Date, deltaMonths: number): Date {
+  const targetMonthStart = new Date(date.getFullYear(), date.getMonth() + deltaMonths, 1);
+  const maxDay = new Date(
+    targetMonthStart.getFullYear(),
+    targetMonthStart.getMonth() + 1,
+    0,
+  ).getDate();
+  return new Date(
+    targetMonthStart.getFullYear(),
+    targetMonthStart.getMonth(),
+    Math.min(date.getDate(), maxDay),
   );
 }
 
@@ -108,14 +173,14 @@ export function formatFriendlyDate(date: Date, locale: 'es' | 'en', now = new Da
   if (isSameDay(date, tomorrow)) {
     return locale === 'en' ? 'Tomorrow' : 'Mañana';
   }
+  if (date.getFullYear() !== today.getFullYear()) {
+    return SHORT_DATE_WITH_YEAR_FORMATTERS[locale].format(date);
+  }
 
-  return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-    day: 'numeric',
-    month: 'short',
-  }).format(date);
+  return SHORT_DATE_FORMATTERS[locale].format(date);
 }
 
-function parseFriendlyDateLabel(raw: string, now: Date): Date | null {
+export function parseFriendlyDateLabel(raw: string, now: Date): Date | null {
   const normalized = raw
     .trim()
     .toLowerCase()
@@ -138,11 +203,16 @@ function parseFriendlyDateLabel(raw: string, now: Date): Date | null {
   if (iso) {
     return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
   }
-  const cleaned = normalized.replace(/\./g, '').replace(/\s+de\s+/g, ' ');
-  const dayFirst = /^(\d{1,2})\s+([a-z]{3,4})$/.exec(cleaned);
-  const monthFirst = /^([a-z]{3,4})\s+(\d{1,2})$/.exec(cleaned);
+  const cleaned = normalized
+    .replace(/[.,]/g, ' ')
+    .replace(/\bde\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const dayFirst = /^(\d{1,2})\s+([a-z]{3,4})(?:\s+(\d{4}))?$/.exec(cleaned);
+  const monthFirst = /^([a-z]{3,4})\s+(\d{1,2})(?:\s+(\d{4}))?$/.exec(cleaned);
   const monthToken = dayFirst ? dayFirst[2] : monthFirst ? monthFirst[1] : null;
   const dayNum = dayFirst ? Number(dayFirst[1]) : monthFirst ? Number(monthFirst[2]) : null;
+  const yearRaw = dayFirst ? dayFirst[3] : monthFirst ? monthFirst[3] : undefined;
   if (!monthToken || dayNum === null) {
     return null;
   }
@@ -150,7 +220,16 @@ function parseFriendlyDateLabel(raw: string, now: Date): Date | null {
   if (monthIndex === undefined || dayNum < 1 || dayNum > 31) {
     return null;
   }
-  return new Date(now.getFullYear(), monthIndex, dayNum);
+  const yearNum = yearRaw ? Number(yearRaw) : now.getFullYear();
+  const parsed = new Date(yearNum, monthIndex, dayNum);
+  if (
+    parsed.getFullYear() !== yearNum ||
+    parsed.getMonth() !== monthIndex ||
+    parsed.getDate() !== dayNum
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 type CalendarScale = 'days' | 'months' | 'years';
@@ -186,10 +265,14 @@ export function CalendarPickerSurface({
   onClear,
   showRadialReveal = true,
 }: CalendarPickerSurfaceProps): ReactNode {
-  const today = useMemo(() => {
-    const base = todayProp ?? new Date();
-    return new Date(base.getFullYear(), base.getMonth(), base.getDate());
-  }, [todayProp]);
+  const todayBase = todayProp ?? new Date();
+  const todayYear = todayBase.getFullYear();
+  const todayMonth = todayBase.getMonth();
+  const todayDay = todayBase.getDate();
+  const today = useMemo(
+    () => new Date(todayYear, todayMonth, todayDay),
+    [todayDay, todayMonth, todayYear],
+  );
 
   const initialAnchor = selectedDate ?? today;
   const [scale, setScale] = useState<CalendarScale>('days');
@@ -200,13 +283,14 @@ export function CalendarPickerSurface({
   );
   const [direction, setDirection] = useState<number>(1);
   const [motionKind, setMotionKind] = useState<CalendarMotionKind>('slide');
+  const [focusedDateIso, setFocusedDateIso] = useState<string>(() => toIsoDateKey(initialAnchor));
+  const daysGridRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusIsoRef = useRef<string | null>(null);
 
   const viewMonthDate = useMemo(() => new Date(viewYear, viewMonth, 1), [viewMonth, viewYear]);
 
   const monthName = useMemo(() => {
-    const raw = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      month: 'long',
-    }).format(viewMonthDate);
+    const raw = MONTH_LONG_FORMATTERS[locale].format(viewMonthDate);
     return raw.charAt(0).toUpperCase() + raw.slice(1);
   }, [locale, viewMonthDate]);
 
@@ -255,6 +339,103 @@ export function CalendarPickerSurface({
     () => Array.from({ length: 12 }, (_, index) => yearWindowStart + index),
     [yearWindowStart],
   );
+
+  const activeFocusableIso = useMemo(() => {
+    if (calendarCells.some((cell) => !cell.outside && cell.dateIso === focusedDateIso)) {
+      return focusedDateIso;
+    }
+    if (calendarCells.some((cell) => cell.dateIso === focusedDateIso)) {
+      return focusedDateIso;
+    }
+    if (selectedDate !== null) {
+      const selectedIso = toIsoDateKey(selectedDate);
+      if (calendarCells.some((cell) => !cell.outside && cell.dateIso === selectedIso)) {
+        return selectedIso;
+      }
+    }
+    const todayIso = toIsoDateKey(today);
+    if (calendarCells.some((cell) => !cell.outside && cell.dateIso === todayIso)) {
+      return todayIso;
+    }
+    return calendarCells.find((cell) => !cell.outside)?.dateIso ?? calendarCells[0]?.dateIso ?? '';
+  }, [calendarCells, focusedDateIso, selectedDate, today]);
+
+  useEffect(() => {
+    if (scale !== 'days' || pendingFocusIsoRef.current === null) {
+      return;
+    }
+    const targetIso = pendingFocusIsoRef.current;
+    if (!calendarCells.some((cell) => cell.dateIso === targetIso)) {
+      return;
+    }
+    pendingFocusIsoRef.current = null;
+    daysGridRef.current
+      ?.querySelector<HTMLButtonElement>(`button[data-date="${targetIso}"]`)
+      ?.focus();
+  }, [calendarCells, scale]);
+
+  const handleDayKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, cellDate: Date) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    let targetDate: Date | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+        targetDate = addDays(cellDate, -1);
+        break;
+      case 'ArrowRight':
+        targetDate = addDays(cellDate, 1);
+        break;
+      case 'ArrowUp':
+        targetDate = addDays(cellDate, -7);
+        break;
+      case 'ArrowDown':
+        targetDate = addDays(cellDate, 7);
+        break;
+      case 'PageUp':
+        targetDate = shiftMonthClamped(cellDate, -1);
+        break;
+      case 'PageDown':
+        targetDate = shiftMonthClamped(cellDate, 1);
+        break;
+      case 'Home': {
+        const offsetFromMonday = (cellDate.getDay() + 6) % 7;
+        targetDate = addDays(cellDate, -offsetFromMonday);
+        break;
+      }
+      case 'End': {
+        const offsetFromMonday = (cellDate.getDay() + 6) % 7;
+        targetDate = addDays(cellDate, 6 - offsetFromMonday);
+        break;
+      }
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const targetIso = toIsoDateKey(targetDate);
+    setFocusedDateIso(targetIso);
+
+    if (targetDate.getFullYear() === viewYear && targetDate.getMonth() === viewMonth) {
+      const targetButton = daysGridRef.current?.querySelector<HTMLButtonElement>(
+        `button[data-date="${targetIso}"]`,
+      );
+      if (targetButton) {
+        targetButton.focus();
+      } else {
+        pendingFocusIsoRef.current = targetIso;
+      }
+      return;
+    }
+
+    const currentMonthStart = new Date(viewYear, viewMonth, 1).getTime();
+    const delta: 1 | -1 = targetDate.getTime() < currentMonthStart ? -1 : 1;
+    pendingFocusIsoRef.current = targetIso;
+    setMotionKind('slide');
+    setDirection(delta);
+    setViewYear(targetDate.getFullYear());
+    setViewMonth(targetDate.getMonth());
+  };
 
   const labels =
     locale === 'en'
@@ -478,23 +659,27 @@ export function CalendarPickerSurface({
                 ))}
               </div>
 
-              <div className="cedar-date-popover__grid">
+              <div ref={daysGridRef} className="cedar-date-popover__grid">
                 {calendarCells.map((cell) => {
-                  const formatted = formatFriendlyDate(cell.date, locale, today);
                   const isToday = isSameDay(cell.date, today);
                   const isSelected = selectedDate !== null && isSameDay(cell.date, selectedDate);
+                  const ariaDateLabel = FULL_DAY_ARIA_FORMATTERS[locale].format(cell.date);
 
                   return (
                     <button
                       key={cell.key}
                       type="button"
+                      tabIndex={cell.dateIso === activeFocusableIso ? 0 : -1}
                       data-date={cell.dateIso}
                       data-today={isToday ? 'true' : undefined}
                       data-selected={isSelected ? 'true' : undefined}
                       data-outside={cell.outside ? 'true' : undefined}
+                      aria-current={isToday ? 'date' : undefined}
                       aria-pressed={isSelected}
-                      aria-label={formatted}
+                      aria-label={ariaDateLabel}
                       className="cedar-date-popover__day cedar-tabular cedar-pressable"
+                      onFocus={() => setFocusedDateIso(cell.dateIso)}
+                      onKeyDown={(event) => handleDayKeyDown(event, cell.date)}
                       onClick={() => onSelectDate(cell.date)}
                     >
                       {cell.date.getDate()}
@@ -541,7 +726,14 @@ export function DatePickerPopover({
   leadingIcon,
 }: DatePickerPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
-  const today = useMemo(() => new Date(), []);
+  const now = new Date();
+  const todayYear = now.getFullYear();
+  const todayMonth = now.getMonth();
+  const todayDay = now.getDate();
+  const today = useMemo(
+    () => new Date(todayYear, todayMonth, todayDay),
+    [todayDay, todayMonth, todayYear],
+  );
   const selectedDate = useMemo(() => parseFriendlyDateLabel(value, today), [today, value]);
 
   const labels =
@@ -617,10 +809,13 @@ export function DatePickerPopover({
 }
 
 export interface TimePickerPopoverProps {
+  readonly id?: string;
   readonly value: string;
   readonly onChange: (nextTime: string) => void;
   readonly locale: 'es' | 'en';
   readonly placeholder?: string;
+  readonly ariaLabel?: string;
+  readonly ariaLabelledBy?: string;
   readonly className?: string;
   readonly align?: 'start' | 'center' | 'end';
   readonly leadingIcon?: ReactNode;
@@ -692,10 +887,13 @@ function formatTime24(hour24: number, minute: number): string {
 }
 
 export function TimePickerPopover({
+  id,
   value,
   onChange,
   locale,
   placeholder,
+  ariaLabel,
+  ariaLabelledBy,
   className,
   align = 'end',
   leadingIcon,
@@ -711,19 +909,15 @@ export function TimePickerPopover({
   const dragOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const hasDraggedRef = useRef(false);
   const autoAdvanceTimerRef = useRef<number | null>(null);
+  const digitBufferRef = useRef<{ field: DialMode | null; digits: string }>({
+    field: null,
+    digits: '',
+  });
+  const digitTimerRef = useRef<number | null>(null);
   const pillScope = useId();
+  const triggerValueId = `${pillScope}-trigger-value`;
   const reduceMotionConfig = useReducedMotionConfig();
-  const isReducedMotion =
-    Boolean(reduceMotionConfig) ||
-    (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
-
-  useEffect(() => {
-    return () => {
-      if (autoAdvanceTimerRef.current !== null) {
-        window.clearTimeout(autoAdvanceTimerRef.current);
-      }
-    };
-  }, []);
+  const isReducedMotion = Boolean(reduceMotionConfig) || isReduceMotionPreferred();
 
   const clearAutoAdvance = () => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -732,8 +926,28 @@ export function TimePickerPopover({
     }
   };
 
+  const clearDigitBuffer = () => {
+    digitBufferRef.current = { field: null, digits: '' };
+    if (digitTimerRef.current !== null) {
+      window.clearTimeout(digitTimerRef.current);
+      digitTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+      }
+      if (digitTimerRef.current !== null) {
+        window.clearTimeout(digitTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleOpenChange = (nextOpen: boolean) => {
     clearAutoAdvance();
+    clearDigitBuffer();
     if (nextOpen) {
       const next = parseTimeParts(value);
       setHour24(next.hour24);
@@ -885,6 +1099,141 @@ export function TimePickerPopover({
     return Math.abs(diff) < 13;
   };
 
+  const handleSpinbuttonKeyDown = (
+    field: DialMode,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+  ) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    if (event.key.length === 1 && event.key >= '0' && event.key <= '9') {
+      event.preventDefault();
+      clearAutoAdvance();
+      setDialMode(field);
+
+      const max = field === 'hour' ? 23 : 59;
+      const prevDigits =
+        digitBufferRef.current.field === field ? digitBufferRef.current.digits : '';
+      const combined = `${prevDigits}${event.key}`;
+      const combinedNum = Number(combined);
+      const singleNum = Number(event.key);
+
+      if (prevDigits.length === 1 && combinedNum <= max) {
+        if (field === 'hour') {
+          commit(combinedNum, minute);
+        } else {
+          commit(hour24, combinedNum);
+        }
+        clearDigitBuffer();
+      } else {
+        if (field === 'hour') {
+          commit(singleNum, minute);
+        } else {
+          commit(hour24, singleNum);
+        }
+        if (digitTimerRef.current !== null) {
+          window.clearTimeout(digitTimerRef.current);
+        }
+        digitBufferRef.current = { field, digits: event.key };
+        digitTimerRef.current = window.setTimeout(() => {
+          digitBufferRef.current = { field: null, digits: '' };
+          digitTimerRef.current = null;
+        }, 900);
+      }
+      return;
+    }
+
+    switch (event.key) {
+      case 'ArrowUp':
+      case 'ArrowRight': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit((hour24 + 1) % 24, minute);
+        } else {
+          const step = event.shiftKey ? 5 : 1;
+          commit(hour24, (minute + step) % 60);
+        }
+        break;
+      }
+      case 'ArrowDown':
+      case 'ArrowLeft': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit((hour24 - 1 + 24) % 24, minute);
+        } else {
+          const step = event.shiftKey ? 5 : 1;
+          commit(hour24, (minute - step + 60) % 60);
+        }
+        break;
+      }
+      case 'PageUp': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit((hour24 + 3) % 24, minute);
+        } else {
+          commit(hour24, (minute + 15) % 60);
+        }
+        break;
+      }
+      case 'PageDown': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit((hour24 - 3 + 24) % 24, minute);
+        } else {
+          commit(hour24, (minute - 15 + 60) % 60);
+        }
+        break;
+      }
+      case 'Home': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit(0, minute);
+        } else {
+          commit(hour24, 0);
+        }
+        break;
+      }
+      case 'End': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        setDialMode(field);
+        if (field === 'hour') {
+          commit(23, minute);
+        } else {
+          commit(hour24, 59);
+        }
+        break;
+      }
+      case 'Enter': {
+        event.preventDefault();
+        clearAutoAdvance();
+        clearDigitBuffer();
+        onChange(formatTime24(hour24, minute));
+        setOpen(false);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
   const labels =
     locale === 'en'
       ? {
@@ -892,8 +1241,10 @@ export function TimePickerPopover({
           clear: 'Clear time',
           done: 'Done',
           dialogLabel: 'Select time',
-          editHours: 'Edit hours',
-          editMinutes: 'Edit minutes',
+          hourSpinLabel: 'Hour',
+          minuteSpinLabel: 'Minute',
+          formatHourValue: (h: number) => (h === 1 ? '1 hour' : `${h} hours`),
+          formatMinuteValue: (m: number) => (m === 1 ? '1 minute' : `${m} minutes`),
           meridiem: 'AM or PM',
           dialAria: 'Analog clock dial',
         }
@@ -902,8 +1253,10 @@ export function TimePickerPopover({
           clear: 'Quitar hora',
           done: 'Listo',
           dialogLabel: 'Seleccionar hora',
-          editHours: 'Editar horas',
-          editMinutes: 'Editar minutos',
+          hourSpinLabel: 'Hora',
+          minuteSpinLabel: 'Minuto',
+          formatHourValue: (h: number) => (h === 1 ? '1 hora' : `${h} horas`),
+          formatMinuteValue: (m: number) => (m === 1 ? '1 minuto' : `${m} minutos`),
           meridiem: 'AM o PM',
           dialAria: 'Selector de reloj analógico',
         };
@@ -912,9 +1265,16 @@ export function TimePickerPopover({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
+          id={id}
           type="button"
           data-selected={value ? 'true' : undefined}
-          aria-label={value ? `${labels.triggerFallback}: ${value}` : labels.triggerFallback}
+          aria-labelledby={ariaLabelledBy ? `${ariaLabelledBy} ${triggerValueId}` : undefined}
+          aria-label={
+            ariaLabelledBy
+              ? undefined
+              : (ariaLabel ??
+                (value ? `${labels.triggerFallback}: ${value}` : labels.triggerFallback))
+          }
           className={cn('cedar-picker-trigger cedar-pressable', className)}
         >
           {leadingIcon !== undefined ? (
@@ -922,7 +1282,9 @@ export function TimePickerPopover({
           ) : (
             <Clock size={14} strokeWidth={1.5} aria-hidden="true" />
           )}
-          <span className="cedar-tabular">{value || labels.triggerFallback}</span>
+          <span id={triggerValueId} className="cedar-tabular">
+            {value || labels.triggerFallback}
+          </span>
         </button>
       </PopoverTrigger>
 
@@ -939,19 +1301,30 @@ export function TimePickerPopover({
         <div className="cedar-time-popover__surface">
           <RadialReveal delay={0.04} origin="center" />
 
-          {/* Giant 40px tabular-nums hour : minute tactile chips with gliding SelectionPill */}
+          {/* Giant 40px tabular-nums hour : minute tactile spinbuttons with gliding SelectionPill */}
           <LayoutGroup id={`${pillScope}-readout`}>
             <div className="cedar-time-popover__readout cedar-tabular">
               <button
                 type="button"
-                aria-label={labels.editHours}
-                aria-pressed={dialMode === 'hour'}
+                role="spinbutton"
+                aria-label={labels.hourSpinLabel}
+                aria-valuemin={0}
+                aria-valuemax={23}
+                aria-valuenow={hour24}
+                aria-valuetext={labels.formatHourValue(hour24)}
                 data-active={dialMode === 'hour' ? 'true' : undefined}
                 className="cedar-time-popover__chip-btn cedar-pressable"
-                onClick={() => {
+                onFocus={() => {
                   clearAutoAdvance();
                   setDialMode('hour');
                 }}
+                onBlur={clearDigitBuffer}
+                onClick={() => {
+                  clearAutoAdvance();
+                  clearDigitBuffer();
+                  setDialMode('hour');
+                }}
+                onKeyDown={(event) => handleSpinbuttonKeyDown('hour', event)}
               >
                 {dialMode === 'hour' ? <SelectionPill layoutId="readout-pill" radius={17} /> : null}
                 <RollingDigits value={String(hour12).padStart(2, '0')} />
@@ -961,14 +1334,25 @@ export function TimePickerPopover({
               </span>
               <button
                 type="button"
-                aria-label={labels.editMinutes}
-                aria-pressed={dialMode === 'minute'}
+                role="spinbutton"
+                aria-label={labels.minuteSpinLabel}
+                aria-valuemin={0}
+                aria-valuemax={59}
+                aria-valuenow={minute}
+                aria-valuetext={labels.formatMinuteValue(minute)}
                 data-active={dialMode === 'minute' ? 'true' : undefined}
                 className="cedar-time-popover__chip-btn cedar-pressable"
-                onClick={() => {
+                onFocus={() => {
                   clearAutoAdvance();
                   setDialMode('minute');
                 }}
+                onBlur={clearDigitBuffer}
+                onClick={() => {
+                  clearAutoAdvance();
+                  clearDigitBuffer();
+                  setDialMode('minute');
+                }}
+                onKeyDown={(event) => handleSpinbuttonKeyDown('minute', event)}
               >
                 {dialMode === 'minute' ? (
                   <SelectionPill layoutId="readout-pill" radius={17} />

@@ -72,6 +72,7 @@ export interface UseWorkspaceTasksResult {
   readonly archivedTasks: readonly WorkspaceTaskItem[];
   readonly allTasks: readonly WorkspaceTaskItem[];
   readonly addTask: (input: CreateWorkspaceTaskInput) => WorkspaceTaskItem | null;
+  readonly addTasksBatch: (inputs: readonly CreateWorkspaceTaskInput[]) => WorkspaceTaskItem[];
   readonly updateTask: (taskId: string, patch: UpdateWorkspaceTaskPatch) => void;
   readonly toggleTaskDone: (taskId: string) => void;
   readonly updateTaskStatus: (taskId: string, status: WorkspaceTaskStatus) => void;
@@ -79,6 +80,8 @@ export interface UseWorkspaceTasksResult {
   readonly restoreTask: (taskId: string) => void;
   readonly toggleSubtask: (taskId: string, subtaskId: string) => void;
   readonly addSubtask: (taskId: string, title: string) => void;
+  readonly updateSubtask: (taskId: string, subtaskId: string, title: string) => void;
+  readonly deleteSubtask: (taskId: string, subtaskId: string) => void;
   readonly deleteTask: (taskId: string) => void;
   readonly reinsertTask: (snapshot: WorkspaceTaskItem) => void;
 }
@@ -196,17 +199,35 @@ function parseDueLabelToLocalDate(dueLabel: string, now = new Date()): Date | nu
     return isoDate;
   }
 
-  const cleaned = normalized.replace(/\./g, '').replace(/\s+de\s+/g, ' ');
-  const dayFirst = /^(\d{1,2})\s+([a-z]{3,4})$/.exec(cleaned);
-  const monthFirst = /^([a-z]{3,4})\s+(\d{1,2})$/.exec(cleaned);
+  const cleaned = normalized
+    .replace(/\./g, '')
+    .replace(/\s+de\s+/g, ' ')
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ');
+  const dayFirst = /^(\d{1,2})\s+([a-z]{3,4})(?:\s+(\d{4}))?$/.exec(cleaned);
+  const monthFirst = /^([a-z]{3,4})\s+(\d{1,2})(?:\s+(\d{4}))?$/.exec(cleaned);
   const monthToken = dayFirst ? dayFirst[2] : monthFirst ? monthFirst[1] : null;
   const dayToken = dayFirst ? Number(dayFirst[1]) : monthFirst ? Number(monthFirst[2]) : null;
+  const explicitYearToken = dayFirst?.[3] ?? monthFirst?.[3] ?? null;
   if (!monthToken || dayToken === null) {
     return null;
   }
 
   const monthIndex = SHORT_MONTH_MAP[monthToken];
   if (monthIndex === undefined || dayToken < 1 || dayToken > 31) {
+    return null;
+  }
+
+  if (explicitYearToken !== null) {
+    const explicitYear = Number(explicitYearToken);
+    const candidate = new Date(explicitYear, monthIndex, dayToken);
+    if (
+      candidate.getFullYear() === explicitYear &&
+      candidate.getMonth() === monthIndex &&
+      candidate.getDate() === dayToken
+    ) {
+      return candidate;
+    }
     return null;
   }
 
@@ -235,6 +256,18 @@ function parseDueLabelToLocalDate(dueLabel: string, now = new Date()): Date | nu
     }
   }
   return best;
+}
+
+export function getTaskDueTimestamp(
+  task: Pick<WorkspaceTaskItem, 'dueLabel' | 'dueTime'>,
+  now = new Date(),
+): number {
+  const iso = parseWorkspaceDueToIso(task.dueLabel, task.dueTime, now);
+  if (!iso) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? Number.POSITIVE_INFINITY : ts;
 }
 
 function parseWorkspaceDueToIso(
@@ -557,6 +590,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   );
 
   const mountedRef = useRef(true);
+  const tasksCacheRef = useRef<Map<string, WorkspaceTaskItem[]>>(new Map([[userId, allTasks]]));
+  const pendingPatchTimersRef = useRef<
+    Map<
+      string,
+      {
+        timer: ReturnType<typeof setTimeout>;
+        targetUserId: string;
+        apiPatch: UpdateTaskPatch;
+        clientUpdatedAt: string;
+      }
+    >
+  >(new Map());
   const instanceIdRef = useRef<symbol>(Symbol('useWorkspaceTasks'));
   const lastHydratedUserIdRef = useRef(userId);
   const activeUserIdRef = useRef(userId);
@@ -585,7 +630,9 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     subtaskIdAliasRef.current.clear();
     deletedTaskIdsRef.current.clear();
     taskVersionsRef.current.clear();
-    setAllTasks(readStoredWorkspaceTasks(userId));
+    const hydrated = readStoredWorkspaceTasks(userId);
+    tasksCacheRef.current.set(userId, hydrated);
+    setAllTasks(hydrated);
   }, [userId]);
 
   useEffect(() => {
@@ -594,7 +641,9 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     }
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
-        setAllTasks(readStoredWorkspaceTasks(userId));
+        const next = readStoredWorkspaceTasks(userId);
+        tasksCacheRef.current.set(userId, next);
+        setAllTasks(next);
       }
     };
     const handleInternalSync = (event: Event) => {
@@ -609,9 +658,11 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         return;
       }
       if (!detail?.key || detail.key === storageKey) {
-        setAllTasks(
-          Array.isArray(detail?.items) ? [...detail.items] : readStoredWorkspaceTasks(userId),
-        );
+        const next = Array.isArray(detail?.items)
+          ? [...detail.items]
+          : readStoredWorkspaceTasks(userId);
+        tasksCacheRef.current.set(userId, next);
+        setAllTasks(next);
       }
     };
 
@@ -628,8 +679,10 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       targetUserId: string,
       updater: (previous: readonly WorkspaceTaskItem[]) => WorkspaceTaskItem[],
     ): WorkspaceTaskItem[] => {
-      const current = readStoredWorkspaceTasks(targetUserId);
+      const current =
+        tasksCacheRef.current.get(targetUserId) ?? readStoredWorkspaceTasks(targetUserId);
       const deduped = dedupeTasks(updater(current));
+      tasksCacheRef.current.set(targetUserId, deduped);
       setAllTasks(deduped);
       writeStoredWorkspaceTasks(targetUserId, deduped, instanceIdRef.current);
       return deduped;
@@ -676,6 +729,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             return mapApiTaskToWorkspace(task, localById.get(task.id));
           });
         const deduped = dedupeTasks(mapped);
+        tasksCacheRef.current.set(targetUserId, deduped);
         setAllTasks(deduped);
         writeStoredWorkspaceTasks(targetUserId, deduped);
       } catch {
@@ -705,7 +759,11 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       if (!detail || detail.type !== 'SYNC_HINT') {
         return;
       }
-      if (detail.entityType === 'task' || detail.entityType === 'subtask') {
+      if (
+        detail.entityType === 'task' ||
+        detail.entityType === 'subtask' ||
+        detail.entityType === undefined
+      ) {
         void hydrateFromServer();
       }
     };
@@ -846,6 +904,105 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     [commitTasks, persistCreatedTask, userId],
   );
 
+  const addTasksBatch = useCallback(
+    (inputs: readonly CreateWorkspaceTaskInput[]): WorkspaceTaskItem[] => {
+      const now = new Date().toISOString();
+      const created: WorkspaceTaskItem[] = [];
+      for (const input of inputs) {
+        const cleanTitle = input.title.trim();
+        if (cleanTitle.length === 0) {
+          continue;
+        }
+        const subtasks: WorkspaceTaskSubtask[] = (input.subtaskTitles ?? [])
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+          .map((title) => ({
+            id: generateTaskId('sub'),
+            title,
+            completed: false,
+          }));
+        created.push({
+          id: generateTaskId('task'),
+          noteId: input.noteId ?? null,
+          title: cleanTitle,
+          description: input.description?.trim() ? input.description.trim() : null,
+          notes: input.notes ?? null,
+          status: input.status ?? 'pending',
+          priority: input.priority ?? null,
+          tag: input.tag?.trim() ? input.tag.trim() : null,
+          dueLabel: input.dueLabel?.trim() ? input.dueLabel.trim() : null,
+          dueTime: input.dueTime?.trim() ? input.dueTime.trim() : null,
+          archived: false,
+          sourceQuote: input.sourceQuote?.trim() ? input.sourceQuote.trim() : null,
+          subtasks,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (created.length === 0) {
+        return [];
+      }
+      mutationEpochRef.current += 1;
+      commitTasks((previous) => [...created, ...previous]);
+      for (const task of created) {
+        persistCreatedTask(userId, task);
+      }
+      return created;
+    },
+    [commitTasks, persistCreatedTask, userId],
+  );
+
+  const flushPendingTaskPatch = useCallback(
+    (taskId: string) => {
+      const pending = pendingPatchTimersRef.current.get(taskId);
+      if (!pending) {
+        return;
+      }
+      clearTimeout(pending.timer);
+      pendingPatchTimersRef.current.delete(taskId);
+      if (!apiClient) {
+        return;
+      }
+      const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      const { targetUserId, apiPatch, clientUpdatedAt } = pending;
+      void apiClient.tasks
+        .update(remoteId, apiPatch)
+        .then((serverTask) => {
+          if (
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          taskVersionsRef.current.set(serverTask.id, serverTask.version);
+          commitTasksForUser(targetUserId, (previous) =>
+            previous.map((item) => {
+              if (item.id !== taskId && item.id !== serverTask.id) {
+                return item;
+              }
+              if (item.updatedAt !== clientUpdatedAt) {
+                return item;
+              }
+              return mapApiTaskToWorkspace(serverTask, item);
+            }),
+          );
+        })
+        .catch(() => {
+          // Keep optimistic local update when offline.
+        });
+    },
+    [apiClient, commitTasksForUser],
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const taskId of Array.from(pendingPatchTimersRef.current.keys())) {
+        flushPendingTaskPatch(taskId);
+      }
+    };
+  }, [flushPendingTaskPatch]);
+
   const updateTask = useCallback(
     (taskId: string, patch: UpdateWorkspaceTaskPatch) => {
       const now = new Date().toISOString();
@@ -876,7 +1033,6 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
 
       const resolvedUpdatedTask: WorkspaceTaskItem = updatedTask;
-      const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
       const apiPatch: UpdateTaskPatch = {
         clientUpdatedAt: now,
       };
@@ -907,8 +1063,41 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         apiPatch.archived = Boolean(resolvedUpdatedTask.archived);
       }
 
+      const isTextOnlyPatch =
+        (patch.title !== undefined ||
+          patch.description !== undefined ||
+          patch.notes !== undefined) &&
+        patch.status === undefined &&
+        patch.priority === undefined &&
+        patch.dueLabel === undefined &&
+        patch.dueTime === undefined &&
+        patch.archived === undefined;
+
+      const existingPending = pendingPatchTimersRef.current.get(taskId);
+      const mergedPatch: UpdateTaskPatch = existingPending
+        ? { ...existingPending.apiPatch, ...apiPatch }
+        : apiPatch;
+      if (existingPending) {
+        clearTimeout(existingPending.timer);
+        pendingPatchTimersRef.current.delete(taskId);
+      }
+
+      if (isTextOnlyPatch) {
+        const timer = setTimeout(() => {
+          flushPendingTaskPatch(taskId);
+        }, 280);
+        pendingPatchTimersRef.current.set(taskId, {
+          timer,
+          targetUserId,
+          apiPatch: mergedPatch,
+          clientUpdatedAt: now,
+        });
+        return;
+      }
+
+      const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
       void apiClient.tasks
-        .update(remoteId, apiPatch)
+        .update(remoteId, mergedPatch)
         .then((serverTask) => {
           if (
             !mountedRef.current ||
@@ -934,7 +1123,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           // Keep optimistic local update when offline.
         });
     },
-    [apiClient, commitTasks, commitTasksForUser, userId],
+    [apiClient, commitTasks, commitTasksForUser, flushPendingTaskPatch, userId],
   );
 
   const toggleTaskDone = useCallback(
@@ -1158,6 +1347,91 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     [apiClient, commitTasks, commitTasksForUser, userId],
   );
 
+  const updateSubtask = useCallback(
+    (taskId: string, subtaskId: string, title: string) => {
+      const cleanTitle = title.trim();
+      if (cleanTitle.length === 0) {
+        return;
+      }
+      const now = new Date().toISOString();
+      let matched = false;
+
+      mutationEpochRef.current += 1;
+      commitTasks((previous) =>
+        previous.map((task) => {
+          if (task.id !== taskId) {
+            return task;
+          }
+          const nextSubtasks = task.subtasks.map((sub) => {
+            if (sub.id !== subtaskId) {
+              return sub;
+            }
+            matched = true;
+            return { ...sub, title: cleanTitle };
+          });
+          return matched ? { ...task, subtasks: nextSubtasks, updatedAt: now } : task;
+        }),
+      );
+
+      if (!apiClient || !matched) {
+        return;
+      }
+      const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      const remoteSubtaskId = subtaskIdAliasRef.current.get(subtaskId) ?? subtaskId;
+      void apiClient.tasks
+        .updateSubtask(remoteTaskId, remoteSubtaskId, { title: cleanTitle })
+        .catch(() => {
+          // Keep optimistic local rename when offline.
+        });
+    },
+    [apiClient, commitTasks],
+  );
+
+  const deleteSubtask = useCallback(
+    (taskId: string, subtaskId: string) => {
+      const now = new Date().toISOString();
+      let matched = false;
+
+      mutationEpochRef.current += 1;
+      commitTasks((previous) =>
+        previous.map((task) => {
+          if (task.id !== taskId) {
+            return task;
+          }
+          const nextSubtasks = task.subtasks.filter((sub) => {
+            if (sub.id === subtaskId) {
+              matched = true;
+              return false;
+            }
+            return true;
+          });
+          return matched ? { ...task, subtasks: nextSubtasks, updatedAt: now } : task;
+        }),
+      );
+
+      if (!apiClient || !matched) {
+        return;
+      }
+      const remoteSubtaskId = subtaskIdAliasRef.current.get(subtaskId) ?? subtaskId;
+      void apiClient.sync
+        .push({
+          mutations: [
+            {
+              mutationId: generateTaskId('mut'),
+              entityType: 'subtask',
+              entityId: remoteSubtaskId,
+              op: 'delete',
+              clientUpdatedAt: now,
+            },
+          ],
+        })
+        .catch(() => {
+          // Keep optimistic local deletion when offline.
+        });
+    },
+    [apiClient, commitTasks],
+  );
+
   const deleteTask = useCallback(
     (taskId: string) => {
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
@@ -1204,6 +1478,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     archivedTasks,
     allTasks,
     addTask,
+    addTasksBatch,
     updateTask,
     toggleTaskDone,
     updateTaskStatus,
@@ -1211,6 +1486,8 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     restoreTask,
     toggleSubtask,
     addSubtask,
+    updateSubtask,
+    deleteSubtask,
     deleteTask,
     reinsertTask,
   };

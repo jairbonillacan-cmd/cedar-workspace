@@ -45,19 +45,35 @@ export interface CreditMeterProps extends Omit<ComponentPropsWithoutRef<'div'>, 
 const LOW_CREDIT_RATIO = 0.15;
 const BYTES_PER_MIB = 1024 * 1024;
 
-const DEFAULT_LABELS: CreditMeterLabels = {
-  title: 'Uso y créditos',
-  creditsProgressLabel: 'Créditos mensuales disponibles',
-  storageProgressLabel: 'Almacenamiento utilizado',
-  planBetaFree: 'Beta gratuito',
-  planPro: 'Pro',
-  monthlyLabel: 'Créditos del mes',
-  topupLabel: 'Saldo adicional',
-  storageLabel: 'Almacenamiento',
-  lowNotice: 'Quedan pocos créditos de IA este mes',
-  depletedNotice:
-    'No quedan créditos de IA disponibles este mes. Tus notas manuales, tareas y calendario siguen funcionando sin pérdida de datos.',
-  actionLabel: 'Ver desglose',
+const DEFAULT_LABELS_BY_LOCALE: Record<SupportedLocale, CreditMeterLabels> = {
+  es: {
+    title: 'Uso y créditos',
+    creditsProgressLabel: 'Créditos mensuales disponibles',
+    storageProgressLabel: 'Almacenamiento utilizado',
+    planBetaFree: 'Beta gratuito',
+    planPro: 'Pro',
+    monthlyLabel: 'Créditos del mes',
+    topupLabel: 'Saldo adicional',
+    storageLabel: 'Almacenamiento',
+    lowNotice: 'Quedan pocos créditos de IA este mes',
+    depletedNotice:
+      'No quedan créditos de IA disponibles este mes. Tus notas manuales, tareas y calendario siguen funcionando sin pérdida de datos.',
+    actionLabel: 'Ver desglose',
+  },
+  en: {
+    title: 'Usage & credits',
+    creditsProgressLabel: 'Available monthly credits',
+    storageProgressLabel: 'Storage used',
+    planBetaFree: 'Free beta',
+    planPro: 'Pro',
+    monthlyLabel: 'Monthly credits',
+    topupLabel: 'Top-up balance',
+    storageLabel: 'Storage',
+    lowNotice: 'Running low on AI credits this month',
+    depletedNotice:
+      'No AI credits left this month. Your manual notes, tasks, and calendar keep working without losing data.',
+    actionLabel: 'View breakdown',
+  },
 };
 
 function toNonNegative(value: number): number {
@@ -107,8 +123,10 @@ export function CreditMeter({
   className,
   ...rest
 }: CreditMeterProps) {
+  const defaultLabels =
+    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
   const labels: CreditMeterLabels = {
-    ...DEFAULT_LABELS,
+    ...defaultLabels,
     ...labelOverrides,
   };
 

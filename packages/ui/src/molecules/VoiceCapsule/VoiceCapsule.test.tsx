@@ -198,5 +198,107 @@ describe('VoiceCapsule', () => {
     rerender(<VoiceCapsule state="error" locale="en" onStart={vi.fn()} />);
     expect(screen.getByRole('status')).toHaveTextContent('Could not process audio');
     expect(screen.getByRole('button', { name: 'Retry recording' })).toBeInTheDocument();
+
+    rerender(
+      <VoiceCapsule state="recorded" locale="en" durationSeconds={60} playbackSeconds={15} />,
+    );
+    expect(screen.getByRole('slider', { name: 'Playback position' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Playback speed 1x' })).toBeInTheDocument();
+  });
+
+  it('supports scrubbing the waveform via click and keyboard arrows and syncs audio.currentTime', () => {
+    const onSeek = vi.fn();
+    const { container } = render(
+      <VoiceCapsule
+        state="recorded"
+        durationSeconds={100}
+        audioUrl="blob:voice-seek-clip"
+        onSeek={onSeek}
+      />,
+    );
+
+    const audio = container.querySelector('audio');
+    expect(audio).not.toBeNull();
+
+    const slider = screen.getByRole('slider', { name: 'Posición de reproducción' });
+    expect(slider).toHaveAttribute('aria-valuemin', '0');
+    expect(slider).toHaveAttribute('aria-valuemax', '100');
+    expect(slider).toHaveAttribute('aria-valuenow', '0');
+
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      right: 300,
+      top: 0,
+      bottom: 28,
+      width: 200,
+      height: 28,
+      x: 100,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Click at 50% of the waveform -> seeks to 50s
+    fireEvent.click(slider, { clientX: 200 });
+    expect(onSeek).toHaveBeenLastCalledWith(50);
+    expect(slider).toHaveAttribute('aria-valuenow', '50');
+    expect(audio?.currentTime).toBe(50);
+
+    // ArrowRight seeks +5s -> 55s
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(onSeek).toHaveBeenLastCalledWith(55);
+    expect(slider).toHaveAttribute('aria-valuenow', '55');
+    expect(audio?.currentTime).toBe(55);
+
+    // ArrowLeft seeks -5s -> 50s
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(onSeek).toHaveBeenLastCalledWith(50);
+    expect(slider).toHaveAttribute('aria-valuenow', '50');
+    expect(audio?.currentTime).toBe(50);
+
+    // Home / End clamp to 0 and duration
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(onSeek).toHaveBeenLastCalledWith(100);
+    expect(audio?.currentTime).toBe(100);
+
+    fireEvent.keyDown(slider, { key: 'Home' });
+    expect(onSeek).toHaveBeenLastCalledWith(0);
+    expect(audio?.currentTime).toBe(0);
+  });
+
+  it('cycles playback rate pill 1x -> 1.5x -> 2x -> 1x and updates audio.playbackRate', () => {
+    const onPlaybackRateChange = vi.fn();
+    const { container } = render(
+      <VoiceCapsule
+        state="playing"
+        durationSeconds={80}
+        playbackSeconds={10}
+        audioUrl="blob:voice-rate-clip"
+        onPlaybackRateChange={onPlaybackRateChange}
+      />,
+    );
+
+    const audio = container.querySelector('audio');
+    expect(audio).not.toBeNull();
+    expect(audio?.playbackRate).toBe(1);
+
+    const rateButton = screen.getByRole('button', { name: 'Velocidad de reproducción 1x' });
+    expect(rateButton).toHaveTextContent('1x');
+
+    fireEvent.click(rateButton);
+    expect(rateButton).toHaveTextContent('1.5x');
+    expect(rateButton).toHaveAttribute('aria-label', 'Velocidad de reproducción 1.5x');
+    expect(audio?.playbackRate).toBe(1.5);
+    expect(onPlaybackRateChange).toHaveBeenLastCalledWith(1.5);
+
+    fireEvent.click(rateButton);
+    expect(rateButton).toHaveTextContent('2x');
+    expect(rateButton).toHaveAttribute('aria-label', 'Velocidad de reproducción 2x');
+    expect(audio?.playbackRate).toBe(2);
+    expect(onPlaybackRateChange).toHaveBeenLastCalledWith(2);
+
+    fireEvent.click(rateButton);
+    expect(rateButton).toHaveTextContent('1x');
+    expect(audio?.playbackRate).toBe(1);
+    expect(onPlaybackRateChange).toHaveBeenLastCalledWith(1);
   });
 });

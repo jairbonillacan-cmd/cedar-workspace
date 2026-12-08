@@ -1520,4 +1520,84 @@ describe('In-Mind module, Anti-Spam Notification Engine, Web Push VAPID, and Use
     ).json()) as ListNotificationsResult;
     expect(aNotifsAfter.unreadCount).toBe(1);
   });
+
+  it('delivers notifications + recurring in-mind nudge atomically in one d1.batch and uses /tasks?view=in_mind&nudge= deep links', async () => {
+    const h = createHarness(openDbs, { initialNow: new Date('2026-12-04T15:00:00.000Z') });
+    await seedUser(h.d1, 'user-atomic', 'atomic@cedar.local');
+
+    const createRes = await h.request('/v1/in-mind', {
+      method: 'POST',
+      userId: 'user-atomic',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Revisar seguro médico',
+        context: 'Comparar coberturas',
+        nudgeIntervalDays: 3,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const item = InMindItemSchema.parse(await createRes.json());
+
+    // Spy on d1.batch to verify notification insert + in_mind update + next job + status='sent' happen in ONE atomic batch
+    const batchSpy = vi.spyOn(h.d1, 'batch');
+    const dueTime = new Date('2026-12-07T15:05:00.000Z');
+    const res = await processDueJobsForUser(h.env, 'user-atomic', dueTime);
+    expect(res.processed).toBe(1);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0]?.[0]?.length).toBeGreaterThanOrEqual(5);
+
+    // Verify inbox notification deep link uses /tasks?view=in_mind&nudge=<id>
+    const inboxRes = await h.request('/v1/notifications', {
+      method: 'GET',
+      userId: 'user-atomic',
+    });
+    const inbox = (await inboxRes.json()) as ListNotificationsResult;
+    expect(inbox.items).toHaveLength(1);
+    expect(inbox.items[0]?.deepLink).toBe(
+      `/tasks?view=in_mind&nudge=${encodeURIComponent(item.id)}`,
+    );
+
+    // Verify next recurring job payload also uses /tasks?view=in_mind&nudge=<id>
+    const nextJob = await h.d1
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE user_id = ? AND entity_id = ? AND status = 'pending'
+         LIMIT 1`,
+      )
+      .bind('user-atomic', item.id)
+      .first<{ payload_json: string | null }>();
+    const parsedNextPayload = JSON.parse(nextJob?.payload_json ?? '{}') as { deepLink?: string };
+    expect(parsedNextPayload.deepLink).toBe(
+      `/tasks?view=in_mind&nudge=${encodeURIComponent(item.id)}`,
+    );
+
+    // Re-running at the same timestamp produces 0 duplicate deliveries
+    const secondRun = await processDueJobsForUser(h.env, 'user-atomic', dueTime);
+    expect(secondRun.processed).toBe(0);
+
+    // If d1.batch fails mid-delivery, job stays 'pending' and zero notifications are created
+    await h.d1
+      .prepare(
+        `INSERT INTO notification_jobs (
+           id, user_id, kind, entity_type, entity_id,
+           scheduled_for_utc, status, attempt_count, payload_json, created_at, updated_at
+         ) VALUES (
+           'job-fail-atomic', 'user-atomic', 'exact', 'task', 'task-x',
+           '2026-12-07T15:00:00.000Z', 'pending', 0, '{"title":"Fallo atómico"}',
+           '2026-12-07T14:00:00.000Z', '2026-12-07T14:00:00.000Z'
+         )`,
+      )
+      .run();
+
+    batchSpy.mockRejectedValueOnce(new Error('Simulated D1 batch failure'));
+    await expect(processDueJobsForUser(h.env, 'user-atomic', dueTime)).rejects.toThrow(
+      'Simulated D1 batch failure',
+    );
+
+    const failedJobStatus = await h.d1
+      .prepare('SELECT status FROM notification_jobs WHERE id = ?')
+      .bind('job-fail-atomic')
+      .first<{ status: string }>();
+    expect(failedJobStatus?.status).toBe('pending');
+  });
 });

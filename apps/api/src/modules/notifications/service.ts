@@ -623,8 +623,8 @@ function buildNotificationContent(
       payload.deepLink !== undefined
         ? payload.deepLink
         : job.entity_id
-          ? `/inbox?nudge=${encodeURIComponent(job.entity_id)}`
-          : '/inbox';
+          ? `/tasks?view=in_mind&nudge=${encodeURIComponent(job.entity_id)}`
+          : '/tasks?view=in_mind';
 
     return { title, body, deepLink };
   }
@@ -651,23 +651,6 @@ function buildNotificationContent(
           ? '/calendar'
           : '/tasks',
   };
-}
-
-function prepareBumpSyncCursor(
-  d1: D1Database,
-  userId: string,
-  nowIso: string,
-): D1PreparedStatement {
-  return d1
-    .prepare(
-      `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
-       VALUES (?, 1, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         current_seq = user_sync_cursors.current_seq + 1,
-         updated_at = excluded.updated_at
-       RETURNING current_seq`,
-    )
-    .bind(userId, nowIso);
 }
 
 /**
@@ -870,24 +853,6 @@ export async function processDueJobsForUser(
         continue;
       }
 
-      // Atomically claim the job before delivering so concurrent alarm/cron runs never duplicate.
-      const claimed = await d1
-        .prepare(
-          `UPDATE notification_jobs
-           SET status = 'sent',
-               attempt_count = attempt_count + 1,
-               sent_at = ?,
-               updated_at = ?
-           WHERE id = ? AND user_id = ? AND status = 'pending'
-           RETURNING id`,
-        )
-        .bind(nowIso, nowIso, job.id, userId)
-        .first<{ id: string }>();
-
-      if (!claimed) {
-        continue;
-      }
-
       const nextNudgeCount = inMindItem ? Number(inMindItem.nudge_count) + 1 : 0;
       const nextIgnoredCount = inMindItem ? Number(inMindItem.ignored_nudge_count) + 1 : 0;
       const content = buildNotificationContent(
@@ -904,7 +869,12 @@ export async function processDueJobsForUser(
             `INSERT INTO notifications (
                id, user_id, kind, entity_type, entity_id,
                title, body, deep_link, read_at, dismissed_at, created_at, deleted_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`,
+             )
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL
+             WHERE EXISTS (
+               SELECT 1 FROM notification_jobs
+               WHERE id = ? AND user_id = ? AND status = 'pending'
+             )`,
           )
           .bind(
             notificationId,
@@ -916,10 +886,13 @@ export async function processDueJobsForUser(
             content.body,
             content.deepLink,
             nowIso,
+            job.id,
+            userId,
           ),
       ];
 
-      if (job.kind === 'in_mind_nudge' && inMindItem) {
+      const isInMindRecurring = job.kind === 'in_mind_nudge' && inMindItem !== null;
+      if (isInMindRecurring && inMindItem) {
         const nextIntervalDays = computeNextBackoffDays(
           Number(inMindItem.nudge_interval_days),
           nextIgnoredCount,
@@ -937,11 +910,23 @@ export async function processDueJobsForUser(
         const nextPayloadJson = JSON.stringify({
           title: inMindItem.title,
           body: inMindItem.context ?? '',
-          deepLink: `/inbox?nudge=${encodeURIComponent(inMindItem.id)}`,
+          deepLink: `/tasks?view=in_mind&nudge=${encodeURIComponent(inMindItem.id)}`,
         });
 
         deliveryStatements.push(
-          prepareBumpSyncCursor(d1, userId, nowIso),
+          d1
+            .prepare(
+              `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+               SELECT ?, 1, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM notification_jobs
+                 WHERE id = ? AND user_id = ? AND status = 'pending'
+               )
+               ON CONFLICT(user_id) DO UPDATE SET
+                 current_seq = user_sync_cursors.current_seq + 1,
+                 updated_at = excluded.updated_at`,
+            )
+            .bind(userId, nowIso, job.id, userId),
           d1
             .prepare(
               `UPDATE in_mind_items
@@ -953,7 +938,13 @@ export async function processDueJobsForUser(
                    version = version + 1,
                    sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
                    updated_at = ?
-               WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+               WHERE id = ?
+                 AND user_id = ?
+                 AND deleted_at IS NULL
+                 AND EXISTS (
+                   SELECT 1 FROM notification_jobs
+                   WHERE id = ? AND user_id = ? AND status = 'pending'
+                 )`,
             )
             .bind(
               nextStatus,
@@ -965,6 +956,8 @@ export async function processDueJobsForUser(
               nowIso,
               inMindItem.id,
               userId,
+              job.id,
+              userId,
             ),
           d1
             .prepare(
@@ -972,15 +965,52 @@ export async function processDueJobsForUser(
                  id, user_id, kind, entity_type, entity_id,
                  scheduled_for_utc, status, attempt_count, payload_json,
                  last_error, sent_at, created_at, updated_at
-               ) VALUES (?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?)`,
+               )
+               SELECT ?, ?, 'in_mind_nudge', 'in_mind', ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM notification_jobs
+                 WHERE id = ? AND user_id = ? AND status = 'pending'
+               )`,
             )
-            .bind(nextJobId, userId, inMindItem.id, nextNudgeIso, nextPayloadJson, nowIso, nowIso),
+            .bind(
+              nextJobId,
+              userId,
+              inMindItem.id,
+              nextNudgeIso,
+              nextPayloadJson,
+              nowIso,
+              nowIso,
+              job.id,
+              userId,
+            ),
         );
-
-        nudgesDeliveredToday += 1;
       }
 
-      await d1.batch(deliveryStatements);
+      const claimStatementIndex = deliveryStatements.length;
+      deliveryStatements.push(
+        d1
+          .prepare(
+            `UPDATE notification_jobs
+             SET status = 'sent',
+                 attempt_count = attempt_count + 1,
+                 sent_at = ?,
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND status = 'pending'
+             RETURNING id`,
+          )
+          .bind(nowIso, nowIso, job.id, userId),
+      );
+
+      // Atomically claim the job, insert the inbox notification, and schedule the next recurring nudge in one D1 batch.
+      const batchResults = await d1.batch(deliveryStatements);
+      const claimed = batchResults[claimStatementIndex]?.results[0] as { id: string } | undefined;
+      if (!claimed) {
+        continue;
+      }
+
+      if (isInMindRecurring) {
+        nudgesDeliveredToday += 1;
+      }
 
       // Push live WebSocket notification hint via UserHubDO (best-effort).
       if (deps.notifyLive) {

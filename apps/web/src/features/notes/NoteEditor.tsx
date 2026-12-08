@@ -6,6 +6,7 @@ import {
   type AttachmentCardLabels,
   Badge,
   type BadgeTone,
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -20,12 +21,16 @@ import {
   cn,
 } from '@cedar/ui';
 import Placeholder from '@tiptap/extension-placeholder';
-import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
+import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   Bold,
   ChevronDown,
+  Copy,
+  FilePlus2,
   FileText,
   Heading1,
   Heading2,
@@ -35,19 +40,26 @@ import {
   List,
   ListOrdered,
   Mic,
+  Pin,
+  PinOff,
   Plus,
   Quote,
+  Redo2,
   Sparkles,
   Strikethrough,
   Trash2,
   Type,
   Underline as UnderlineIcon,
+  Undo2,
+  Upload,
 } from 'lucide-react';
 import {
   type ChangeEvent,
   type ClipboardEvent,
+  type DragEvent,
   type MouseEvent,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -98,6 +110,10 @@ import {
 export interface NoteEditorNotice {
   readonly title: string;
   readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
+  readonly action?: {
+    readonly label: string;
+    readonly onClick: () => void;
+  };
 }
 
 export interface NoteEditorProps {
@@ -114,6 +130,7 @@ export interface NoteEditorProps {
   readonly linkedQuoteItems?: readonly LinkedSourceQuoteItem[];
   readonly isSubmittingCaretFeedback?: boolean;
   readonly notesSwitcher?: ReactNode;
+  readonly mobileTasksTrigger?: ReactNode;
   readonly voiceRecorderOptions?: Partial<UseVoiceRecorderOptions>;
   readonly onCreateNote: (options?: CreateNoteOptions) => Note;
   readonly onUpdateNote: (
@@ -127,6 +144,8 @@ export interface NoteEditorProps {
   readonly onHoverLinkedItem?: (item: LinkedSourceQuoteItem | null) => void;
   readonly onClickLinkedItem?: (item: LinkedSourceQuoteItem) => void;
   readonly onSubmitCaretFeedback?: (instruction: string) => Promise<void> | void;
+  readonly onTogglePinNote?: (noteId: string, pinned: boolean) => void;
+  readonly onToggleArchiveNote?: (noteId: string, archived: boolean) => void;
   readonly onDeleteNote: (noteId: string) => void;
   readonly onAttachVoice: (noteId: string, recording: VoiceRecordingResult) => Promise<void>;
   readonly onAttachImages: (noteId: string, files: readonly File[] | FileList) => Promise<void>;
@@ -137,6 +156,22 @@ export interface NoteEditorProps {
   ) => WorkspaceTaskItem | null | undefined;
   readonly onVoiceLimitWarning?: () => void;
   readonly onNotify?: (notice: NoteEditorNotice) => void;
+}
+
+const EDITOR_SERIALIZE_DEBOUNCE_MS = 140;
+
+const shortDateFormatters: Partial<Record<'es' | 'en', Intl.DateTimeFormat>> = {};
+
+function getShortDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
+  let formatter = shortDateFormatters[locale];
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
+      day: 'numeric',
+      month: 'short',
+    });
+    shortDateFormatters[locale] = formatter;
+  }
+  return formatter;
 }
 
 type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
@@ -155,6 +190,8 @@ interface EditorToolbarState {
   readonly strike: boolean;
   readonly bulletList: boolean;
   readonly orderedList: boolean;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
 }
 
 const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
@@ -165,6 +202,8 @@ const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
   strike: false,
   bulletList: false,
   orderedList: false,
+  canUndo: false,
+  canRedo: false,
 };
 
 const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>> = {
@@ -178,6 +217,8 @@ const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>
     pausePlayback: 'Pausar reproducción',
     discardRecording: 'Descartar grabación',
     retryRecording: 'Reintentar grabación',
+    seekLabel: 'Posición de reproducción',
+    playbackRateLabel: (rate) => `Velocidad ${rate}x`,
     idleLabel: 'Nota de voz',
     recordingStatus: 'Grabando',
     pausedStatus: 'En pausa',
@@ -198,6 +239,8 @@ const VOICE_CAPSULE_LABELS: Readonly<Record<SupportedLocale, VoiceCapsuleLabels>
     pausePlayback: 'Pause playback',
     discardRecording: 'Discard recording',
     retryRecording: 'Retry recording',
+    seekLabel: 'Playback position',
+    playbackRateLabel: (rate) => `Playback speed ${rate}x`,
     idleLabel: 'Voice note',
     recordingStatus: 'Recording',
     pausedStatus: 'Paused',
@@ -350,12 +393,7 @@ function formatQuickTaskDue(
   } else if (dateIso === tomorrowIso) {
     dueLabel = locale === 'en' ? 'Tomorrow' : 'Mañana';
   } else {
-    dueLabel = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-MX', {
-      day: 'numeric',
-      month: 'short',
-    })
-      .format(date)
-      .replace(/\.$/, '');
+    dueLabel = getShortDateFormatter(locale).format(date).replace(/\.$/, '');
   }
 
   const hours = date.getHours();
@@ -366,6 +404,14 @@ function formatQuickTaskDue(
       : `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 
   return { dueLabel, dueTime };
+}
+
+function hasDraggedFiles(event: DragEvent<HTMLElement>): boolean {
+  const types = event.dataTransfer?.types;
+  if (!types) {
+    return false;
+  }
+  return Array.from(types).includes('Files');
 }
 
 function computeDomSelectionRect(editorDom: HTMLElement): SelectionAnchorRect | null {
@@ -396,7 +442,7 @@ function computeDomSelectionRect(editorDom: HTMLElement): SelectionAnchorRect | 
   return null;
 }
 
-export function NoteEditor({
+export const NoteEditor = memo(function NoteEditor({
   note,
   attachments,
   syncSnapshot,
@@ -410,6 +456,7 @@ export function NoteEditor({
   linkedQuoteItems = [],
   isSubmittingCaretFeedback = false,
   notesSwitcher,
+  mobileTasksTrigger,
   voiceRecorderOptions,
   onCreateNote,
   onUpdateNote,
@@ -419,6 +466,8 @@ export function NoteEditor({
   onHoverLinkedItem,
   onClickLinkedItem,
   onSubmitCaretFeedback,
+  onTogglePinNote,
+  onToggleArchiveNote,
   onDeleteNote,
   onAttachVoice,
   onAttachImages,
@@ -500,6 +549,17 @@ export function NoteEditor({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [playbackSeconds, setPlaybackSeconds] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<WorkspaceAttachment | null>(null);
+  const [previewImageError, setPreviewImageError] = useState(false);
+  const [conflictDialogOpen, setConflictDialogOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const lastRecordedVoiceRef = useRef<{
+    readonly noteId: string;
+    readonly recording: VoiceRecordingResult;
+  } | null>(null);
+  const recentAttachedFilesRef = useRef<
+    Map<string, { readonly kind: 'image' | 'pdf'; readonly file: File }>
+  >(new Map());
   const [selectionState, setSelectionState] = useState<{
     readonly text: string;
     readonly anchorRect: SelectionAnchorRect | null;
@@ -510,7 +570,6 @@ export function NoteEditor({
   const [selectionStatusMessage, setSelectionStatusMessage] = useState<string | null>(null);
 
   const pendingQuickActionRef = useRef<SelectionQuickActionType | null>(null);
-  pendingQuickActionRef.current = pendingQuickAction;
   const selectionStateRef = useRef(selectionState);
   selectionStateRef.current = selectionState;
   const scrollSyncRafRef = useRef<number | null>(null);
@@ -524,6 +583,10 @@ export function NoteEditor({
     noteId: note?.id ?? null,
     markdown: composeInitialNoteMarkdown(note),
   });
+  const editorRef = useRef<Editor | null>(null);
+  const pendingSerializeTimerRef = useRef<number | null>(null);
+  const pendingSerializeNoteIdRef = useRef<string | null>(null);
+  const hasPendingSerializeRef = useRef(false);
 
   const copy = useMemo(
     () =>
@@ -531,6 +594,7 @@ export function NoteEditor({
         ? {
             toolbarLabel: 'Note formatting and capture',
             formatGroupLabel: 'Text formatting',
+            historyGroupLabel: 'History',
             captureGroupLabel: 'Attachments and voice',
             blockMenuLabel: 'Block format',
             blockLabels: {
@@ -540,12 +604,18 @@ export function NoteEditor({
               h3: 'Subheading',
               quote: 'Quote',
             } as const,
+            undoEdit: 'Undo edit',
+            redoEdit: 'Redo edit',
             bold: 'Bold',
             italic: 'Italic',
             underline: 'Underline',
             strike: 'Strikethrough',
             bulletList: 'Bullet list',
             numberedList: 'Numbered list',
+            pinNote: 'Pin note',
+            unpinNote: 'Unpin note',
+            archiveNote: 'Archive note',
+            unarchiveNote: 'Unarchive note',
             bodyPlaceholder: 'Start writing…',
             aiShortLabel: 'AI',
             quotaBannerText: 'No credits available — your note was saved',
@@ -556,10 +626,28 @@ export function NoteEditor({
             transcriptHeading: 'Transcript',
             openExternalLabel: 'Open document',
             linkedQuoteLabel: 'Linked passage',
+            dropFilesHint: 'Drop images or a PDF to attach',
+            unsupportedDropWarning: 'Only PNG, JPEG, WebP images and PDF files are supported',
+            viewConflictCopy: 'View copy',
+            conflictDialogTitle: 'Conflict backup copy',
+            conflictDialogDesc:
+              'A simultaneous edit was preserved so you can copy or append anything missing.',
+            copyConflictAction: 'Copy to clipboard',
+            appendConflictAction: 'Append to end of note',
+            dismissConflictAction: 'Dismiss notice',
+            conflictCopiedNotice: 'Conflict copy copied to clipboard',
+            conflictAppendedNotice: 'Conflict copy appended to note',
+            conflictDismissedNotice: 'Conflict notice dismissed',
+            voiceDiscardedNotice: 'Voice recording removed',
+            recordingCancelledNotice: 'Recording discarded',
+            attachmentRemovedNotice: (name: string) => `Removed ${name}`,
+            imagePreviewErrorTitle: 'Could not load image preview',
+            imagePreviewRetry: 'Retry',
           }
         : {
             toolbarLabel: 'Formato y captura de nota',
             formatGroupLabel: 'Formato de texto',
+            historyGroupLabel: 'Historial',
             captureGroupLabel: 'Adjuntos y voz',
             blockMenuLabel: 'Formato de bloque',
             blockLabels: {
@@ -569,12 +657,18 @@ export function NoteEditor({
               h3: 'Subencabezado',
               quote: 'Cita',
             } as const,
+            undoEdit: 'Deshacer edición',
+            redoEdit: 'Rehacer edición',
             bold: 'Negrita',
             italic: 'Cursiva',
             underline: 'Subrayado',
             strike: 'Tachado',
             bulletList: 'Lista con viñetas',
             numberedList: 'Lista numerada',
+            pinNote: 'Fijar nota',
+            unpinNote: 'Desfijar nota',
+            archiveNote: 'Archivar nota',
+            unarchiveNote: 'Restaurar nota',
             bodyPlaceholder: 'Empieza a escribir…',
             aiShortLabel: 'IA',
             quotaBannerText: 'Sin créditos disponibles — tu nota se guardó',
@@ -586,6 +680,23 @@ export function NoteEditor({
             transcriptHeading: 'Transcripción',
             openExternalLabel: 'Abrir documento',
             linkedQuoteLabel: 'Fragmento vinculado',
+            dropFilesHint: 'Suelta imágenes o un PDF para adjuntar',
+            unsupportedDropWarning: 'Solo se admiten imágenes PNG, JPEG, WebP y archivos PDF',
+            viewConflictCopy: 'Ver copia',
+            conflictDialogTitle: 'Copia de respaldo por conflicto',
+            conflictDialogDesc:
+              'Se conservó una edición simultánea para que puedas copiarla o integrarla sin perder nada.',
+            copyConflictAction: 'Copiar al portapapeles',
+            appendConflictAction: 'Agregar al final de la nota',
+            dismissConflictAction: 'Descartar aviso',
+            conflictCopiedNotice: 'Copia guardada en el portapapeles',
+            conflictAppendedNotice: 'Copia agregada al final de la nota',
+            conflictDismissedNotice: 'Aviso de conflicto descartado',
+            voiceDiscardedNotice: 'Nota de voz eliminada',
+            recordingCancelledNotice: 'Grabación descartada',
+            attachmentRemovedNotice: (name: string) => `Se eliminó ${name}`,
+            imagePreviewErrorTitle: 'No se pudo cargar la vista previa de la imagen',
+            imagePreviewRetry: 'Reintentar',
           },
     [locale],
   );
@@ -593,23 +704,67 @@ export function NoteEditor({
   const placeholderRef = useRef(copy.bodyPlaceholder);
   placeholderRef.current = copy.bodyPlaceholder;
 
-  const commitMarkdownValue = useCallback(
-    (nextMarkdown: string) => {
+  const commitMarkdownForNote = useCallback(
+    (targetNoteId: string | null, nextMarkdown: string) => {
       const derivedTitle = deriveNoteTitle(nextMarkdown);
-      if (!noteIdRef.current) {
+      if (!targetNoteId) {
         const created = onCreateNote({ title: derivedTitle, body: nextMarkdown });
         noteIdRef.current = created.id;
         lastEmittedRef.current = { noteId: created.id, markdown: nextMarkdown };
         return;
       }
-      lastEmittedRef.current = { noteId: noteIdRef.current, markdown: nextMarkdown };
-      onUpdateNote(noteIdRef.current, { title: derivedTitle, body: nextMarkdown });
+      if (targetNoteId === noteIdRef.current) {
+        lastEmittedRef.current = { noteId: targetNoteId, markdown: nextMarkdown };
+      }
+      onUpdateNote(targetNoteId, { title: derivedTitle, body: nextMarkdown });
     },
     [onCreateNote, onUpdateNote],
   );
 
-  const commitMarkdownRef = useRef(commitMarkdownValue);
-  commitMarkdownRef.current = commitMarkdownValue;
+  const commitMarkdownRef = useRef(commitMarkdownForNote);
+  commitMarkdownRef.current = commitMarkdownForNote;
+
+  const flushPendingSerialization = useCallback((instance?: Editor | null) => {
+    if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(pendingSerializeTimerRef.current);
+      pendingSerializeTimerRef.current = null;
+    }
+    if (!hasPendingSerializeRef.current) {
+      return;
+    }
+    hasPendingSerializeRef.current = false;
+    const activeEditor = instance ?? editorRef.current;
+    const targetNoteId = pendingSerializeNoteIdRef.current;
+    pendingSerializeNoteIdRef.current = null;
+    if (!activeEditor || activeEditor.isDestroyed) {
+      return;
+    }
+    const nextMarkdown = editorJsonToMarkdown(activeEditor.getJSON());
+    commitMarkdownRef.current(targetNoteId, nextMarkdown);
+  }, []);
+
+  const flushPendingSerializationRef = useRef(flushPendingSerialization);
+  flushPendingSerializationRef.current = flushPendingSerialization;
+
+  const scheduleSerialization = useCallback((instance: Editor) => {
+    hasPendingSerializeRef.current = true;
+    pendingSerializeNoteIdRef.current = noteIdRef.current;
+    if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(pendingSerializeTimerRef.current);
+      pendingSerializeTimerRef.current = null;
+    }
+    if (typeof window === 'undefined') {
+      flushPendingSerializationRef.current(instance);
+      return;
+    }
+    pendingSerializeTimerRef.current = window.setTimeout(() => {
+      pendingSerializeTimerRef.current = null;
+      flushPendingSerializationRef.current(instance);
+    }, EDITOR_SERIALIZE_DEBOUNCE_MS);
+  }, []);
+
+  const scheduleSerializationRef = useRef(scheduleSerialization);
+  scheduleSerializationRef.current = scheduleSerialization;
 
   const onFlushNoteSaveRef = useRef(onFlushNoteSave);
   onFlushNoteSaveRef.current = onFlushNoteSave;
@@ -656,13 +811,13 @@ export function NoteEditor({
         },
       },
       onUpdate({ editor: instance }) {
-        const nextMarkdown = editorJsonToMarkdown(instance.getJSON());
-        commitMarkdownRef.current(nextMarkdown);
+        scheduleSerializationRef.current(instance);
       },
       onSelectionUpdate() {
         syncSelectionRef.current();
       },
-      onBlur() {
+      onBlur({ editor: instance }) {
+        flushPendingSerializationRef.current(instance);
         if (noteIdRef.current) {
           void onFlushNoteSaveRef.current(noteIdRef.current);
         }
@@ -671,6 +826,14 @@ export function NoteEditor({
     },
     [],
   );
+
+  editorRef.current = editor;
+
+  useEffect(() => {
+    return () => {
+      flushPendingSerializationRef.current();
+    };
+  }, []);
 
   // Refresh ProseMirror inline source-quote decorations only when linked quotes or lit state change.
   // Defer cosmetic re-wrapping while the user has an active text selection / AiSelectionBar open
@@ -745,8 +908,16 @@ export function NoteEditor({
       return;
     }
 
-    const editorDom = editor.view.dom as HTMLElement;
     const { from, to, empty } = editor.state.selection;
+    const domSel =
+      typeof window !== 'undefined' && typeof window.getSelection === 'function'
+        ? window.getSelection()
+        : null;
+    if (empty && selectionStateRef.current === null && (!domSel || domSel.isCollapsed)) {
+      return;
+    }
+
+    const editorDom = editor.view.dom as HTMLElement;
     let selectedText = '';
     let anchorRect: SelectionAnchorRect | null = null;
 
@@ -773,18 +944,15 @@ export function NoteEditor({
           // Ignore coordsAtPos failures when layout boxes are unavailable.
         }
       }
-    } else if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
-      const domSel = window.getSelection();
-      if (domSel && !domSel.isCollapsed && domSel.rangeCount > 0) {
-        try {
-          const range = domSel.getRangeAt(0);
-          if (editorDom.contains(range.commonAncestorContainer)) {
-            selectedText = domSel.toString().trim();
-            anchorRect = computeDomSelectionRect(editorDom);
-          }
-        } catch {
-          // Ignore range access errors.
+    } else if (domSel && !domSel.isCollapsed && domSel.rangeCount > 0) {
+      try {
+        const range = domSel.getRangeAt(0);
+        if (editorDom.contains(range.commonAncestorContainer)) {
+          selectedText = domSel.toString().trim();
+          anchorRect = computeDomSelectionRect(editorDom);
         }
+      } catch {
+        // Ignore range access errors.
       }
     }
 
@@ -860,6 +1028,14 @@ export function NoteEditor({
       return undefined;
     }
     const handleSelectionChange = () => {
+      if (
+        selectionStateRef.current === null &&
+        typeof window !== 'undefined' &&
+        typeof window.getSelection === 'function' &&
+        (window.getSelection()?.isCollapsed ?? true)
+      ) {
+        return;
+      }
       syncEditorSelection();
     };
     document.addEventListener('selectionchange', handleSelectionChange);
@@ -878,6 +1054,11 @@ export function NoteEditor({
   useEffect(() => {
     if (!editor || editor.isDestroyed) {
       return;
+    }
+
+    // Flush unsaved edits belonging to the previous note BEFORE switching TipTap's content
+    if (hasPendingSerializeRef.current && pendingSerializeNoteIdRef.current !== currentNoteId) {
+      flushPendingSerializationRef.current(editor);
     }
 
     const last = lastEmittedRef.current;
@@ -923,6 +1104,8 @@ export function NoteEditor({
           strike: activeEditor.isActive('strike'),
           bulletList: activeEditor.isActive('bulletList'),
           orderedList: activeEditor.isActive('orderedList'),
+          canUndo: activeEditor.can().undo(),
+          canRedo: activeEditor.can().redo(),
         };
       },
     }) ?? DEFAULT_TOOLBAR_STATE;
@@ -962,6 +1145,7 @@ export function NoteEditor({
 
   const ensureNoteId = useCallback(
     (initial?: CreateNoteOptions): string => {
+      flushPendingSerialization();
       if (noteIdRef.current) {
         return noteIdRef.current;
       }
@@ -969,12 +1153,35 @@ export function NoteEditor({
       noteIdRef.current = created.id;
       return created.id;
     },
-    [onCreateNote],
+    [flushPendingSerialization, onCreateNote],
+  );
+
+  const rememberRecentFiles = useCallback(
+    (noteId: string, kind: 'image' | 'pdf', files: readonly File[]) => {
+      const store = recentAttachedFilesRef.current;
+      for (const file of files) {
+        const key = `${noteId}:${file.name.toLowerCase()}`;
+        store.set(key, { kind, file });
+        if (kind === 'image') {
+          const webpKey = `${noteId}:${file.name.replace(/\.[^/.]+$/, '.webp').toLowerCase()}`;
+          store.set(webpKey, { kind, file });
+        }
+      }
+      while (store.size > 12) {
+        const firstKey = store.keys().next().value;
+        if (firstKey === undefined) {
+          break;
+        }
+        store.delete(firstKey);
+      }
+    },
+    [],
   );
 
   const handleRecordingComplete = useCallback(
     (recording: VoiceRecordingResult) => {
       const targetNoteId = ensureNoteId();
+      lastRecordedVoiceRef.current = { noteId: targetNoteId, recording };
       void onAttachVoice(targetNoteId, recording);
     },
     [ensureNoteId, onAttachVoice],
@@ -1019,8 +1226,12 @@ export function NoteEditor({
         setPlaybackSeconds(0);
         setActiveAudioId(null);
         setPreviewAttachment(null);
+        setPreviewImageError(false);
+        setConflictDialogOpen(false);
         setSelectionState(null);
         setSelectionStatusMessage(null);
+        dragDepthRef.current = 0;
+        setIsDragOver(false);
         if (voiceStatus === 'recording' || voiceStatus === 'paused') {
           discardVoice();
         }
@@ -1028,6 +1239,57 @@ export function NoteEditor({
       }
     }
   }, [currentNoteId, discardVoice, voiceStatus]);
+
+  // Progressive IntersectionObserver fallback for toolbar horizontal scroll-fade hints
+  // when CSS scroll-driven animations (`animation-timeline: scroll()`) are unavailable.
+  useEffect(() => {
+    const scroller = toolbarRef.current;
+    if (
+      !scroller ||
+      typeof window === 'undefined' ||
+      typeof IntersectionObserver !== 'function' ||
+      (typeof CSS !== 'undefined' &&
+        typeof CSS.supports === 'function' &&
+        CSS.supports('animation-timeline', 'scroll()'))
+    ) {
+      return undefined;
+    }
+
+    const firstChild = scroller.firstElementChild;
+    const lastChild = scroller.lastElementChild;
+    if (!firstChild || !lastChild) {
+      return undefined;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === firstChild) {
+            scroller.classList.toggle(
+              'cedar-note-toolbar__start--more-start',
+              entry.intersectionRatio < 1,
+            );
+          } else if (entry.target === lastChild) {
+            scroller.classList.toggle(
+              'cedar-note-toolbar__start--more-end',
+              entry.intersectionRatio < 1,
+            );
+          }
+        }
+      },
+      { root: scroller, threshold: 1, rootMargin: '1px' },
+    );
+
+    observer.observe(firstChild);
+    observer.observe(lastChild);
+    return () => {
+      observer.disconnect();
+      scroller.classList.remove(
+        'cedar-note-toolbar__start--more-start',
+        'cedar-note-toolbar__start--more-end',
+      );
+    };
+  }, []);
 
   // Immediate 0ms focus when triggered via keyboard shortcut `N` or "Nueva nota"
   useLayoutEffect(() => {
@@ -1234,11 +1496,12 @@ export function NoteEditor({
       if (files && files.length > 0) {
         const picked = Array.from(files);
         const targetId = ensureNoteId();
+        rememberRecentFiles(targetId, 'image', picked);
         void onAttachImages(targetId, picked);
       }
       event.currentTarget.value = '';
     },
-    [ensureNoteId, onAttachImages],
+    [ensureNoteId, onAttachImages, rememberRecentFiles],
   );
 
   const handlePdfFileChange = useCallback(
@@ -1246,11 +1509,12 @@ export function NoteEditor({
       const file = event.currentTarget.files?.[0];
       if (file) {
         const targetId = ensureNoteId();
+        rememberRecentFiles(targetId, 'pdf', [file]);
         void onAttachPdf(targetId, file);
       }
       event.currentTarget.value = '';
     },
-    [ensureNoteId, onAttachPdf],
+    [ensureNoteId, onAttachPdf, rememberRecentFiles],
   );
 
   const handlePaste = useCallback(
@@ -1260,11 +1524,226 @@ export function NoteEditor({
       if (imageFiles.length > 0) {
         event.preventDefault();
         const targetId = ensureNoteId();
+        rememberRecentFiles(targetId, 'image', imageFiles);
         void onAttachImages(targetId, imageFiles);
       }
     },
-    [ensureNoteId, onAttachImages],
+    [ensureNoteId, onAttachImages, rememberRecentFiles],
   );
+
+  const handleCanvasDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  }, []);
+
+  const handleCanvasDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    setIsDragOver(true);
+  }, []);
+
+  const handleCanvasDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event) && dragDepthRef.current === 0) {
+      return;
+    }
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleCanvasDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+      if (droppedFiles.length === 0) {
+        return;
+      }
+      event.preventDefault();
+
+      const imageFiles = droppedFiles.filter((file) => file.type.startsWith('image/'));
+      const pdfFiles = droppedFiles.filter(
+        (file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
+      );
+
+      if (imageFiles.length === 0 && pdfFiles.length === 0) {
+        onNotify?.({
+          tone: 'warning',
+          title: copy.unsupportedDropWarning,
+        });
+        return;
+      }
+
+      const targetId = ensureNoteId();
+      if (imageFiles.length > 0) {
+        rememberRecentFiles(targetId, 'image', imageFiles);
+        void onAttachImages(targetId, imageFiles);
+      }
+      if (pdfFiles[0]) {
+        rememberRecentFiles(targetId, 'pdf', [pdfFiles[0]]);
+        void onAttachPdf(targetId, pdfFiles[0]);
+      }
+    },
+    [
+      copy.unsupportedDropWarning,
+      ensureNoteId,
+      onAttachImages,
+      onAttachPdf,
+      onNotify,
+      rememberRecentFiles,
+    ],
+  );
+
+  const handleRemoveAttachmentWithUndo = useCallback(
+    (attachment: WorkspaceAttachment) => {
+      if (!note) {
+        return;
+      }
+      const targetNoteId = note.id;
+      if (activeAudioAttachment?.id === attachment.id) {
+        safePauseAudio(audioRef.current, true);
+        setIsPlayingAudio(false);
+        setPlaybackSeconds(0);
+      }
+      void onRemoveAttachment(targetNoteId, attachment.id);
+
+      if (attachment.kind === 'audio') {
+        const snapshot = lastRecordedVoiceRef.current;
+        if (snapshot && snapshot.noteId === targetNoteId) {
+          onNotify?.({
+            tone: 'neutral',
+            title: copy.voiceDiscardedNotice,
+            action: {
+              label: t('notes.undo'),
+              onClick: () => {
+                setVoicePanelOpen(true);
+                void onAttachVoice(snapshot.noteId, snapshot.recording);
+              },
+            },
+          });
+          return;
+        }
+        onNotify?.({
+          tone: 'neutral',
+          title: copy.voiceDiscardedNotice,
+        });
+        return;
+      }
+
+      const fileKey = `${targetNoteId}:${attachment.fileName.toLowerCase()}`;
+      const cached = recentAttachedFilesRef.current.get(fileKey);
+      if (cached) {
+        onNotify?.({
+          tone: 'neutral',
+          title: copy.attachmentRemovedNotice(attachment.fileName),
+          action: {
+            label: t('notes.undo'),
+            onClick: () => {
+              if (cached.kind === 'image') {
+                void onAttachImages(targetNoteId, [cached.file]);
+              } else {
+                void onAttachPdf(targetNoteId, cached.file);
+              }
+            },
+          },
+        });
+        return;
+      }
+
+      onNotify?.({
+        tone: 'neutral',
+        title: copy.attachmentRemovedNotice(attachment.fileName),
+      });
+    },
+    [
+      activeAudioAttachment?.id,
+      copy,
+      note,
+      onAttachImages,
+      onAttachPdf,
+      onAttachVoice,
+      onNotify,
+      onRemoveAttachment,
+      t,
+    ],
+  );
+
+  const handleCopyConflictText = useCallback(async () => {
+    const conflictText = note?.conflictCopyBody;
+    if (!conflictText) {
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(conflictText);
+      onNotify?.({ tone: 'success', title: copy.conflictCopiedNotice });
+    } catch {
+      onNotify?.({
+        tone: 'warning',
+        title:
+          locale === 'en'
+            ? 'Could not copy automatically — select the text to copy'
+            : 'No se pudo copiar automáticamente — selecciona el texto manualmente',
+      });
+    }
+  }, [copy.conflictCopiedNotice, locale, note?.conflictCopyBody, onNotify]);
+
+  const handleAppendConflictToNote = useCallback(() => {
+    if (!note?.conflictCopyBody) {
+      return;
+    }
+    flushPendingSerialization();
+    const conflictText = note.conflictCopyBody.trim();
+    const currentMarkdown =
+      editor && !editor.isDestroyed
+        ? editorJsonToMarkdown(editor.getJSON())
+        : composeInitialNoteMarkdown(note);
+    const nextMarkdown =
+      currentMarkdown.trim().length > 0
+        ? `${currentMarkdown.trimEnd()}\n\n---\n\n${conflictText}`
+        : conflictText;
+
+    if (editor && !editor.isDestroyed) {
+      lastEmittedRef.current = { noteId: note.id, markdown: nextMarkdown };
+      editor.commands.setContent(markdownToEditorHtml(nextMarkdown), { emitUpdate: false });
+    }
+    onUpdateNote(
+      note.id,
+      {
+        title: deriveNoteTitle(nextMarkdown),
+        body: nextMarkdown,
+        conflictCopyBody: null,
+      },
+      { immediate: true },
+    );
+    setConflictDialogOpen(false);
+    onNotify?.({ tone: 'success', title: copy.conflictAppendedNotice });
+  }, [
+    copy.conflictAppendedNotice,
+    editor,
+    flushPendingSerialization,
+    note,
+    onNotify,
+    onUpdateNote,
+  ]);
+
+  const handleDismissConflictNotice = useCallback(() => {
+    if (!note) {
+      return;
+    }
+    onUpdateNote(note.id, { conflictCopyBody: null }, { immediate: true });
+    setConflictDialogOpen(false);
+    onNotify?.({ tone: 'neutral', title: copy.conflictDismissedNotice });
+  }, [copy.conflictDismissedNotice, note, onNotify, onUpdateNote]);
 
   const handleSelectionQuickAction = useCallback(
     async (action: SelectionQuickActionType, selectedText: string) => {
@@ -1273,9 +1752,18 @@ export function NoteEditor({
         return;
       }
 
+      // Synchronously lock ref before awaiting to prevent double-click duplicate paid requests
+      pendingQuickActionRef.current = action;
       setPendingQuickAction(action);
+      flushPendingSerialization();
+
+      const targetNoteId = noteIdRef.current ?? ensureNoteId();
+      const targetNoteMarkdownSnapshot =
+        editor && !editor.isDestroyed
+          ? editorJsonToMarkdown(editor.getJSON())
+          : composeInitialNoteMarkdown(note);
+
       try {
-        const targetNoteId = noteIdRef.current ?? ensureNoteId();
         if (isAuthenticated && isOnline) {
           await onFlushNoteSaveRef.current(targetNoteId);
           const firstSyncSnapshot = await onSyncNowRef.current?.();
@@ -1373,16 +1861,17 @@ export function NoteEditor({
           if (summaryText.length > 0) {
             const prefix = locale === 'en' ? 'Summary' : 'Resumen';
             const summaryBlockquote = `> ${prefix}: ${summaryText}`;
-            const currentMarkdown =
-              editor && !editor.isDestroyed
+            const isSameActiveNote = noteIdRef.current === targetNoteId;
+            const baseMarkdown =
+              isSameActiveNote && editor && !editor.isDestroyed
                 ? editorJsonToMarkdown(editor.getJSON())
-                : composeInitialNoteMarkdown(note);
+                : targetNoteMarkdownSnapshot;
             const nextMarkdown =
-              currentMarkdown.trim().length > 0
-                ? `${currentMarkdown.trimEnd()}\n\n${summaryBlockquote}`
+              baseMarkdown.trim().length > 0
+                ? `${baseMarkdown.trimEnd()}\n\n${summaryBlockquote}`
                 : summaryBlockquote;
 
-            if (editor && !editor.isDestroyed) {
+            if (isSameActiveNote && editor && !editor.isDestroyed) {
               lastEmittedRef.current = { noteId: targetNoteId, markdown: nextMarkdown };
               editor.commands.setContent(markdownToEditorHtml(nextMarkdown), {
                 emitUpdate: false,
@@ -1422,11 +1911,13 @@ export function NoteEditor({
           void refreshCredits().catch(() => undefined);
         }
 
-        setSelectionState(null);
+        if (noteIdRef.current === targetNoteId) {
+          setSelectionState(null);
+        }
       } catch (error) {
         if (isAiQuotaError(error)) {
           appendLocalAiActivity(userId, {
-            noteId: noteIdRef.current ?? 'local',
+            noteId: targetNoteId,
             userId,
             actionType: 'text_extract',
             status: 'failed',
@@ -1452,7 +1943,7 @@ export function NoteEditor({
               ? 'AI action failed on the server. Please try again.'
               : 'No se pudo completar la acción de IA en el servidor. Intenta de nuevo.';
           appendLocalAiActivity(userId, {
-            noteId: noteIdRef.current ?? 'local',
+            noteId: targetNoteId,
             userId,
             actionType: 'text_extract',
             status: 'failed',
@@ -1477,6 +1968,7 @@ export function NoteEditor({
       apiClient.baseUrl,
       editor,
       ensureNoteId,
+      flushPendingSerialization,
       isAuthenticated,
       isOnline,
       locale,
@@ -1489,6 +1981,7 @@ export function NoteEditor({
   );
 
   const handleToggleAi = useCallback(() => {
+    flushPendingSerialization();
     const nextChecked = !(note?.aiEnabled ?? false);
     if (!noteIdRef.current) {
       const created = onCreateNote({ aiEnabled: nextChecked });
@@ -1496,7 +1989,31 @@ export function NoteEditor({
       return;
     }
     onUpdateNote(noteIdRef.current, { aiEnabled: nextChecked }, { immediate: true });
-  }, [note?.aiEnabled, onCreateNote, onUpdateNote]);
+  }, [flushPendingSerialization, note?.aiEnabled, onCreateNote, onUpdateNote]);
+
+  const handleTogglePin = useCallback(() => {
+    if (!note) {
+      return;
+    }
+    const nextPinned = !note.pinned;
+    if (onTogglePinNote) {
+      onTogglePinNote(note.id, nextPinned);
+    } else {
+      onUpdateNote(note.id, { pinned: nextPinned }, { immediate: true });
+    }
+  }, [note, onTogglePinNote, onUpdateNote]);
+
+  const handleToggleArchive = useCallback(() => {
+    if (!note) {
+      return;
+    }
+    const nextArchived = !note.archived;
+    if (onToggleArchiveNote) {
+      onToggleArchiveNote(note.id, nextArchived);
+    } else {
+      onUpdateNote(note.id, { archived: nextArchived }, { immediate: true });
+    }
+  }, [note, onToggleArchiveNote, onUpdateNote]);
 
   const handleOpenAttachment = useCallback(
     (attachment: WorkspaceAttachment) => {
@@ -1524,6 +2041,7 @@ export function NoteEditor({
         return;
       }
 
+      setPreviewImageError(false);
       setPreviewAttachment(attachment);
     },
     [activeAudioAttachment?.id, discardVoice, isPlayingAudio, voiceStatus],
@@ -1639,6 +2157,39 @@ export function NoteEditor({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          <hr
+            aria-orientation="vertical"
+            className="cedar-note-toolbar__sep cedar-note-toolbar__sep--history"
+          />
+
+          <fieldset
+            aria-label={copy.historyGroupLabel}
+            className="cedar-note-toolbar__group cedar-note-toolbar__group--history"
+          >
+            <IconButton
+              variant="ghost"
+              size="sm"
+              shape="squircle"
+              disabled={!toolbarState.canUndo}
+              aria-label={copy.undoEdit}
+              title={copy.undoEdit}
+              icon={<Undo2 size={15} strokeWidth={1.65} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().undo().run()}
+            />
+            <IconButton
+              variant="ghost"
+              size="sm"
+              shape="squircle"
+              disabled={!toolbarState.canRedo}
+              aria-label={copy.redoEdit}
+              title={copy.redoEdit}
+              icon={<Redo2 size={15} strokeWidth={1.65} />}
+              onMouseDown={keepEditorFocusOnMouseDown}
+              onClick={() => editor?.chain().focus().redo().run()}
+            />
+          </fieldset>
 
           <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
 
@@ -1809,6 +2360,8 @@ export function NoteEditor({
 
           {notesSwitcher}
 
+          {mobileTasksTrigger}
+
           <IconButton
             variant="ghost"
             size="sm"
@@ -1840,6 +2393,44 @@ export function NoteEditor({
             size="sm"
             shape="squircle"
             disabled={note === null}
+            active={Boolean(note?.pinned)}
+            aria-pressed={Boolean(note?.pinned)}
+            aria-label={note?.pinned ? copy.unpinNote : copy.pinNote}
+            title={note?.pinned ? copy.unpinNote : copy.pinNote}
+            icon={
+              note?.pinned ? (
+                <PinOff size={15} strokeWidth={1.5} />
+              ) : (
+                <Pin size={15} strokeWidth={1.5} />
+              )
+            }
+            onClick={handleTogglePin}
+          />
+
+          <IconButton
+            variant="ghost"
+            size="sm"
+            shape="squircle"
+            disabled={note === null}
+            active={Boolean(note?.archived)}
+            aria-pressed={Boolean(note?.archived)}
+            aria-label={note?.archived ? copy.unarchiveNote : copy.archiveNote}
+            title={note?.archived ? copy.unarchiveNote : copy.archiveNote}
+            icon={
+              note?.archived ? (
+                <ArchiveRestore size={15} strokeWidth={1.5} />
+              ) : (
+                <Archive size={15} strokeWidth={1.5} />
+              )
+            }
+            onClick={handleToggleArchive}
+          />
+
+          <IconButton
+            variant="ghost"
+            size="sm"
+            shape="squircle"
+            disabled={note === null}
             aria-label={t('notes.deleteNote')}
             title={t('notes.deleteNote')}
             icon={<Trash2 size={15} strokeWidth={1.5} />}
@@ -1855,11 +2446,24 @@ export function NoteEditor({
       {/* ── Unified full-height matte rich-text document canvas (NO separate Title box) ── */}
       <div
         ref={canvasRef}
-        className="cedar-note-canvas cedar-scroll-contain"
+        className={cn(
+          'cedar-note-canvas cedar-scroll-contain',
+          isDragOver && 'cedar-note-canvas--drag-over',
+        )}
         data-testid="note-canvas"
         onMouseDown={handleCanvasSurfaceClick}
         onScroll={handleCanvasScroll}
+        onDragEnter={handleCanvasDragEnter}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
       >
+        {isDragOver ? (
+          <div className="cedar-note-canvas__drop-hint" aria-live="polite">
+            <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span>{copy.dropFilesHint}</span>
+          </div>
+        ) : null}
         {isInitialLoading ? (
           <div
             className="cedar-note-canvas__loading"
@@ -1893,14 +2497,22 @@ export function NoteEditor({
             ) : null}
 
             {note?.conflictCopyBody ? (
-              <output className="cedar-notes-editor__notice cedar-flow-in">
+              <output
+                data-testid="conflict-backup-banner"
+                className="cedar-notes-editor__notice cedar-flow-in"
+              >
                 <AlertCircle
                   size={16}
                   strokeWidth={1.5}
                   aria-hidden="true"
                   className="cedar-notes-editor__notice-icon"
                 />
-                <span>{t('notes.conflictBackupLabel')}</span>
+                <span className="cedar-notes-editor__notice-text">
+                  {t('notes.conflictBackupLabel')}
+                </span>
+                <Button variant="secondary" size="sm" onClick={() => setConflictDialogOpen(true)}>
+                  {copy.viewConflictCopy}
+                </Button>
               </output>
             ) : null}
 
@@ -1971,15 +2583,19 @@ export function NoteEditor({
                   onPlayToggle={() => void handleTogglePlayAudio()}
                   onDiscard={() => {
                     if (isRecorderActive) {
+                      const hadAudioDuration = voiceRecorder.durationSeconds > 0;
                       voiceRecorder.discard();
+                      if (hadAudioDuration) {
+                        onNotify?.({
+                          tone: 'neutral',
+                          title: copy.recordingCancelledNotice,
+                        });
+                      }
                       if (activeAudioAttachment === null) {
                         setVoicePanelOpen(false);
                       }
                     } else if (activeAudioAttachment !== null && note) {
-                      safePauseAudio(audioRef.current, true);
-                      setIsPlayingAudio(false);
-                      setPlaybackSeconds(0);
-                      void onRemoveAttachment(note.id, activeAudioAttachment.id);
+                      handleRemoveAttachmentWithUndo(activeAudioAttachment);
                       if (audioAttachments.length <= 1) {
                         setVoicePanelOpen(false);
                       }
@@ -2019,13 +2635,7 @@ export function NoteEditor({
                       labels={ATTACHMENT_CARD_LABELS[locale]}
                       onOpen={() => handleOpenAttachment(attachment)}
                       onRemove={() => {
-                        if (activeAudioAttachment?.id === attachment.id) {
-                          safePauseAudio(audioRef.current, true);
-                          setIsPlayingAudio(false);
-                        }
-                        if (note) {
-                          void onRemoveAttachment(note.id, attachment.id);
-                        }
+                        handleRemoveAttachmentWithUndo(attachment);
                       }}
                     />
                   ))}
@@ -2067,6 +2677,7 @@ export function NoteEditor({
         onOpenChange={(open) => {
           if (!open) {
             setPreviewAttachment(null);
+            setPreviewImageError(false);
           }
         }}
         size="lg"
@@ -2077,13 +2688,30 @@ export function NoteEditor({
         closeLabel={t('common.close')}
       >
         {previewAttachment?.kind === 'image' && previewAttachment.contentUrl ? (
-          <img
-            src={previewAttachment.contentUrl}
-            alt={previewAttachment.fileName}
-            width={previewAttachment.widthPx ?? 800}
-            height={previewAttachment.heightPx ?? 600}
-            className="cedar-notes-editor__preview-img"
-          />
+          previewImageError ? (
+            <output className="cedar-notes-editor__preview-fallback">
+              <ImageIcon size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p className="cedar-notes-editor__preview-fallback-title">
+                {copy.imagePreviewErrorTitle}
+              </p>
+              <p className="cedar-notes-editor__preview-pdf-meta">
+                {previewAttachment.fileName} ·{' '}
+                {formatStorageBytes(previewAttachment.sizeBytes, locale)}
+              </p>
+              <Button variant="secondary" size="sm" onClick={() => setPreviewImageError(false)}>
+                {copy.imagePreviewRetry}
+              </Button>
+            </output>
+          ) : (
+            <img
+              src={previewAttachment.contentUrl}
+              alt={previewAttachment.fileName}
+              width={previewAttachment.widthPx ?? 800}
+              height={previewAttachment.heightPx ?? 600}
+              className="cedar-notes-editor__preview-img"
+              onError={() => setPreviewImageError(true)}
+            />
+          )
         ) : previewAttachment?.kind === 'pdf' && previewAttachment.contentUrl ? (
           <div className="cedar-notes-editor__preview-pdf">
             <p className="cedar-notes-editor__preview-pdf-meta">
@@ -2101,6 +2729,42 @@ export function NoteEditor({
           </div>
         ) : null}
       </ModalDialog>
+
+      <ModalDialog
+        open={conflictDialogOpen && Boolean(note?.conflictCopyBody)}
+        onOpenChange={setConflictDialogOpen}
+        size="lg"
+        title={copy.conflictDialogTitle}
+        description={copy.conflictDialogDesc}
+        closeLabel={t('common.close')}
+      >
+        <div className="cedar-conflict-dialog">
+          <pre className="cedar-conflict-dialog__body cedar-scroll-contain">
+            {note?.conflictCopyBody ?? ''}
+          </pre>
+          <div className="cedar-conflict-dialog__actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Copy size={14} strokeWidth={1.5} aria-hidden="true" />}
+              onClick={() => void handleCopyConflictText()}
+            >
+              {copy.copyConflictAction}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<FilePlus2 size={14} strokeWidth={1.5} aria-hidden="true" />}
+              onClick={handleAppendConflictToNote}
+            >
+              {copy.appendConflictAction}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={handleDismissConflictNotice}>
+              {copy.dismissConflictAction}
+            </Button>
+          </div>
+        </div>
+      </ModalDialog>
     </section>
   );
-}
+});

@@ -1,8 +1,22 @@
 import type { Note, NoteAiStatus, NoteCaptureType } from '@cedar/domain';
 import { formatRelativeDate } from '@cedar/i18n';
 import { Badge, type BadgeTone, Button, IconButton, Input, Kbd, Skeleton } from '@cedar/ui';
-import { FileText, Image as ImageIcon, Layers, Mic, Plus, Search, Trash2 } from 'lucide-react';
-import { type KeyboardEvent, type ReactNode, useMemo, useRef } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  FileText,
+  Image as ImageIcon,
+  Layers,
+  Mic,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { AnimatePresence, LayoutGroup } from 'motion/react';
+import { type KeyboardEvent, type ReactNode, memo, useId, useMemo, useRef, useState } from 'react';
+import { HoverHighlight } from '../../components/morph';
 import { useI18n } from '../../lib/i18n';
 import type { WorkspaceAttachment } from './useNotesWorkspace';
 
@@ -16,6 +30,8 @@ export interface NoteListProps {
   readonly onFilterChange: (query: string) => void;
   readonly onSelectNote: (noteId: string) => void;
   readonly onCreateNote: () => void;
+  readonly onTogglePinNote?: (noteId: string, pinned: boolean) => void;
+  readonly onToggleArchiveNote?: (noteId: string, archived: boolean) => void;
   readonly onDeleteNote?: (noteId: string) => void;
 }
 
@@ -117,7 +133,7 @@ function getAiStatusPill(
   }
 }
 
-export function NoteList({
+export const NoteList = memo(function NoteList({
   notes,
   selectedNoteId,
   attachmentsByNoteId,
@@ -127,23 +143,55 @@ export function NoteList({
   onFilterChange,
   onSelectNote,
   onCreateNote,
+  onTogglePinNote,
+  onToggleArchiveNote,
   onDeleteNote,
 }: NoteListProps): ReactNode {
   const { t, locale } = useI18n();
+  const listGroupId = useId();
   const itemButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [listScope, setListScope] = useState<'active' | 'archived'>('active');
+  const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
 
   const untitledFallback = locale === 'en' ? 'Untitled' : 'Sin título';
   const noMatchesTitle = locale === 'en' ? 'No matching notes' : 'Sin coincidencias';
   const clearFilterLabel = locale === 'en' ? 'Clear search' : 'Limpiar búsqueda';
   const emptySnippetFallback = locale === 'en' ? 'No additional text' : 'Sin texto adicional';
+  const activeScopeLabel = locale === 'en' ? 'Active' : 'Activas';
+  const archivedScopeLabel = locale === 'en' ? 'Archived' : 'Archivadas';
+  const pinLabel = locale === 'en' ? 'Pin note' : 'Fijar nota';
+  const unpinLabel = locale === 'en' ? 'Unpin note' : 'Desfijar nota';
+  const pinnedIndicatorLabel = locale === 'en' ? 'Pinned' : 'Fijada';
+  const archiveLabel = locale === 'en' ? 'Archive note' : 'Archivar nota';
+  const unarchiveLabel = locale === 'en' ? 'Unarchive note' : 'Restaurar nota';
+  const emptyArchivedTitle = locale === 'en' ? 'No archived notes' : 'No hay notas archivadas';
+  const emptyActiveTitle =
+    locale === 'en' ? 'All notes are archived' : 'Todas las notas están archivadas';
+
+  const { activeNotes, archivedNotes } = useMemo(() => {
+    const active: Note[] = [];
+    const archived: Note[] = [];
+    for (const note of notes) {
+      if (note.archived) {
+        archived.push(note);
+      } else {
+        active.push(note);
+      }
+    }
+    return { activeNotes: active, archivedNotes: archived };
+  }, [notes]);
+
+  const hasArchivedNotes = archivedNotes.length > 0;
+  const effectiveScope: 'active' | 'archived' = hasArchivedNotes ? listScope : 'active';
+  const scopedNotes = effectiveScope === 'archived' ? archivedNotes : activeNotes;
 
   const normalizedQuery = filterQuery.trim().toLowerCase();
 
   const filteredNotes = useMemo(() => {
     if (normalizedQuery.length === 0) {
-      return notes;
+      return scopedNotes;
     }
-    return notes.filter((note) => {
+    return scopedNotes.filter((note) => {
       const titleMatch = (note.title ?? '').toLowerCase().includes(normalizedQuery);
       const bodyMatch = note.body.toLowerCase().includes(normalizedQuery);
       const transcriptMatch = (note.transcript ?? '').toLowerCase().includes(normalizedQuery);
@@ -152,7 +200,7 @@ export function NoteList({
       );
       return titleMatch || bodyMatch || transcriptMatch || tagMatch;
     });
-  }, [notes, normalizedQuery]);
+  }, [normalizedQuery, scopedNotes]);
 
   const handleListKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
@@ -168,6 +216,8 @@ export function NoteList({
     itemButtonRefs.current.get(targetNote.id)?.focus();
   };
 
+  const visibleScopeCount = scopedNotes.length;
+
   return (
     <section
       className="cedar-notes-list"
@@ -178,8 +228,8 @@ export function NoteList({
         <div className="cedar-notes-list__title-row">
           {hideHeading ? (
             <span className="cedar-notes-list__count-caption cedar-tabular">
-              {notes.length}{' '}
-              {notes.length === 1
+              {visibleScopeCount}{' '}
+              {visibleScopeCount === 1
                 ? locale === 'en'
                   ? 'note'
                   : 'nota'
@@ -190,7 +240,9 @@ export function NoteList({
           ) : (
             <div className="cedar-notes-list__heading-wrap">
               <h2 className="cedar-notes-list__title">{t('nav.notes')}</h2>
-              <span className="cedar-notes-list__header-count cedar-tabular">{notes.length}</span>
+              <span className="cedar-notes-list__header-count cedar-tabular">
+                {visibleScopeCount}
+              </span>
             </div>
           )}
 
@@ -223,6 +275,38 @@ export function NoteList({
           onChange={(event) => onFilterChange(event.currentTarget.value)}
           onClear={() => onFilterChange('')}
         />
+
+        {hasArchivedNotes ? (
+          <fieldset
+            className="cedar-notes-list__scope-tabs"
+            aria-label={locale === 'en' ? 'Note status filter' : 'Filtro de estado de notas'}
+          >
+            <button
+              type="button"
+              aria-pressed={effectiveScope === 'active'}
+              data-active={effectiveScope === 'active' ? 'true' : undefined}
+              className="cedar-notes-list__scope-btn cedar-pressable"
+              onClick={() => setListScope('active')}
+            >
+              <span>{activeScopeLabel}</span>
+              <span className="cedar-notes-list__scope-count cedar-tabular">
+                {activeNotes.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={effectiveScope === 'archived'}
+              data-active={effectiveScope === 'archived' ? 'true' : undefined}
+              className="cedar-notes-list__scope-btn cedar-pressable"
+              onClick={() => setListScope('archived')}
+            >
+              <span>{archivedScopeLabel}</span>
+              <span className="cedar-notes-list__scope-count cedar-tabular">
+                {archivedNotes.length}
+              </span>
+            </button>
+          </fieldset>
+        ) : null}
       </header>
 
       <div className="cedar-notes-list__scroll cedar-scroll-contain">
@@ -251,6 +335,17 @@ export function NoteList({
               {t('notes.newNote')}
             </Button>
           </div>
+        ) : scopedNotes.length === 0 ? (
+          <div className="cedar-notes-list__empty">
+            <p className="cedar-notes-list__empty-title">
+              {effectiveScope === 'archived' ? emptyArchivedTitle : emptyActiveTitle}
+            </p>
+            {effectiveScope === 'active' && hasArchivedNotes ? (
+              <Button variant="ghost" size="sm" onClick={() => setListScope('archived')}>
+                {archivedScopeLabel}
+              </Button>
+            ) : null}
+          </div>
         ) : filteredNotes.length === 0 ? (
           <div className="cedar-notes-list__empty">
             <p className="cedar-notes-list__empty-title">{noMatchesTitle}</p>
@@ -259,85 +354,154 @@ export function NoteList({
             </Button>
           </div>
         ) : (
-          <ul className="cedar-notes-list__items">
-            {filteredNotes.map((note, index) => {
-              const isSelected = note.id === selectedNoteId;
-              const title = getDisplayTitle(note, untitledFallback);
-              const snippet = getDisplaySnippet(note, title);
-              const noteAttachments = attachmentsByNoteId[note.id] ?? [];
-              const aiPill = getAiStatusPill(note.aiStatus, locale);
-              const relativeDate = formatRelativeDate(note.updatedAt, locale);
+          <LayoutGroup id={listGroupId}>
+            <ul className="cedar-notes-list__items" onPointerLeave={() => setHoveredNoteId(null)}>
+              {filteredNotes.map((note, index) => {
+                const isSelected = note.id === selectedNoteId;
+                const title = getDisplayTitle(note, untitledFallback);
+                const snippet = getDisplaySnippet(note, title);
+                const noteAttachments = attachmentsByNoteId[note.id] ?? [];
+                const aiPill = getAiStatusPill(note.aiStatus, locale);
+                const relativeDate = formatRelativeDate(note.updatedAt, locale);
 
-              return (
-                <li
-                  key={note.id}
-                  className="cedar-notes-list__item"
-                  data-active={isSelected ? 'true' : undefined}
-                >
-                  <button
-                    ref={(node) => {
-                      if (node) {
-                        itemButtonRefs.current.set(note.id, node);
-                      } else {
-                        itemButtonRefs.current.delete(note.id);
+                return (
+                  <li
+                    key={note.id}
+                    className="cedar-notes-list__item"
+                    data-active={isSelected ? 'true' : undefined}
+                    data-pinned={note.pinned ? 'true' : undefined}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
+                        setHoveredNoteId(note.id);
                       }
                     }}
-                    type="button"
-                    aria-current={isSelected ? 'true' : undefined}
-                    data-active={isSelected ? 'true' : undefined}
-                    className="cedar-notes-list__item-btn cedar-no-motion"
-                    onClick={() => onSelectNote(note.id)}
-                    onKeyDown={(event) => handleListKeyDown(event, index)}
                   >
-                    <span className="cedar-notes-list__item-top">
-                      <span className="cedar-notes-list__item-icon">
-                        {renderCaptureIcon(note.captureType, noteAttachments.length)}
-                      </span>
-                      <span className="cedar-notes-list__item-title">{title}</span>
-                    </span>
+                    <AnimatePresence>
+                      {hoveredNoteId === note.id && !isSelected ? (
+                        <HoverHighlight layoutId={`${listGroupId}-hover`} radius={14} />
+                      ) : null}
+                    </AnimatePresence>
 
-                    <span className="cedar-notes-list__item-snippet">
-                      {snippet || emptySnippetFallback}
-                    </span>
-
-                    <span className="cedar-notes-list__item-meta">
-                      <span className="cedar-notes-list__item-date cedar-tabular">
-                        {relativeDate}
-                      </span>
-
-                      <span className="cedar-notes-list__item-badges">
-                        {noteAttachments.length > 0 ? (
-                          <span className="cedar-notes-list__item-count cedar-tabular">
-                            {noteAttachments.length}
+                    <button
+                      ref={(node) => {
+                        if (node) {
+                          itemButtonRefs.current.set(note.id, node);
+                        } else {
+                          itemButtonRefs.current.delete(note.id);
+                        }
+                      }}
+                      type="button"
+                      aria-current={isSelected ? 'true' : undefined}
+                      data-active={isSelected ? 'true' : undefined}
+                      className="cedar-notes-list__item-btn cedar-no-motion"
+                      onClick={() => onSelectNote(note.id)}
+                      onKeyDown={(event) => handleListKeyDown(event, index)}
+                    >
+                      <span className="cedar-notes-list__item-top">
+                        <span className="cedar-notes-list__item-icon">
+                          {renderCaptureIcon(note.captureType, noteAttachments.length)}
+                        </span>
+                        <span className="cedar-notes-list__item-title">{title}</span>
+                        {note.pinned ? (
+                          <span
+                            className="cedar-notes-list__pin-indicator"
+                            title={pinnedIndicatorLabel}
+                            aria-label={pinnedIndicatorLabel}
+                          >
+                            <Pin size={12} strokeWidth={1.75} aria-hidden="true" />
                           </span>
                         ) : null}
-                        {aiPill ? (
-                          <Badge size="sm" tone={aiPill.tone}>
-                            {aiPill.label}
-                          </Badge>
-                        ) : null}
                       </span>
-                    </span>
-                  </button>
 
-                  {onDeleteNote ? (
-                    <IconButton
-                      variant="ghost"
-                      size="sm"
-                      shape="squircle"
-                      aria-label={`${t('notes.deleteNote')}: ${title}`}
-                      title={t('notes.deleteNote')}
-                      icon={<Trash2 size={14} strokeWidth={1.5} />}
-                      className="cedar-notes-list__item-delete"
-                      onClick={() => onDeleteNote(note.id)}
-                    />
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+                      <span className="cedar-notes-list__item-snippet">
+                        {snippet || emptySnippetFallback}
+                      </span>
+
+                      <span className="cedar-notes-list__item-meta">
+                        <span className="cedar-notes-list__item-date cedar-tabular">
+                          {relativeDate}
+                        </span>
+
+                        <span className="cedar-notes-list__item-badges">
+                          {noteAttachments.length > 0 ? (
+                            <span className="cedar-notes-list__item-count cedar-tabular">
+                              {noteAttachments.length}
+                            </span>
+                          ) : null}
+                          {aiPill ? (
+                            <Badge size="sm" tone={aiPill.tone}>
+                              {aiPill.label}
+                            </Badge>
+                          ) : null}
+                        </span>
+                      </span>
+                    </button>
+
+                    {onTogglePinNote || onToggleArchiveNote || onDeleteNote ? (
+                      <div className="cedar-notes-list__item-actions">
+                        {onTogglePinNote ? (
+                          <IconButton
+                            variant="ghost"
+                            size="sm"
+                            shape="squircle"
+                            active={note.pinned}
+                            aria-pressed={note.pinned}
+                            aria-label={`${note.pinned ? unpinLabel : pinLabel}: ${title}`}
+                            title={note.pinned ? unpinLabel : pinLabel}
+                            icon={
+                              note.pinned ? (
+                                <PinOff size={13} strokeWidth={1.5} />
+                              ) : (
+                                <Pin size={13} strokeWidth={1.5} />
+                              )
+                            }
+                            className="cedar-notes-list__item-action"
+                            onClick={() => onTogglePinNote(note.id, !note.pinned)}
+                          />
+                        ) : null}
+
+                        {onToggleArchiveNote ? (
+                          <IconButton
+                            variant="ghost"
+                            size="sm"
+                            shape="squircle"
+                            active={note.archived}
+                            aria-pressed={note.archived}
+                            aria-label={`${note.archived ? unarchiveLabel : archiveLabel}: ${title}`}
+                            title={note.archived ? unarchiveLabel : archiveLabel}
+                            icon={
+                              note.archived ? (
+                                <ArchiveRestore size={13} strokeWidth={1.5} />
+                              ) : (
+                                <Archive size={13} strokeWidth={1.5} />
+                              )
+                            }
+                            className="cedar-notes-list__item-action"
+                            onClick={() => onToggleArchiveNote(note.id, !note.archived)}
+                          />
+                        ) : null}
+
+                        {onDeleteNote ? (
+                          <IconButton
+                            variant="ghost"
+                            size="sm"
+                            shape="squircle"
+                            aria-label={`${t('notes.deleteNote')}: ${title}`}
+                            title={t('notes.deleteNote')}
+                            icon={<Trash2 size={14} strokeWidth={1.5} />}
+                            className="cedar-notes-list__item-delete"
+                            onClick={() => onDeleteNote(note.id)}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </LayoutGroup>
         )}
       </div>
     </section>
   );
-}
+});

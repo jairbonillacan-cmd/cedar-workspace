@@ -16,9 +16,11 @@ import type {
   SyncPushResponse,
   UpdateNoteInput,
 } from '@cedar/domain';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AI_TIMEOUT_MS,
   CedarApiError,
+  DEFAULT_TIMEOUT_MS,
   createCedarApiClient,
   createHttpClient,
   isAttachmentLimitExceededError,
@@ -1666,5 +1668,199 @@ describe('AI, Tasks, Calendar, and Search API namespaces', () => {
     );
     expect(fetchMock.mock.calls[16]?.[0]).toBe('/v1/attachments/att-1/upload?token=abc');
     expect(fetchMock.mock.calls[16]?.[1]?.credentials).toBe('include');
+  });
+});
+
+describe('Notes list normalization, sync conflict fields, and AI timeouts/signals', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('normalizes GET /v1/notes { notes, nextCursor, hasMore } server payload and rejects malformed shapes', async () => {
+    const note = makeNoteFixture({ id: 'note-srv-1', title: 'Server note' });
+
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        jsonResponse({ notes: [note], nextCursor: 'cursor-next', hasMore: true }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ items: [note], nextCursor: null, hasMore: false }))
+      .mockResolvedValueOnce(jsonResponse({ nextCursor: null, hasMore: false }))
+      .mockResolvedValueOnce(jsonResponse({ notes: [{ id: 'broken-note' }], hasMore: false }));
+
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const fromNotesKey = await client.notes.list({ limit: 10 });
+    expect(fromNotesKey).toEqual({
+      items: [note],
+      nextCursor: 'cursor-next',
+      hasMore: true,
+    });
+
+    const fromItemsKey = await client.notes.list();
+    expect(fromItemsKey).toEqual({
+      items: [note],
+      nextCursor: null,
+      hasMore: false,
+    });
+
+    // Neither items nor notes must fail schema validation
+    await expect(client.notes.list()).rejects.toSatisfy((error: unknown) => {
+      return (
+        isCedarApiError(error) &&
+        error.code === 'INTERNAL_ERROR' &&
+        Array.isArray(error.details?.issues)
+      );
+    });
+
+    // Invalid element inside notes array must fail strict NoteSchema validation
+    await expect(client.notes.list()).rejects.toSatisfy((error: unknown) => {
+      return (
+        isCedarApiError(error) &&
+        error.code === 'INTERNAL_ERROR' &&
+        Array.isArray(error.details?.issues)
+      );
+    });
+  });
+
+  it('preserves conflictCopyId and conflictCopyBody in sync.push conflict_resolved results', async () => {
+    const pushResponse: SyncPushResponse = {
+      serverSeq: 88,
+      serverTime: NOW,
+      results: [
+        {
+          mutationId: 'mut-conflict-1',
+          entityType: 'note',
+          entityId: 'note-1',
+          status: 'conflict_resolved',
+          serverVersion: 4,
+          syncSeq: 88,
+          conflictCopySaved: true,
+          conflictCopyId: 'cc-server-1',
+          conflictCopyBody: 'Displaced server text preserved in conflict copy',
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn<FetchLike>().mockResolvedValueOnce(jsonResponse(pushResponse));
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const pushed = await client.sync.push({
+      clientId: 'web-client-1',
+      mutations: [
+        {
+          mutationId: 'mut-conflict-1',
+          entityType: 'note',
+          entityId: 'note-1',
+          op: 'upsert',
+          baseVersion: 2,
+          payload: { body: 'Winning client edit' },
+          clientUpdatedAt: NOW,
+        },
+      ],
+    });
+
+    expect(pushed.results[0]).toEqual(pushResponse.results[0]);
+    expect(pushed.results[0]?.conflictCopyId).toBe('cc-server-1');
+    expect(pushed.results[0]?.conflictCopyBody).toBe(
+      'Displaced server text preserved in conflict copy',
+    );
+  });
+
+  it('applies 60s timeout to AI endpoints while keeping 15s default on non-AI endpoints and forwards AbortSignal', async () => {
+    vi.useFakeTimers();
+
+    const makeHangingFetch = () =>
+      vi.fn<FetchLike>((_input, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          if (init?.signal?.aborted) {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+            return;
+          }
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+
+    expect(DEFAULT_TIMEOUT_MS).toBe(15_000);
+    expect(AI_TIMEOUT_MS).toBe(60_000);
+
+    // 1. Non-AI request aborts at 15s
+    const nonAiFetch = makeHangingFetch();
+    const client = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: nonAiFetch });
+    const nonAiPromise = client.notes.list().catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(15_000);
+    const nonAiErr = await nonAiPromise;
+    expect(isCedarApiError(nonAiErr) && nonAiErr.isTimeout).toBe(true);
+
+    // 2. ai.extractNote stays alive past 15s and aborts at 60s
+    const extractFetch = makeHangingFetch();
+    const extractClient = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: extractFetch });
+    let extractSettled = false;
+    const extractPromise = extractClient.ai.extractNote({ noteId: 'note-1' }).then(
+      () => {
+        extractSettled = true;
+        return null;
+      },
+      (err: unknown) => {
+        extractSettled = true;
+        return err;
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(extractSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const extractErr = await extractPromise;
+    expect(isCedarApiError(extractErr) && extractErr.isTimeout).toBe(true);
+
+    // 3. ai.runQuickAction stays alive past 15s and aborts at 60s
+    const quickFetch = makeHangingFetch();
+    const quickClient = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: quickFetch });
+    let quickSettled = false;
+    const quickPromise = quickClient.ai
+      .runQuickAction({ action: 'summarize', text: 'Summarize long note' })
+      .then(
+        () => {
+          quickSettled = true;
+          return null;
+        },
+        (err: unknown) => {
+          quickSettled = true;
+          return err;
+        },
+      );
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(quickSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const quickErr = await quickPromise;
+    expect(isCedarApiError(quickErr) && quickErr.isTimeout).toBe(true);
+
+    // 4. Caller-supplied AbortSignal aborts AI endpoints immediately with isTimeout: false
+    const abortFetch = makeHangingFetch();
+    const abortClient = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: abortFetch });
+    const controller = new AbortController();
+    const abortedExtractPromise = abortClient.ai
+      .extractNote({ noteId: 'note-1' }, { signal: controller.signal })
+      .catch((err: unknown) => err);
+    controller.abort();
+    const abortedErr = await abortedExtractPromise;
+    expect(isCedarApiError(abortedErr)).toBe(true);
+    if (isCedarApiError(abortedErr)) {
+      expect(abortedErr.isNetworkError).toBe(true);
+      expect(abortedErr.isTimeout).toBe(false);
+    }
+
+    // 5. Explicit per-call timeoutMs overrides AI_TIMEOUT_MS
+    const overrideFetch = makeHangingFetch();
+    const overrideClient = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: overrideFetch });
+    const overridePromise = overrideClient.ai
+      .runQuickAction({ action: 'clarify', text: 'Draft' }, { timeoutMs: 2_500 })
+      .catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(2_500);
+    const overrideErr = await overridePromise;
+    expect(isCedarApiError(overrideErr) && overrideErr.isTimeout).toBe(true);
   });
 });

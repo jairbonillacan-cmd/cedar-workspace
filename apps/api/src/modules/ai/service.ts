@@ -24,7 +24,7 @@ import {
   TaskPrioritySchema,
   normalizeTagSlug,
 } from '@cedar/domain';
-import { and, asc, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { createDb } from '../../db/client';
@@ -160,6 +160,7 @@ export interface AiServiceDeps {
   fetch?: typeof globalThis.fetch;
   now?: () => Date;
   openRouterEndpointUrl?: string;
+  signal?: AbortSignal;
 }
 
 export interface ExtractNoteWithAiResult {
@@ -863,6 +864,94 @@ function mapAiExtractionRow(row: RawAiExtractionRow): AiActivityEntry {
   });
 }
 
+interface ExtractionFingerprintAttachment {
+  id: string;
+  kind: string;
+  r2Key: string;
+  sizeBytes: number;
+  uploadStatus: string;
+  updatedAt: string;
+  extractedText: string | null;
+}
+
+function prepareBumpSyncCursor(
+  d1: D1Database,
+  userId: string,
+  nowIso: string,
+): D1PreparedStatement {
+  return d1
+    .prepare(
+      `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+       VALUES (?, 1, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         current_seq = user_sync_cursors.current_seq + 1,
+         updated_at = excluded.updated_at
+       RETURNING current_seq`,
+    )
+    .bind(userId, nowIso);
+}
+
+async function computeExtractionInputHash(params: {
+  title: string | null;
+  body: string;
+  transcript: string | null;
+  attachments: readonly ExtractionFingerprintAttachment[];
+  locale: Locale;
+  mode?: string;
+}): Promise<string> {
+  const normalizedAttachments = [...params.attachments]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((att) => ({
+      id: att.id,
+      kind: att.kind,
+      r2Key: att.r2Key,
+      sizeBytes: att.sizeBytes,
+      uploadStatus: att.uploadStatus,
+      updatedAt: att.updatedAt,
+      extractedText: att.extractedText ?? '',
+    }));
+
+  const canonical = JSON.stringify({
+    v: 1,
+    mode: params.mode ?? 'extract',
+    locale: params.locale,
+    title: params.title ?? '',
+    body: params.body,
+    transcript: params.transcript ?? '',
+    attachments: normalizedAttachments,
+  });
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function parseStoredExtractionEnvelope(rawOutputJson: string | null): {
+  inputHash: string;
+  output: AiExtractionOutput;
+} | null {
+  if (!rawOutputJson) {
+    return null;
+  }
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawOutputJson);
+  } catch {
+    return null;
+  }
+  if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+    return null;
+  }
+  const inputHash = (parsedJson as Record<string, unknown>)._inputHash;
+  if (typeof inputHash !== 'string' || inputHash.length === 0) {
+    return null;
+  }
+  const validated = AiExtractionOutputSchema.safeParse(parsedJson);
+  if (!validated.success) {
+    return null;
+  }
+  return { inputHash, output: validated.data };
+}
+
 function countReconciliationTotals(output: AiExtractionOutput): {
   itemsCreated: number;
   itemsUpdated: number;
@@ -1014,7 +1103,7 @@ export async function extractNoteWithAi(
       .orderBy(asc(tags.slug))
       .limit(30),
     db
-      .select({ id: aiExtractions.id })
+      .select()
       .from(aiExtractions)
       .where(
         and(
@@ -1023,7 +1112,8 @@ export async function extractNoteWithAi(
           eq(aiExtractions.status, 'completed'),
         ),
       )
-      .limit(1),
+      .orderBy(desc(aiExtractions.completedAt), desc(aiExtractions.createdAt))
+      .limit(10),
     db
       .select({
         startAt: calendarEvents.startAt,
@@ -1049,7 +1139,12 @@ export async function extractNoteWithAi(
   const timezone = input.timezone ?? userRow?.timezone ?? 'UTC';
 
   const imageAttachments = attachmentRows.filter((att) => att.kind === 'image');
-  const digitalPdfAttachments = attachmentRows.filter((att) => att.kind === 'pdf');
+  const unprocessedPdfAttachments = attachmentRows.filter(
+    (att) =>
+      att.kind === 'pdf' &&
+      att.uploadStatus !== 'processed' &&
+      (att.extractedText?.trim().length ?? 0) === 0,
+  );
   const hasExistingTranscript = (noteRow.transcript?.trim().length ?? 0) > 0;
   const hasWorkersAiRun = env.AI !== undefined && typeof env.AI.run === 'function';
   const hasWorkersAiToMarkdown = env.AI !== undefined && typeof env.AI.toMarkdown === 'function';
@@ -1071,14 +1166,71 @@ export async function extractNoteWithAi(
   const { requiredCredits, actionType } = calculateExtractionCredits({
     isReconcile,
     imageCount: imageAttachments.length,
-    digitalPdfCount: digitalPdfAttachments.length,
+    digitalPdfCount: unprocessedPdfAttachments.length,
     unprocessedAudioMinutes,
   });
 
   const { provider, initialModelId } = resolveProvider(env, deps, getNow);
+  const creditsService = createCreditsService(env.DB);
+
+  // 2b. 0-credit unchanged-note guard: when not force-reanalyzing and note + attachments
+  // match the latest completed extraction fingerprint, return the cached result without billing.
+  if (input.forceReanalyze !== true && priorCompletedRows.length > 0) {
+    const currentInputHash = await computeExtractionInputHash({
+      title: noteRow.title,
+      body: noteRow.body,
+      transcript: noteRow.transcript,
+      attachments: attachmentRows,
+      locale,
+      mode: 'extract',
+    });
+
+    for (const priorRow of priorCompletedRows) {
+      const envelope = parseStoredExtractionEnvelope(priorRow.rawOutputJson);
+      if (!envelope) {
+        continue;
+      }
+      if (envelope.inputHash === currentInputHash) {
+        const creditSummary = await creditsService.getCreditSummary(userId, now);
+        const cachedExtraction = AiActivityEntrySchema.parse({
+          id: priorRow.id,
+          noteId: priorRow.noteId,
+          userId: priorRow.userId,
+          actionType: priorRow.actionType,
+          status: 'completed',
+          creditsCharged: 0,
+          modelId:
+            priorRow.modelId !== null && priorRow.modelId.trim().length > 0
+              ? priorRow.modelId.trim()
+              : null,
+          inputTokens: priorRow.inputTokens ?? null,
+          outputTokens: priorRow.outputTokens ?? null,
+          itemsCreated: Number(priorRow.itemsCreated),
+          itemsUpdated: Number(priorRow.itemsUpdated),
+          itemsDismissed: Number(priorRow.itemsDismissed),
+          summary: priorRow.summary !== null ? priorRow.summary.slice(0, 500) : null,
+          errorCode: null,
+          createdAt: priorRow.createdAt,
+          completedAt: priorRow.completedAt ?? null,
+        });
+
+        return {
+          extraction: cachedExtraction,
+          output: envelope.output,
+          creditsRemaining: creditSummary.totalRemaining,
+          actionType: priorRow.actionType,
+        };
+      }
+      // Compare only against the most recent completed note extraction.
+      break;
+    }
+  }
+
+  if (deps?.signal?.aborted) {
+    throw new AiServiceError('INTERNAL_ERROR', 503, 'AI extraction request aborted');
+  }
 
   // 3. Reserve credits atomically before calling any AI provider
-  const creditsService = createCreditsService(env.DB);
   const reservation = await creditsService.reserveCredits({
     userId,
     actionType,
@@ -1090,15 +1242,17 @@ export async function extractNoteWithAi(
 
   if (!reservation.ok) {
     // Mark note quota_blocked without touching note body/title/transcript
-    await env.DB.prepare(
-      `UPDATE notes
-       SET ai_status = 'quota_blocked',
-           ai_error_code = 'INSUFFICIENT_CREDITS',
-           updated_at = ?
-       WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-    )
-      .bind(nowIso, noteRow.id, userId)
-      .run();
+    await env.DB.batch([
+      prepareBumpSyncCursor(env.DB, userId, nowIso),
+      env.DB.prepare(
+        `UPDATE notes
+         SET ai_status = 'quota_blocked',
+             ai_error_code = 'INSUFFICIENT_CREDITS',
+             sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      ).bind(userId, nowIso, noteRow.id, userId),
+    ]);
 
     throw new AiServiceError(
       'INSUFFICIENT_CREDITS',
@@ -1121,6 +1275,7 @@ export async function extractNoteWithAi(
 
   try {
     await env.DB.batch([
+      prepareBumpSyncCursor(env.DB, userId, nowIso),
       env.DB.prepare(
         `INSERT INTO ai_extractions (
            id, note_id, user_id, action_type, status, credits_charged,
@@ -1141,21 +1296,24 @@ export async function extractNoteWithAi(
         `UPDATE notes
          SET ai_status = 'processing',
              ai_error_code = NULL,
+             sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
              updated_at = ?
          WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-      ).bind(nowIso, noteRow.id, userId),
+      ).bind(userId, nowIso, noteRow.id, userId),
     ]);
     extractionRowInserted = true;
 
     // 5a. Transcribe uploaded audio attachments via Workers AI Whisper when transcript is blank
     let resolvedTranscript = noteRow.transcript;
     const processedAudioTextById = new Map<string, string>();
+    const processedAudioIds = new Set<string>();
+    let sttProcessedIso: string | null = null;
     let transcribedVoiceSeconds = 0;
 
     if (unprocessedAudioAttachments.length > 0 && env.AI) {
       const transcriptParts: string[] = [];
       const sttStatements: D1PreparedStatement[] = [];
-      const sttProcessedIso = getNow().toISOString();
+      sttProcessedIso = getNow().toISOString();
 
       for (const audioAtt of unprocessedAudioAttachments) {
         const audioBytes = await loadAttachmentBytes(
@@ -1171,6 +1329,7 @@ export async function extractNoteWithAi(
           task: 'transcribe',
         });
         const segmentText = extractWhisperTranscript(sttOutput);
+        processedAudioIds.add(audioAtt.id);
         if (segmentText.length > 0) {
           transcriptParts.push(segmentText);
           processedAudioTextById.set(audioAtt.id, segmentText);
@@ -1201,12 +1360,14 @@ export async function extractNoteWithAi(
       if (combinedTranscript.length > 0) {
         resolvedTranscript = combinedTranscript;
         sttStatements.unshift(
+          prepareBumpSyncCursor(env.DB, userId, sttProcessedIso),
           env.DB.prepare(
             `UPDATE notes
              SET transcript = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
                  updated_at = ?
              WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-          ).bind(combinedTranscript, sttProcessedIso, noteRow.id, userId),
+          ).bind(combinedTranscript, userId, sttProcessedIso, noteRow.id, userId),
         );
       }
 
@@ -1217,6 +1378,7 @@ export async function extractNoteWithAi(
 
     // 5b. Convert uploaded digital PDFs with blank extractedText to Markdown via Workers AI toMarkdown
     const processedPdfTextById = new Map<string, string | null>();
+    let pdfProcessedIso: string | null = null;
     if (hasWorkersAiToMarkdown && env.AI) {
       const pdfsToConvert = attachmentRows.filter(
         (att) =>
@@ -1227,7 +1389,7 @@ export async function extractNoteWithAi(
 
       if (pdfsToConvert.length > 0) {
         const pdfStatements: D1PreparedStatement[] = [];
-        const pdfProcessedIso = getNow().toISOString();
+        pdfProcessedIso = getNow().toISOString();
 
         for (const pdfAtt of pdfsToConvert) {
           const pdfBytes = await loadAttachmentBytes(
@@ -1338,6 +1500,7 @@ export async function extractNoteWithAi(
       currentDateTimeIso: nowIso,
       timezone,
       locale,
+      ...(deps?.signal ? { signal: deps.signal } : {}),
     };
 
     // 6. Execute provider extraction + deterministic reconciliation
@@ -1355,7 +1518,47 @@ export async function extractNoteWithAi(
     const { itemsCreated, itemsUpdated } = countReconciliationTotals(reconciledOutput);
     const clampedSummary =
       reconciledOutput.summary !== null ? reconciledOutput.summary.slice(0, 500) : null;
-    const rawOutputJson = JSON.stringify(reconciledOutput);
+    const postProcessAttachments: ExtractionFingerprintAttachment[] = attachmentRows.map((att) => {
+      if (att.kind === 'audio' && processedAudioIds.has(att.id) && sttProcessedIso !== null) {
+        const segment = processedAudioTextById.get(att.id);
+        return {
+          id: att.id,
+          kind: att.kind,
+          r2Key: att.r2Key,
+          sizeBytes: att.sizeBytes,
+          uploadStatus: 'processed',
+          updatedAt: sttProcessedIso,
+          extractedText:
+            segment && segment.length > 0
+              ? segment.slice(0, MAX_TRANSCRIPT_CHARS)
+              : att.extractedText,
+        };
+      }
+      if (att.kind === 'pdf' && processedPdfTextById.has(att.id) && pdfProcessedIso !== null) {
+        return {
+          id: att.id,
+          kind: att.kind,
+          r2Key: att.r2Key,
+          sizeBytes: att.sizeBytes,
+          uploadStatus: 'processed',
+          updatedAt: pdfProcessedIso,
+          extractedText: processedPdfTextById.get(att.id) ?? null,
+        };
+      }
+      return att;
+    });
+    const completedInputHash = await computeExtractionInputHash({
+      title: noteRow.title,
+      body: noteRow.body,
+      transcript: resolvedTranscript,
+      attachments: postProcessAttachments,
+      locale,
+      mode: 'extract',
+    });
+    const rawOutputJson = JSON.stringify({
+      ...reconciledOutput,
+      _inputHash: completedInputHash,
+    });
 
     const extraction = AiActivityEntrySchema.parse({
       id: extractionId,
@@ -1377,6 +1580,7 @@ export async function extractNoteWithAi(
     });
 
     await env.DB.batch([
+      prepareBumpSyncCursor(env.DB, userId, completedIso),
       env.DB.prepare(
         `UPDATE ai_extractions
          SET status = 'completed',
@@ -1407,9 +1611,10 @@ export async function extractNoteWithAi(
          SET ai_status = 'ready',
              ai_error_code = NULL,
              summary = COALESCE(?, summary),
+             sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
              updated_at = ?
          WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-      ).bind(reconciledOutput.summary, completedIso, noteRow.id, userId),
+      ).bind(reconciledOutput.summary, userId, completedIso, noteRow.id, userId),
     ]);
 
     const settleResult = await creditsService.settleCredits({
@@ -1480,13 +1685,15 @@ export async function extractNoteWithAi(
         );
       }
       rollbackStatements.push(
+        prepareBumpSyncCursor(env.DB, userId, failedIso),
         env.DB.prepare(
           `UPDATE notes
            SET ai_status = 'failed',
                ai_error_code = 'INTERNAL_ERROR',
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
                updated_at = ?
            WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-        ).bind(failedIso, noteRow.id, userId),
+        ).bind(userId, failedIso, noteRow.id, userId),
       );
       await env.DB.batch(rollbackStatements);
     } catch (rollbackError) {
@@ -1568,6 +1775,10 @@ export async function runQuickAction(
   const timezone = userRow?.timezone ?? 'UTC';
   const { provider, initialModelId } = resolveProvider(env, deps, getNow);
 
+  if (deps?.signal?.aborted) {
+    throw new AiServiceError('INTERNAL_ERROR', 503, 'AI quick-action request aborted');
+  }
+
   const creditsService = createCreditsService(env.DB);
   const reservation = await creditsService.reserveCredits({
     userId,
@@ -1580,15 +1791,17 @@ export async function runQuickAction(
 
   if (!reservation.ok) {
     if (input.noteId !== undefined) {
-      await env.DB.prepare(
-        `UPDATE notes
-         SET ai_status = 'quota_blocked',
-             ai_error_code = 'INSUFFICIENT_CREDITS',
-             updated_at = ?
-         WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-      )
-        .bind(nowIso, input.noteId, userId)
-        .run();
+      await env.DB.batch([
+        prepareBumpSyncCursor(env.DB, userId, nowIso),
+        env.DB.prepare(
+          `UPDATE notes
+           SET ai_status = 'quota_blocked',
+               ai_error_code = 'INSUFFICIENT_CREDITS',
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+        ).bind(userId, nowIso, input.noteId, userId),
+      ]);
     }
 
     throw new AiServiceError(
@@ -1636,6 +1849,7 @@ export async function runQuickAction(
       locale,
       currentDateTimeIso: nowIso,
       timezone,
+      ...(deps?.signal ? { signal: deps.signal } : {}),
     });
     const validatedOutput: QuickActionOutput = QuickActionOutputSchema.parse(providerResult.output);
 
@@ -1956,6 +2170,10 @@ export async function runNoteFeedback(
   const mergedTasks = mergeTaskContexts(existingTaskRows, input.clientTasks);
   const { provider, initialModelId } = resolveProvider(env, deps, getNow);
 
+  if (deps?.signal?.aborted) {
+    throw new AiServiceError('INTERNAL_ERROR', 503, 'AI note-feedback request aborted');
+  }
+
   const creditsService = createCreditsService(env.DB);
   const reservation = await creditsService.reserveCredits({
     userId,
@@ -2015,6 +2233,7 @@ export async function runNoteFeedback(
       currentDateTimeIso: nowIso,
       timezone,
       locale,
+      ...(deps?.signal ? { signal: deps.signal } : {}),
     };
 
     const providerResult: NoteFeedbackProviderResult = provider.runNoteFeedback
@@ -2254,6 +2473,10 @@ export async function runAgentTurn(
   const mergedTasks = mergeTaskContexts(existingTaskRows, input.clientTasks);
   const { provider, initialModelId } = resolveProvider(env, deps, getNow);
 
+  if (deps?.signal?.aborted) {
+    throw new AiServiceError('INTERNAL_ERROR', 503, 'AI agent request aborted');
+  }
+
   const creditsService = createCreditsService(env.DB);
   const reservation = await creditsService.reserveCredits({
     userId,
@@ -2314,6 +2537,7 @@ export async function runAgentTurn(
       currentDateTimeIso: nowIso,
       timezone,
       locale,
+      ...(deps?.signal ? { signal: deps.signal } : {}),
     };
 
     const providerResult: AgentTurnProviderResult = provider.runAgentTurn

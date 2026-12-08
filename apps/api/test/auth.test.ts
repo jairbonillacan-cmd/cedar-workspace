@@ -1006,4 +1006,67 @@ describe('Cedar BetterAuth D1 module, Turnstile, rate limiter, and requireAuth',
     // IP A must STILL be rate-limited (429)!
     expect((await hitIp('198.51.100.1')).status).toBe(429);
   });
+
+  it('returns 503 Service temporarily unavailable on transient getSession failure without logging user out (401)', async () => {
+    const db = openDb();
+    const healthyEnv = createTestEnv(db);
+    const app = createTestApp();
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    // Sign up first to obtain a valid signed session cookie
+    const signUpRes = await app.fetch(
+      new Request('http://localhost:8787/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:5173',
+        },
+        body: JSON.stringify({
+          name: 'Outage User',
+          email: 'outage@cedar.local',
+          password: 'CedarPassword123!',
+        }),
+      }),
+      healthyEnv,
+    );
+    expect(signUpRes.status).toBe(200);
+    const validCookieHeader = toCookieHeader(extractSetCookies(signUpRes));
+
+    // Now simulate a transient D1 outage during session lookup
+    const brokenD1 = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare' || prop === 'batch' || prop === 'exec') {
+          return () => {
+            throw new Error('D1 transient network outage');
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as D1Database;
+
+    const brokenEnv = createTestEnv(brokenD1);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await app.fetch(
+      new Request('http://localhost:8787/v1/me', {
+        method: 'GET',
+        headers: {
+          cookie: validCookieHeader,
+          'x-request-id': 'req-transient-503',
+        },
+      }),
+      brokenEnv,
+    );
+
+    expect(res.status).toBe(503);
+    const body = ApiErrorResponseSchema.parse(await res.json());
+    expect(body).toEqual({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Service temporarily unavailable',
+        requestId: 'req-transient-503',
+      },
+    });
+    expect(errorSpy).toHaveBeenCalled();
+  });
 });

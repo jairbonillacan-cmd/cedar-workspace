@@ -67,3 +67,14 @@
     opacity: 0;
   }
 }
+
+[data-reduce-motion="true"] .cedar-thinking__shimmer,
+[data-reduce-motion="true"] .cedar-thinking__done {
+  animation: none;
+  transform: none;
+}
+
+[data-reduce-motion="true"] .cedar-thinking__shimmer::before {
+  animation: none;
+  opacity: 0;
+}

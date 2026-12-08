@@ -467,7 +467,7 @@
   .cedar-time-dial__floating-minute {
     fill: var(--on-action-primary);
     font-family: var(--font-sans);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 700;
     text-anchor: middle;
     dominant-baseline: central;
@@ -501,12 +501,12 @@
   }
 
   .cedar-time-dial__num--hour {
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     font-weight: 600;
   }
 
   .cedar-time-dial__num--minute {
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 500;
   }
 
@@ -614,12 +614,22 @@
     }
   }
 
-  :root[data-reduce-motion="true"] .cedar-time-dial__hand-group,
-  :root[data-reduce-motion="true"] .cedar-time-dial__hand-line,
-  :root[data-reduce-motion="true"] .cedar-time-dial__hand-tip,
-  :root[data-reduce-motion="true"] .cedar-time-dial__ring,
-  :root[data-reduce-motion="true"] .cedar-date-popover__day,
-  :root[data-reduce-motion="true"] .cedar-quiet-empty__cta {
+  [data-reduce-motion="true"] .cedar-time-dial__hand-group,
+  [data-reduce-motion="true"] .cedar-time-dial__hand-line,
+  [data-reduce-motion="true"] .cedar-time-dial__hand-tip,
+  [data-reduce-motion="true"] .cedar-time-dial__ring,
+  [data-reduce-motion="true"] .cedar-time-dial__num,
+  [data-reduce-motion="true"] .cedar-date-popover__day,
+  [data-reduce-motion="true"] .cedar-date-popover__link,
+  [data-reduce-motion="true"] .cedar-date-popover__nav,
+  [data-reduce-motion="true"] .cedar-date-popover__picker-cell,
+  [data-reduce-motion="true"] .cedar-date-popover__clear-pill,
+  [data-reduce-motion="true"] .cedar-picker-trigger,
+  [data-reduce-motion="true"] .cedar-time-popover__chip-btn,
+  [data-reduce-motion="true"] .cedar-time-popover__period-btn,
+  [data-reduce-motion="true"] .cedar-time-popover__clear-btn,
+  [data-reduce-motion="true"] .cedar-time-popover__done-btn,
+  [data-reduce-motion="true"] .cedar-quiet-empty__cta {
     transition: none;
   }
 
@@ -628,7 +638,17 @@
     .cedar-time-dial__hand-line,
     .cedar-time-dial__hand-tip,
     .cedar-time-dial__ring,
+    .cedar-time-dial__num,
     .cedar-date-popover__day,
+    .cedar-date-popover__link,
+    .cedar-date-popover__nav,
+    .cedar-date-popover__picker-cell,
+    .cedar-date-popover__clear-pill,
+    .cedar-picker-trigger,
+    .cedar-time-popover__chip-btn,
+    .cedar-time-popover__period-btn,
+    .cedar-time-popover__clear-btn,
+    .cedar-time-popover__done-btn,
     .cedar-quiet-empty__cta {
       transition: none;
     }

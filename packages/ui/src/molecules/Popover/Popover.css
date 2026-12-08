@@ -1,26 +1,22 @@
-@keyframes cedar-popover-blur-in {
+@keyframes cedar-popover-panel-in {
   from {
     opacity: 0;
-    filter: blur(12px);
-    transform: scale(0.92);
+    transform: translateY(var(--cedar-popover-offset-y, -4px)) scale(0.95);
   }
   to {
     opacity: 1;
-    filter: blur(0);
-    transform: scale(1);
+    transform: translateY(0) scale(1);
   }
 }
 
-@keyframes cedar-popover-blur-out {
+@keyframes cedar-popover-panel-out {
   from {
     opacity: 1;
-    filter: blur(0);
-    transform: scale(1);
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    filter: blur(8px);
-    transform: scale(0.94);
+    transform: translateY(var(--cedar-popover-exit-y, -2px)) scale(0.96);
   }
 }
 
@@ -50,22 +46,32 @@
     background-color: var(--bg-canvas, var(--bg-surface));
     color: var(--text-primary);
     border: 1px solid var(--border-pane, var(--border-subtle));
-    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.16));
+    box-shadow: var(--shadow-modal);
     transform-origin: var(--cedar-transform-origin, var(--radix-popover-content-transform-origin));
     max-width: calc(100vw - var(--space-8));
     outline: none;
     overscroll-behavior: contain;
   }
 
+  .cedar-popover-content[data-side="top"] {
+    --cedar-popover-offset-y: 4px;
+    --cedar-popover-exit-y: 2px;
+  }
+
+  .cedar-popover-content[data-side="left"],
+  .cedar-popover-content[data-side="right"] {
+    --cedar-popover-offset-y: 0px;
+    --cedar-popover-exit-y: 0px;
+  }
+
   .cedar-popover-content.cedar-popover-pop[data-state="open"] {
-    animation: cedar-popover-blur-in 320ms var(--ease-spring-soft, cubic-bezier(0.22, 1, 0.36, 1))
-      forwards;
-    will-change: transform, opacity, filter;
+    animation: cedar-popover-panel-in 200ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1))
+      backwards;
   }
 
   .cedar-popover-content.cedar-popover-pop[data-state="closed"] {
-    animation: cedar-popover-blur-out 160ms var(--ease-flow, cubic-bezier(0.4, 0, 1, 1)) forwards;
-    will-change: transform, opacity, filter;
+    animation: cedar-popover-panel-out 130ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1))
+      forwards;
   }
 
   :root[data-theme="dark"] .cedar-popover-content:not(.cedar-popover-content--glass-inverted),
@@ -82,25 +88,25 @@
 
   /* ── Translucent dark glass-inverted surface variant ─────────── */
   .cedar-popover-content--glass-inverted {
-    background-color: var(--bg-glass-inverted, rgba(46, 46, 52, 0.86));
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
-    color: var(--text-on-glass-inverted, #ffffff);
-    border-color: var(--border-glass-inverted, rgba(255, 255, 255, 0.14));
-    box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.28));
+    background-color: var(--bg-glass-inverted);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    color: var(--text-on-glass-inverted);
+    border-color: var(--border-glass-inverted);
+    box-shadow: var(--shadow-modal);
   }
 
   .cedar-popover-content--glass-inverted .cedar-popover-title {
-    color: var(--text-on-glass-inverted, #ffffff);
+    color: var(--text-on-glass-inverted);
   }
 
   .cedar-popover-content--glass-inverted .cedar-popover-description {
-    color: color-mix(in srgb, var(--text-on-glass-inverted, #ffffff) 74%, transparent);
+    color: color-mix(in srgb, var(--text-on-glass-inverted) 74%, transparent);
   }
 
   .cedar-popover-content--glass-inverted .cedar-popover-arrow {
-    fill: var(--bg-glass-inverted, rgba(46, 46, 52, 0.86));
-    stroke: var(--border-glass-inverted, rgba(255, 255, 255, 0.14));
+    fill: var(--bg-glass-inverted);
+    stroke: var(--border-glass-inverted);
   }
 
   .cedar-popover-content--auto {
@@ -198,4 +204,18 @@
     filter: none;
     will-change: auto;
   }
+}
+
+[data-reduce-motion="true"] .cedar-popover-content.cedar-popover-pop[data-state="open"] {
+  animation: cedar-popover-fade-in var(--dur-micro) ease forwards;
+  transform: none;
+  filter: none;
+  will-change: auto;
+}
+
+[data-reduce-motion="true"] .cedar-popover-content.cedar-popover-pop[data-state="closed"] {
+  animation: cedar-popover-fade-out var(--dur-micro) ease forwards;
+  transform: none;
+  filter: none;
+  will-change: auto;
 }

@@ -1329,4 +1329,158 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
       { startAt: '2026-12-08T14:00:00.000Z', endAt: '2026-12-08T15:00:00.000Z' },
     ]);
   });
+
+  it('attaches 15s timeout AbortSignal, enforces maxCalendars plan quota, stops old watch channels, and caps renewal batches at 50', async () => {
+    // 1. Outbound Google Calendar fetches attach an AbortSignal timeout
+    let observedSignal: AbortSignal | undefined;
+    const timeoutAdapter = createGoogleCalendarAdapter({
+      fetch: async (_input, init) => {
+        observedSignal = init?.signal ?? undefined;
+        return jsonResponse({ items: [] });
+      },
+    });
+    await timeoutAdapter.listCalendars({
+      id: 'conn-sig',
+      userId: 'user-sig',
+      providerId: 'google',
+      externalCalendarId: 'primary',
+      accessToken: 'tok-sig',
+    });
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+
+    // 2. Enforce maxCalendars (beta_free = 1) on connect, allow reauth when needs_reauth, and allow up to 5 on pro
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-quota', 'quota@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('quota-access', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('quota-refresh', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiresLater = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           watch_channel_id, watch_resource_id, status, created_at, updated_at
+         ) VALUES (
+           'conn-q1', 'user-quota', 'google', 'quota@cedar.local', 'primary',
+           'Primary', ?, ?, ?, 'old-chan-1', 'old-res-1', 'active', ?, ?
+         )`,
+      )
+      .bind(encryptedAccess, encryptedRefresh, expiresLater, nowIso, nowIso)
+      .run();
+
+    // beta_free has maxCalendars = 1 -> attempting to start another connect returns 403 FORBIDDEN
+    const blockedConnect = await h.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-quota',
+    });
+    expect(blockedConnect.status).toBe(403);
+    const blockedBody = (await blockedConnect.json()) as ApiErrorResponse;
+    expect(blockedBody.error.code).toBe('FORBIDDEN');
+
+    // Marking existing connection needs_reauth allows starting OAuth again to re-authenticate
+    await h.d1
+      .prepare(`UPDATE calendar_connections SET status = 'needs_reauth' WHERE id = 'conn-q1'`)
+      .run();
+    const reauthConnect = await h.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-quota',
+    });
+    expect(reauthConnect.status).toBe(200);
+
+    // Upgrading user to pro (maxCalendars = 5) allows connecting another calendar while active
+    await h.d1
+      .prepare(`UPDATE calendar_connections SET status = 'active' WHERE id = 'conn-q1'`)
+      .run();
+    await h.d1
+      .prepare(
+        `INSERT INTO user_subscriptions (
+           user_id, plan_code, status, current_period_start, current_period_end, created_at, updated_at
+         ) VALUES ('user-quota', 'pro', 'active', ?, ?, ?, ?)`,
+      )
+      .bind(nowIso, expiresLater, nowIso, nowIso)
+      .run();
+    const proConnect = await h.request('/v1/calendar/connections/google/connect', {
+      method: 'POST',
+      userId: 'user-quota',
+    });
+    expect(proConnect.status).toBe(200);
+
+    // 3. registerWatchChannel calls best-effort channels/stop on old watch channel before creating new one
+    const stoppedChannels: Array<{ id: string; resourceId: string }> = [];
+    h.setFetchHandler((call) => {
+      if (call.url.endsWith('/channels/stop')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string; resourceId: string };
+        stoppedChannels.push(parsed);
+        return new Response(null, { status: 204 });
+      }
+      if (call.url.includes('/events/watch')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'new-res-2',
+          expiration: String(h.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const connService = h.createService();
+    const watchRes = await connService.registerWatchChannel('user-quota', 'conn-q1');
+    expect(watchRes.status).toBe('active');
+    expect(watchRes.resourceId).toBe('new-res-2');
+    expect(stoppedChannels).toEqual([{ id: 'old-chan-1', resourceId: 'old-res-1' }]);
+
+    // 4. renewExpiringWatchChannels caps each cron batch at 50 connections
+    const hCap = createHarness(openDbs);
+    await seedUser(hCap.d1, 'user-cap', 'cap@cedar.local');
+    const capStatements: D1PreparedStatement[] = [];
+    const expiringIso = new Date(hCap.getNow().getTime() + 3_600_000).toISOString();
+    for (let i = 0; i < 55; i += 1) {
+      capStatements.push(
+        hCap.d1
+          .prepare(
+            `INSERT INTO calendar_connections (
+               id, user_id, provider_id, external_calendar_id,
+               access_token_encrypted, refresh_token_encrypted, token_expires_at,
+               watch_expires_at, status, created_at, updated_at
+             ) VALUES (?, 'user-cap', 'google', ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          )
+          .bind(
+            `conn-cap-${String(i).padStart(2, '0')}`,
+            `cal-${i}@cedar.local`,
+            encryptedAccess,
+            encryptedRefresh,
+            expiresLater,
+            expiringIso,
+            nowIso,
+            nowIso,
+          ),
+      );
+    }
+    await hCap.d1.batch(capStatements);
+
+    hCap.setFetchHandler((call) => {
+      if (call.url.includes('/events/watch')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'res-cap',
+          expiration: String(hCap.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const renewSummary = await hCap.createService().renewExpiringWatchChannels(hCap.getNow());
+    expect(renewSummary).toEqual({
+      checked: 50,
+      renewed: 50,
+      needsReauth: 0,
+      failed: 0,
+    });
+  });
 });

@@ -57,6 +57,8 @@ export const SyncPushItemResultSchema = z.object({
   serverVersion: z.number().int().nonnegative().optional(),
   syncSeq: z.number().int().nonnegative().optional(),
   conflictCopySaved: z.boolean().optional(),
+  conflictCopyId: IdSchema.optional(),
+  conflictCopyBody: z.string().optional(),
   errorCode: ApiErrorCodeSchema.optional(),
   errorMessage: z.string().min(1).optional(),
 });

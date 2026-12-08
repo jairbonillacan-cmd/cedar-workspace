@@ -350,3 +350,13 @@
     transform: none;
   }
 }
+
+[data-reduce-motion="true"] .cedar-chip--interactive,
+[data-reduce-motion="true"] .cedar-chip__remove {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-chip--interactive:active:not(:disabled, [aria-disabled="true"]),
+[data-reduce-motion="true"] .cedar-chip__remove:active:not(:disabled) {
+  transform: none;
+}

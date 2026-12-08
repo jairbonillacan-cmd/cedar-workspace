@@ -11,6 +11,5 @@
 
   .cedar-rolling-num__digit {
     display: inline-block;
-    will-change: transform, opacity, filter;
   }
 }

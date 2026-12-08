@@ -1,57 +1,45 @@
-@property --cedar-reveal-stop {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
-}
-
 @keyframes cedar-radial-wave-out {
   0% {
-    --cedar-reveal-stop: 0%;
-    opacity: 0.56;
+    transform: scale(0.84);
+    opacity: 0.42;
   }
   55% {
-    --cedar-reveal-stop: 76%;
-    opacity: 0.28;
+    transform: scale(1.06);
+    opacity: 0.18;
   }
   100% {
-    --cedar-reveal-stop: 125%;
+    transform: scale(1.18);
     opacity: 0;
   }
 }
 
 @layer components {
-  /* Radial soft wash sweeping outward as floating modals/pickers open */
+  /* Radial soft wash sweeping outward as floating modals/pickers open (composited transform + opacity only) */
   .cedar-radial-reveal {
-    --reveal-x: 50%;
-    --reveal-y: 50%;
     position: absolute;
     inset: 0;
     z-index: 6;
     border-radius: inherit;
     pointer-events: none;
+    transform-origin: center center;
     background: radial-gradient(
-      circle at var(--reveal-x) var(--reveal-y),
-      transparent var(--cedar-reveal-stop),
-      color-mix(in srgb, var(--bg-canvas, var(--bg-surface)) 78%, transparent)
-        calc(var(--cedar-reveal-stop) + 34%)
+      circle at center,
+      transparent 28%,
+      color-mix(in srgb, var(--bg-canvas, var(--bg-surface)) 64%, transparent) 85%
     );
-    animation: cedar-radial-wave-out 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    will-change: opacity;
+    animation: cedar-radial-wave-out 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .cedar-radial-reveal[data-origin="top-right"] {
-    --reveal-x: 86%;
-    --reveal-y: 12%;
+    transform-origin: 86% 12%;
   }
 
   .cedar-radial-reveal[data-origin="top-left"] {
-    --reveal-x: 14%;
-    --reveal-y: 12%;
+    transform-origin: 14% 12%;
   }
 
   .cedar-radial-reveal[data-origin="bottom-center"] {
-    --reveal-x: 50%;
-    --reveal-y: 88%;
+    transform-origin: 50% 88%;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -109,7 +97,6 @@
 
   .cedar-liquid-morph {
     overflow: hidden;
-    will-change: transform, width, height, border-radius;
   }
 
   .cedar-liquid-morph__veil {
@@ -124,7 +111,6 @@
     flex: 0 0 auto;
     max-width: calc(100vw - 2rem);
     transform-origin: top right;
-    will-change: transform, opacity, filter;
   }
 
   /* Sliding selection highlight; the option hosting it needs position: relative + isolation. */

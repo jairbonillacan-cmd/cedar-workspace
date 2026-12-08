@@ -1,14 +1,21 @@
-import type {
-  CalendarConnectionStatus,
-  CalendarConnectionSummary,
-  CalendarEvent,
-  CalendarProviderId,
-  CalendarSyncStatus,
+import {
+  type CalendarConnectionStatus,
+  type CalendarConnectionSummary,
+  type CalendarEvent,
+  type CalendarProviderId,
+  type CalendarSyncStatus,
+  PLAN_DEFAULTS,
+  type PlanCode,
 } from '@cedar/domain';
-import { and, asc, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lte, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { type CedarDb, createDb } from '../../db/client';
-import { calendarConnections, calendarEvents } from '../../db/schema';
+import {
+  calendarConnections,
+  calendarEvents,
+  planDefinitions,
+  userSubscriptions,
+} from '../../db/schema';
 import type { AppEnv } from '../../env';
 import {
   CalendarProviderApiError,
@@ -38,6 +45,7 @@ export const DEFAULT_GOOGLE_WEBHOOK_PATH = '/api/calendar/webhooks/google-calend
 
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
 const WATCH_RENEWAL_HORIZON_MS = 24 * 60 * 60 * 1000;
+const WATCH_RENEWAL_BATCH_LIMIT = 50;
 const FALLBACK_EVENT_DURATION_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RETURN_URL_LENGTH = 512;
@@ -364,6 +372,7 @@ export class CalendarConnectionsService {
    */
   async startGoogleConnect(userId: string, returnUrl?: string): Promise<StartGoogleConnectResult> {
     const config = this.requireGoogleConfig();
+    await this.assertCalendarConnectionQuota(userId, { onlyActive: true });
     const safeReturnUrl = sanitizeReturnUrl(returnUrl, DEFAULT_CALENDAR_RETURN_URL);
     const nowMs = this.now().getTime();
 
@@ -491,6 +500,11 @@ export class CalendarConnectionsService {
       )
       .orderBy(desc(calendarConnections.updatedAt))
       .limit(1);
+
+    const isNewActiveConnection = !existing || existing.deletedAt !== null;
+    if (isNewActiveConnection) {
+      await this.assertCalendarConnectionQuota(userId, { onlyActive: false });
+    }
 
     let connectionId: string;
     if (existing) {
@@ -918,22 +932,61 @@ export class CalendarConnectionsService {
 
     let revoked = false;
     const encryptionKey = this.env.TOKEN_ENCRYPTION_KEY?.trim();
-    if (connection.providerId === 'google' && encryptionKey && this.googleAdapter.revokeToken) {
-      const encryptedToRevoke = connection.refreshTokenEncrypted || connection.accessTokenEncrypted;
-      if (encryptedToRevoke) {
+    if (connection.providerId === 'google' && encryptionKey) {
+      if (
+        connection.watchChannelId &&
+        connection.watchResourceId &&
+        typeof this.googleAdapter.stopWatch === 'function' &&
+        connection.accessTokenEncrypted
+      ) {
         try {
-          const plaintextToken = await decryptSecretToken(encryptedToRevoke, encryptionKey);
-          await this.googleAdapter.revokeToken(plaintextToken);
-          revoked = true;
+          const plaintextAccess = await decryptSecretToken(
+            connection.accessTokenEncrypted,
+            encryptionKey,
+          );
+          await this.googleAdapter.stopWatch(
+            {
+              id: connection.id,
+              userId: connection.userId,
+              providerId: 'google',
+              externalCalendarId: connection.externalCalendarId,
+              accessToken: plaintextAccess,
+            },
+            {
+              channelId: connection.watchChannelId,
+              resourceId: connection.watchResourceId,
+            },
+          );
         } catch (error) {
           console.error(
             JSON.stringify({
-              event: 'calendar.google.revoke_best_effort_failed',
+              event: 'calendar.google.watch_stop_best_effort_failed',
               userId,
               connectionId,
               errorName: error instanceof Error ? error.name : 'Error',
             }),
           );
+        }
+      }
+
+      if (this.googleAdapter.revokeToken) {
+        const encryptedToRevoke =
+          connection.refreshTokenEncrypted || connection.accessTokenEncrypted;
+        if (encryptedToRevoke) {
+          try {
+            const plaintextToken = await decryptSecretToken(encryptedToRevoke, encryptionKey);
+            await this.googleAdapter.revokeToken(plaintextToken);
+            revoked = true;
+          } catch (error) {
+            console.error(
+              JSON.stringify({
+                event: 'calendar.google.revoke_best_effort_failed',
+                userId,
+                connectionId,
+                errorName: error instanceof Error ? error.name : 'Error',
+              }),
+            );
+          }
         }
       }
     }
@@ -1010,6 +1063,39 @@ export class CalendarConnectionsService {
       let tokenState = await this.resolveActiveAccessToken(connection, config, {
         forceRefresh: false,
       });
+
+      // Best-effort stop any previous Google watch channel before replacing it with a new one.
+      if (
+        connection.watchChannelId &&
+        connection.watchResourceId &&
+        typeof this.googleAdapter.stopWatch === 'function'
+      ) {
+        try {
+          await this.googleAdapter.stopWatch(
+            {
+              id: connection.id,
+              userId: connection.userId,
+              providerId: 'google',
+              externalCalendarId: connection.externalCalendarId,
+              accessToken: tokenState.accessToken,
+            },
+            {
+              channelId: connection.watchChannelId,
+              resourceId: connection.watchResourceId,
+            },
+          );
+        } catch (stopError) {
+          console.error(
+            JSON.stringify({
+              event: 'calendar.google.watch_stop_best_effort_failed',
+              userId,
+              connectionId: connection.id,
+              channelId: connection.watchChannelId,
+              errorName: stopError instanceof Error ? stopError.name : 'Error',
+            }),
+          );
+        }
+      }
 
       try {
         watch = await invokeWatch(tokenState.accessToken);
@@ -1154,7 +1240,8 @@ export class CalendarConnectionsService {
           ),
         ),
       )
-      .orderBy(asc(calendarConnections.watchExpiresAt), asc(calendarConnections.id));
+      .orderBy(asc(calendarConnections.watchExpiresAt), asc(calendarConnections.id))
+      .limit(WATCH_RENEWAL_BATCH_LIMIT);
 
     let renewed = 0;
     let needsReauth = 0;
@@ -1187,6 +1274,71 @@ export class CalendarConnectionsService {
       needsReauth,
       failed,
     };
+  }
+
+  private async resolvePlanCalendarLimit(
+    userId: string,
+  ): Promise<{ planCode: PlanCode; maxCalendars: number }> {
+    const [subRow] = await this.db
+      .select({
+        planCode: userSubscriptions.planCode,
+        status: userSubscriptions.status,
+      })
+      .from(userSubscriptions)
+      .where(eq(userSubscriptions.userId, userId))
+      .limit(1);
+
+    const effectiveCode: PlanCode =
+      subRow && (subRow.status === 'active' || subRow.status === 'trialing')
+        ? subRow.planCode
+        : 'beta_free';
+
+    const [planRow] = await this.db
+      .select({ maxCalendars: planDefinitions.maxCalendars })
+      .from(planDefinitions)
+      .where(eq(planDefinitions.code, effectiveCode))
+      .limit(1);
+
+    return {
+      planCode: effectiveCode,
+      maxCalendars: planRow?.maxCalendars ?? PLAN_DEFAULTS[effectiveCode].maxCalendars,
+    };
+  }
+
+  private async assertCalendarConnectionQuota(
+    userId: string,
+    options: { onlyActive: boolean },
+  ): Promise<void> {
+    const { planCode, maxCalendars } = await this.resolvePlanCalendarLimit(userId);
+    const existingRows = await this.db
+      .select({ id: calendarConnections.id })
+      .from(calendarConnections)
+      .where(
+        options.onlyActive
+          ? and(
+              eq(calendarConnections.userId, userId),
+              eq(calendarConnections.status, 'active'),
+              isNull(calendarConnections.deletedAt),
+            )
+          : and(
+              eq(calendarConnections.userId, userId),
+              ne(calendarConnections.status, 'disconnected'),
+              isNull(calendarConnections.deletedAt),
+            ),
+      );
+
+    if (existingRows.length >= maxCalendars) {
+      throw new CalendarError(
+        'FORBIDDEN',
+        403,
+        `Calendar connection limit reached (${maxCalendars}) for plan ${planCode}`,
+        {
+          planCode,
+          maxCalendars,
+          activeConnections: existingRows.length,
+        },
+      );
+    }
   }
 
   private requireGoogleConfig(): ResolvedGoogleConfig {

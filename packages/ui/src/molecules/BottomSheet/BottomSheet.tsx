@@ -6,7 +6,9 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  type TransitionEvent,
   useCallback,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -16,6 +18,109 @@ import './BottomSheet.css';
 const DISMISS_DISTANCE_PX = 96;
 const DISMISS_VELOCITY_PX_PER_MS = 0.35;
 const MIN_FLICK_DISTANCE_PX = 24;
+const VELOCITY_WINDOW_MS = 60;
+const VELOCITY_STALE_MS = 100;
+const BODY_DRAG_SLOP_PX = 6;
+const DISMISS_TRANSITION_MS = 220;
+const SNAP_FALLBACK_MS = 300;
+const HEADER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"]';
+const BODY_INTERACTIVE_SELECTOR =
+  'input, textarea, select, [role="slider"], [contenteditable="true"]';
+
+interface DragSample {
+  y: number;
+  t: number;
+}
+
+interface DragState {
+  pointerId: number;
+  source: 'handle' | 'header' | 'body';
+  bodyEl: HTMLElement | null;
+  activated: boolean;
+  startX: number;
+  startY: number;
+  initialOffsetY: number;
+  offsetY: number;
+  samples: DragSample[];
+}
+
+function isReducedMotionActive(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
+    return true;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function readCurrentTranslateY(node: HTMLElement | null): number {
+  if (!node || typeof window === 'undefined') {
+    return 0;
+  }
+  const transform = window.getComputedStyle(node).transform;
+  if (!transform || transform === 'none') {
+    return 0;
+  }
+  const matrix3dMatch = transform.match(/^matrix3d\((.+)\)$/);
+  if (matrix3dMatch?.[1]) {
+    const parts = matrix3dMatch[1].split(',');
+    const ty = Number.parseFloat(parts[13] ?? '0');
+    return Number.isFinite(ty) ? ty : 0;
+  }
+  const matrixMatch = transform.match(/^matrix\((.+)\)$/);
+  if (matrixMatch?.[1]) {
+    const parts = matrixMatch[1].split(',');
+    const ty = Number.parseFloat(parts[5] ?? '0');
+    return Number.isFinite(ty) ? ty : 0;
+  }
+  return 0;
+}
+
+function hasScrolledAncestor(target: Element, boundary: HTMLElement): boolean {
+  let current: Element | null = target;
+  while (current && current !== boundary) {
+    if (current instanceof HTMLElement && current.scrollTop > 0) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return boundary.scrollTop > 0;
+}
+
+function computeRecentVelocity(samples: readonly DragSample[], now: number): number {
+  if (samples.length < 2) {
+    return 0;
+  }
+  const last = samples[samples.length - 1];
+  if (!last || now - last.t > VELOCITY_STALE_MS) {
+    return 0;
+  }
+  let anchor = last;
+  for (let i = samples.length - 2; i >= 0; i -= 1) {
+    const candidate = samples[i];
+    if (!candidate) {
+      break;
+    }
+    if (last.t - candidate.t <= VELOCITY_WINDOW_MS) {
+      anchor = candidate;
+    } else {
+      if (anchor === last && last.t - candidate.t <= VELOCITY_STALE_MS) {
+        anchor = candidate;
+      }
+      break;
+    }
+  }
+  if (anchor === last) {
+    return 0;
+  }
+  const dt = Math.max(1, last.t - anchor.t);
+  return (last.y - anchor.y) / dt;
+}
 
 export const BottomSheetRoot = DialogPrimitive.Root;
 export const BottomSheetTrigger = DialogPrimitive.Trigger;
@@ -55,18 +160,27 @@ export function BottomSheetContent({
   onEscapeKeyDown,
   onPointerDownOutside,
   onInteractOutside,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onTransitionEnd,
   children,
   ref,
   ...props
 }: BottomSheetContentProps) {
   const internalRef = useRef<HTMLDivElement | null>(null);
-  const dragStateRef = useRef<{
-    pointerId: number;
-    startY: number;
-    startTime: number;
-    offsetY: number;
-  } | null>(null);
-  const [dragMode, setDragMode] = useState<'idle' | 'dragging' | 'snapping'>('idle');
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  const dismissTimerRef = useRef<number | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
+  const dismissCommittedRef = useRef(false);
+  const onSwipeDismissRef = useRef(onSwipeDismiss);
+  onSwipeDismissRef.current = onSwipeDismiss;
+
+  const [dragMode, setDragMode] = useState<'idle' | 'dragging' | 'snapping' | 'dismissing'>('idle');
+  const dragModeRef = useRef(dragMode);
+  dragModeRef.current = dragMode;
 
   const setMergedRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -80,38 +194,204 @@ export function BottomSheetContent({
     [ref],
   );
 
-  const resetTransform = () => {
+  const clearTimers = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      window.clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const resetInlineStyles = useCallback(() => {
     if (internalRef.current) {
       internalRef.current.style.transform = '';
+      internalRef.current.style.transition = '';
     }
-  };
+    if (overlayRef.current) {
+      overlayRef.current.style.opacity = '';
+      overlayRef.current.style.transition = '';
+    }
+  }, []);
 
-  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+  const updateOverlayOpacity = useCallback((offsetY: number) => {
+    const sheetEl = internalRef.current;
+    const overlayEl = overlayRef.current;
+    if (!sheetEl || !overlayEl) {
+      return;
+    }
+    const rectHeight = sheetEl.getBoundingClientRect().height;
+    const sheetHeight = Math.max(1, rectHeight || sheetEl.offsetHeight || 320);
+    const progress = Math.max(0, Math.min(1, offsetY / sheetHeight));
+    overlayEl.style.opacity = String(1 - progress);
+  }, []);
+
+  const commitSwipeDismiss = useCallback(() => {
+    if (dismissCommittedRef.current) {
+      return;
+    }
+    dismissCommittedRef.current = true;
+    if (dismissTimerRef.current !== null) {
+      window.clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+    onSwipeDismissRef.current?.();
+  }, []);
+
+  const finishSnapBack = useCallback(() => {
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
+    }
+    if (dragModeRef.current === 'snapping') {
+      resetInlineStyles();
+      setDragMode('idle');
+    }
+  }, [resetInlineStyles]);
+
+  const handleContentPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    onPointerDown?.(event);
     if (!dismissible || dragStateRef.current !== null) {
       return;
     }
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) {
+      return;
+    }
+
+    const inHandle = Boolean(target.closest('.cedar-sheet-handle-zone'));
+    const inHeader = !inHandle && Boolean(target.closest('.cedar-sheet-header'));
+    const bodyEl = !inHandle && !inHeader ? target.closest<HTMLElement>('.cedar-sheet-body') : null;
+
+    if (!inHandle && !inHeader && !bodyEl) {
+      return;
+    }
+
+    if (inHeader && target.closest(HEADER_INTERACTIVE_SELECTOR)) {
+      return;
+    }
+
+    if (bodyEl) {
+      if (target.closest(BODY_INTERACTIVE_SELECTOR) || hasScrolledAncestor(target, bodyEl)) {
+        return;
+      }
+      const pointerId = event.pointerId ?? 0;
+      const now = Date.now();
+      dragStateRef.current = {
+        pointerId,
+        source: 'body',
+        bodyEl,
+        activated: false,
+        startX: event.clientX,
+        startY: event.clientY,
+        initialOffsetY: 0,
+        offsetY: 0,
+        samples: [{ y: 0, t: now }],
+      };
+      return;
+    }
+
+    // Handle or header drag: activate immediately, allowing mid-flight catch
+    clearTimers();
+    dismissCommittedRef.current = false;
+    const currentY =
+      dragModeRef.current === 'snapping' || dragModeRef.current === 'dismissing'
+        ? Math.max(0, readCurrentTranslateY(internalRef.current))
+        : 0;
+
+    if (internalRef.current) {
+      internalRef.current.style.transition = '';
+      if (currentY > 0) {
+        internalRef.current.style.transform = `translateY(${currentY}px)`;
+      }
+    }
+    if (overlayRef.current) {
+      overlayRef.current.style.transition = '';
+      if (currentY > 0) {
+        updateOverlayOpacity(currentY);
+      }
+    }
+
     const pointerId = event.pointerId ?? 0;
+    const now = Date.now();
     dragStateRef.current = {
       pointerId,
+      source: inHandle ? 'handle' : 'header',
+      bodyEl: null,
+      activated: true,
+      startX: event.clientX,
       startY: event.clientY,
-      startTime: Date.now(),
-      offsetY: 0,
+      initialOffsetY: currentY,
+      offsetY: currentY,
+      samples: [{ y: currentY, t: now }],
     };
     setDragMode('dragging');
     event.currentTarget.setPointerCapture?.(pointerId);
   };
 
-  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+  const handleContentPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    onPointerMove?.(event);
     const drag = dragStateRef.current;
     const pointerId = event.pointerId ?? 0;
     if (!drag || drag.pointerId !== pointerId || !internalRef.current) {
       return;
     }
-    const rawDelta = event.clientY - drag.startY;
+
+    const now = Date.now();
+    if (!drag.activated) {
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (
+        (drag.bodyEl && drag.bodyEl.scrollTop > 0) ||
+        dy < -BODY_DRAG_SLOP_PX ||
+        (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > BODY_DRAG_SLOP_PX)
+      ) {
+        dragStateRef.current = null;
+        return;
+      }
+      if (dy < BODY_DRAG_SLOP_PX || dy < Math.abs(dx)) {
+        return;
+      }
+      clearTimers();
+      dismissCommittedRef.current = false;
+      drag.activated = true;
+      drag.startY += BODY_DRAG_SLOP_PX;
+      drag.initialOffsetY = 0;
+      drag.samples = [{ y: 0, t: now }];
+      if (internalRef.current) {
+        internalRef.current.style.transition = '';
+      }
+      if (overlayRef.current) {
+        overlayRef.current.style.transition = '';
+      }
+      setDragMode('dragging');
+      event.currentTarget.setPointerCapture?.(pointerId);
+    }
+
+    const rawDelta = drag.initialOffsetY + (event.clientY - drag.startY);
     const dampedOffset =
       rawDelta < 0 ? -Math.min(18, Math.sqrt(Math.abs(rawDelta)) * 2.2) : rawDelta;
     drag.offsetY = dampedOffset;
+    drag.samples.push({ y: dampedOffset, t: now });
+    while (drag.samples.length > 2) {
+      const second = drag.samples[1];
+      if (second && now - second.t > VELOCITY_WINDOW_MS) {
+        drag.samples.shift();
+      } else {
+        break;
+      }
+    }
+
     internalRef.current.style.transform = `translateY(${dampedOffset}px)`;
+    updateOverlayOpacity(dampedOffset);
   };
 
   const finishDrag = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
@@ -125,8 +405,12 @@ export function BottomSheetContent({
       event.currentTarget.releasePointerCapture(pointerId);
     }
 
-    const elapsed = Math.max(1, Date.now() - drag.startTime);
-    const velocity = drag.offsetY / elapsed;
+    if (!drag.activated) {
+      return;
+    }
+
+    const now = Date.now();
+    const velocity = computeRecentVelocity(drag.samples, now);
     const shouldDismiss =
       !cancelled &&
       dismissible &&
@@ -134,36 +418,98 @@ export function BottomSheetContent({
         (drag.offsetY >= MIN_FLICK_DISTANCE_PX && velocity >= DISMISS_VELOCITY_PX_PER_MS));
 
     if (shouldDismiss && onSwipeDismiss) {
-      resetTransform();
+      dismissCommittedRef.current = false;
+      setDragMode('dismissing');
+
+      if (isReducedMotionActive()) {
+        // Hold current position (never snap back to 0) and dismiss calmly via opacity fade
+        if (overlayRef.current) {
+          overlayRef.current.style.opacity = '0';
+        }
+        commitSwipeDismiss();
+        return;
+      }
+
+      const sheetEl = internalRef.current;
+      const overlayEl = overlayRef.current;
+      const exitTransition = `${DISMISS_TRANSITION_MS}ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1))`;
+      if (sheetEl) {
+        sheetEl.style.transition = `transform ${exitTransition}`;
+        void sheetEl.offsetHeight;
+        sheetEl.style.transform = 'translateY(100%)';
+      }
+      if (overlayEl) {
+        overlayEl.style.transition = `opacity ${exitTransition}`;
+        overlayEl.style.opacity = '0';
+      }
+      dismissTimerRef.current = window.setTimeout(commitSwipeDismiss, DISMISS_TRANSITION_MS + 16);
+      return;
+    }
+
+    if (Math.abs(drag.offsetY) < 0.5 || isReducedMotionActive()) {
+      resetInlineStyles();
       setDragMode('idle');
-      onSwipeDismiss();
       return;
     }
 
     setDragMode('snapping');
     if (internalRef.current) {
+      internalRef.current.style.transition = '';
       internalRef.current.style.transform = 'translateY(0px)';
+    }
+    if (overlayRef.current) {
+      overlayRef.current.style.transition = '';
+      overlayRef.current.style.opacity = '1';
+    }
+    snapTimerRef.current = window.setTimeout(finishSnapBack, SNAP_FALLBACK_MS);
+  };
+
+  const handleContentTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
+    onTransitionEnd?.(event);
+    if (event.target !== internalRef.current || event.propertyName !== 'transform') {
+      return;
+    }
+    if (dragModeRef.current === 'dismissing') {
+      commitSwipeDismiss();
+      return;
+    }
+    if (dragModeRef.current === 'snapping') {
+      finishSnapBack();
     }
   };
 
   return (
     <DialogPrimitive.Portal container={container}>
-      <BottomSheetOverlay />
+      <BottomSheetOverlay
+        ref={overlayRef}
+        className={cn(
+          dragMode === 'dragging' && 'cedar-sheet-overlay--dragging',
+          dragMode === 'snapping' && 'cedar-sheet-overlay--snapping',
+          dragMode === 'dismissing' && 'cedar-sheet-overlay--dismissing',
+        )}
+      />
       <DialogPrimitive.Content
         ref={setMergedRef}
+        data-dismissible={dismissible ? 'true' : 'false'}
         className={cn(
           'cedar-sheet-slide',
           'cedar-sheet-content',
           dragMode === 'dragging' && 'cedar-sheet-content--dragging',
           dragMode === 'snapping' && 'cedar-sheet-content--snapping',
+          dragMode === 'dismissing' && 'cedar-sheet-content--dismissing',
           className,
         )}
-        onTransitionEnd={() => {
-          if (dragMode === 'snapping') {
-            resetTransform();
-            setDragMode('idle');
-          }
+        onPointerDown={handleContentPointerDown}
+        onPointerMove={handleContentPointerMove}
+        onPointerUp={(event) => {
+          onPointerUp?.(event);
+          finishDrag(event, false);
         }}
+        onPointerCancel={(event) => {
+          onPointerCancel?.(event);
+          finishDrag(event, true);
+        }}
+        onTransitionEnd={handleContentTransitionEnd}
         onEscapeKeyDown={(event) => {
           if (!dismissible) {
             event.preventDefault();
@@ -185,14 +531,7 @@ export function BottomSheetContent({
         {...props}
       >
         {showHandle ? (
-          <div
-            className="cedar-sheet-handle-zone"
-            aria-hidden="true"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={(event) => finishDrag(event, false)}
-            onPointerCancel={(event) => finishDrag(event, true)}
-          >
+          <div className="cedar-sheet-handle-zone" aria-hidden="true">
             <span className="cedar-sheet-handle" />
           </div>
         ) : null}

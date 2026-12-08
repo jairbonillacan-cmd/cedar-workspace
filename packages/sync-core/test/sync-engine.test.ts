@@ -204,7 +204,7 @@ describe('createSyncEngine', () => {
       now: () => '2026-12-06T12:00:00.000Z',
     });
 
-    // Optimistic writes while offline
+    // Optimistic writes while offline: repeated edits to the same note coalesce into 1 mutation
     const first = await engine.saveNoteLocal({
       id: 'note-offline',
       userId: 'user-1',
@@ -215,9 +215,16 @@ describe('createSyncEngine', () => {
       id: 'note-offline',
       body: 'Updated offline body',
     });
+    const secondNote = await engine.saveNoteLocal({
+      id: 'note-offline-dup',
+      userId: 'user-1',
+      title: 'Second offline note',
+      body: 'Already delivered once',
+    });
 
     expect(first.mutation.mutationId).not.toBe(second.mutation.mutationId);
     expect(first.mutation.baseVersion).toBe(0);
+    expect(second.mutation.baseVersion).toBe(0);
     expect((await storage.getNote('note-offline'))?.body).toBe('Updated offline body');
     expect(engine.getSnapshot().pendingMutationsCount).toBe(2);
 
@@ -237,8 +244,8 @@ describe('createSyncEngine', () => {
     expect(syncedSnap.lastSyncedAt).toBe('2026-12-06T12:00:00.000Z');
     expect(spies.push).toHaveBeenCalledTimes(1);
     expect(spies.push.mock.calls[0]?.[0].mutations.map((m) => m.mutationId)).toEqual([
-      first.mutation.mutationId,
       second.mutation.mutationId,
+      secondNote.mutation.mutationId,
     ]);
     expect(await storage.listOutboxMutations()).toHaveLength(0);
 
@@ -246,8 +253,8 @@ describe('createSyncEngine', () => {
     const deleted = await engine.deleteNoteLocal('note-offline');
     expect(deleted.mutation.op).toBe('delete');
     expect(deleted.mutation.baseVersion).toBe(2);
-    expect(await storage.listNotes()).toHaveLength(0);
-    expect(await storage.listNotes({ includeDeleted: true })).toHaveLength(1);
+    expect((await storage.listNotes()).map((n) => n.id)).toEqual(['note-offline-dup']);
+    expect(await storage.listNotes({ includeDeleted: true })).toHaveLength(2);
 
     engine.dispose();
     await storage.clearAll();
@@ -347,7 +354,7 @@ describe('createSyncEngine', () => {
     expect(s3.state).toBe('idle');
   });
 
-  it('enforces strict 5-attachment offline cap and uploads attachments before pushing mutations', async () => {
+  it('enforces strict 5-attachment offline cap and pushes mutations before uploading attachments', async () => {
     const storage = new InMemorySyncStorage();
     const callOrder: string[] = [];
 
@@ -467,9 +474,10 @@ describe('createSyncEngine', () => {
     expect(spies.confirmAttachment).toHaveBeenCalledTimes(5);
     expect(await storage.listAttachments('note-voice')).toHaveLength(5);
 
-    // Attachments upload BEFORE mutation push
+    // Mutation push runs BEFORE attachments presign/upload so offline notes exist on server first
     const pushIndex = callOrder.indexOf('push');
-    expect(pushIndex).toBe(15);
+    expect(pushIndex).toBe(0);
+    expect(callOrder[1]).toBe('presign:voice-1.webm');
   });
 
   it('handles LWW conflict resolution with conflict copy preservation, stale pull rejection, and paginated pull', async () => {
@@ -924,20 +932,32 @@ describe('createSyncEngine', () => {
     expect(engine.getSnapshot().pendingAttachmentsCount).toBe(5);
   });
 
-  it('marks rejected mutations as failed in outbox without silently dropping them', async () => {
+  it('marks rejected mutations as failed in outbox, separates failedMutationsCount, and supports retry/discard', async () => {
     const storage = new InMemorySyncStorage();
-    const { transport } = createMockTransport({
+    let shouldReject = true;
+    const { transport, spies } = createMockTransport({
       push: async (req) => ({
         serverSeq: 1,
         serverTime: '2026-12-06T12:45:00.000Z',
-        results: req.mutations.map((m) => ({
-          mutationId: m.mutationId,
-          entityType: m.entityType,
-          entityId: m.entityId,
-          status: 'rejected',
-          errorCode: 'VALIDATION_ERROR',
-          errorMessage: 'Body exceeds server validation limits',
-        })),
+        results: req.mutations.map((m) =>
+          shouldReject
+            ? {
+                mutationId: m.mutationId,
+                entityType: m.entityType,
+                entityId: m.entityId,
+                status: 'rejected' as const,
+                errorCode: 'VALIDATION_ERROR' as const,
+                errorMessage: 'Body exceeds server validation limits',
+              }
+            : {
+                mutationId: m.mutationId,
+                entityType: m.entityType,
+                entityId: m.entityId,
+                status: 'applied' as const,
+                serverVersion: 1,
+                syncSeq: 1,
+              },
+        ),
       }),
     });
 
@@ -947,10 +967,613 @@ describe('createSyncEngine', () => {
     const snap = await engine.syncNow();
     expect(snap.state).toBe('error');
     expect(snap.lastErrorCode).toBe('VALIDATION_ERROR');
-    expect(snap.pendingMutationsCount).toBe(1);
+    expect(snap.pendingMutationsCount).toBe(0);
+    expect(snap.failedMutationsCount).toBe(1);
 
     const failedMut = await storage.getOutboxMutation(mutation.mutationId);
     expect(failedMut?.status).toBe('failed');
     expect(failedMut?.retryCount).toBe(1);
+
+    // Retry failed mutations succeeds once rejection condition is resolved
+    shouldReject = false;
+    const retriedSnap = await engine.retryFailedMutations();
+    expect(retriedSnap.state).toBe('idle');
+    expect(retriedSnap.pendingMutationsCount).toBe(0);
+    expect(retriedSnap.failedMutationsCount).toBe(0);
+    expect(spies.push).toHaveBeenCalledTimes(2);
+    expect(await storage.listOutboxMutations()).toHaveLength(0);
+
+    // Discard failed mutations removes dead-letter entries and clears error state
+    shouldReject = true;
+    const { mutation: bad2 } = await engine.saveNoteLocal({ id: 'note-bad-2', body: 'Bad 2' });
+    const failedAgain = await engine.syncNow();
+    expect(failedAgain.state).toBe('error');
+    expect(failedAgain.failedMutationsCount).toBe(1);
+    expect(failedAgain.pendingMutationsCount).toBe(0);
+
+    const discardedSnap = await engine.discardFailedMutations();
+    expect(discardedSnap.state).toBe('idle');
+    expect(discardedSnap.failedMutationsCount).toBe(0);
+    expect(discardedSnap.pendingMutationsCount).toBe(0);
+    expect(discardedSnap.lastErrorCode).toBeNull();
+    expect(discardedSnap.lastErrorMessage).toBeNull();
+    expect(await storage.getOutboxMutation(bad2.mutationId)).toBeNull();
+  });
+
+  it('pushes offline-created note before presigning its attachment and keeps NOT_FOUND attachments retryable while parent note mutation is pending', async () => {
+    const storage = new InMemorySyncStorage();
+    const serverNotes = new Set<string>();
+    const order: string[] = [];
+
+    const { transport } = createMockTransport({
+      push: async (req) => {
+        order.push('push');
+        for (const m of req.mutations) {
+          if (m.entityType === 'note' && m.op === 'upsert') {
+            serverNotes.add(m.entityId);
+          }
+        }
+        return {
+          serverSeq: 1,
+          serverTime: '2026-12-06T13:00:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: 1,
+            syncSeq: 1,
+          })),
+        };
+      },
+      presignAttachment: async (input) => {
+        order.push(`presign:${input.noteId}`);
+        if (!serverNotes.has(input.noteId)) {
+          throw { code: 'NOT_FOUND', status: 404, message: 'Note not found' };
+        }
+        return {
+          attachmentId: 'srv-att-offline-1',
+          r2Key: `users/u1/${input.fileName}`,
+          uploadUrl: `https://r2.cedar.local/${input.fileName}`,
+          method: 'PUT',
+          headers: { 'content-type': input.mimeType },
+          expiresAt: '2026-12-06T13:15:00.000Z',
+        };
+      },
+    });
+
+    const engine = createSyncEngine({ storage, transport, isOnline: () => true });
+    await engine.saveNoteLocal({ id: 'offline-note-with-att', body: 'Created offline' });
+    await engine.enqueueAttachment({
+      id: 'qatt-offline-1',
+      noteId: 'offline-note-with-att',
+      kind: 'image',
+      fileName: 'photo.png',
+      mimeType: 'image/png',
+      sizeBytes: 12,
+      blob: new Uint8Array([1, 2, 3]).buffer,
+    });
+
+    const snap = await engine.syncNow();
+    expect(snap.state).toBe('idle');
+    expect(order).toEqual(['push', 'presign:offline-note-with-att']);
+    expect(await storage.listAttachments('offline-note-with-att')).toHaveLength(1);
+
+    // Now test NOT_FOUND while parent note mutation is still pending -> stays 'pending' (retryable)
+    const storage2 = new InMemorySyncStorage();
+    let dropPushResults = true;
+    const { transport: transport2 } = createMockTransport({
+      push: async (req) => ({
+        serverSeq: 1,
+        serverTime: '2026-12-06T13:05:00.000Z',
+        results: dropPushResults
+          ? []
+          : req.mutations.map((m) => ({
+              mutationId: m.mutationId,
+              entityType: m.entityType,
+              entityId: m.entityId,
+              status: 'applied',
+              serverVersion: 1,
+              syncSeq: 1,
+            })),
+      }),
+      presignAttachment: async (input) => {
+        if (dropPushResults) {
+          throw { code: 'NOT_FOUND', status: 404, message: 'Parent note not yet on server' };
+        }
+        return {
+          attachmentId: 'srv-att-retryable',
+          r2Key: `users/u1/${input.fileName}`,
+          uploadUrl: `https://r2.cedar.local/${input.fileName}`,
+          method: 'PUT',
+          headers: { 'content-type': input.mimeType },
+          expiresAt: '2026-12-06T13:15:00.000Z',
+        };
+      },
+    });
+
+    const engine2 = createSyncEngine({
+      storage: storage2,
+      transport: transport2,
+      isOnline: () => true,
+    });
+    await engine2.saveNoteLocal({ id: 'pending-parent-note', body: 'Still pending' });
+    await engine2.enqueueAttachment({
+      id: 'qatt-waiting',
+      noteId: 'pending-parent-note',
+      kind: 'audio',
+      fileName: 'clip.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 8,
+      blob: new Uint8Array([4, 5]).buffer,
+    });
+
+    const firstAttempt = await engine2.syncNow();
+    expect(firstAttempt.state).toBe('error');
+    const waitingAtt = await storage2.getOutboxAttachment('qatt-waiting');
+    expect(waitingAtt?.status).toBe('pending');
+    expect(waitingAtt?.retryCount).toBe(1);
+    expect(waitingAtt?.lastErrorCode).toBe('NOT_FOUND');
+
+    // On next sync, once parent note lands, attachment retries and uploads cleanly
+    dropPushResults = false;
+    const secondAttempt = await engine2.syncNow();
+    expect(secondAttempt.state).toBe('idle');
+    expect(secondAttempt.pendingAttachmentsCount).toBe(0);
+    expect(await storage2.listAttachments('pending-parent-note')).toHaveLength(1);
+  });
+
+  it('coalesces 2+ offline edits to the same note into a single outbox mutation preserving earliest baseVersion', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-coalesce',
+        title: 'Original title',
+        body: 'Synced body v4',
+        version: 4,
+        syncSeq: 20,
+      }),
+    );
+
+    let tick = 0;
+    const timestamps = [
+      '2026-12-06T14:00:00.000Z',
+      '2026-12-06T14:00:05.000Z',
+      '2026-12-06T14:00:10.000Z',
+      '2026-12-06T14:00:15.000Z',
+    ];
+    let online = false;
+
+    const { transport, spies } = createMockTransport({
+      push: async (req) => ({
+        serverSeq: 21,
+        serverTime: '2026-12-06T14:00:15.000Z',
+        results: req.mutations.map((m) => ({
+          mutationId: m.mutationId,
+          entityType: m.entityType,
+          entityId: m.entityId,
+          status: 'applied',
+          serverVersion: (m.baseVersion ?? 0) + 1,
+          syncSeq: 21,
+        })),
+      }),
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => online,
+      now: () => timestamps[Math.min(tick++, timestamps.length - 1)] ?? '2026-12-06T14:00:15.000Z',
+    });
+
+    const edit1 = await engine.saveNoteLocal({
+      id: 'note-coalesce',
+      title: 'Draft title 1',
+      body: 'Offline edit 1',
+    });
+    const edit2 = await engine.saveNoteLocal({
+      id: 'note-coalesce',
+      body: 'Offline edit 2',
+    });
+    const edit3 = await engine.saveNoteLocal({
+      id: 'note-coalesce',
+      title: 'Final title 3',
+      body: 'Offline edit 3',
+    });
+
+    expect(edit1.mutation.mutationId).not.toBe(edit2.mutation.mutationId);
+    expect(edit2.mutation.mutationId).not.toBe(edit3.mutation.mutationId);
+
+    const outbox = await storage.listOutboxMutations();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.mutationId).toBe(edit3.mutation.mutationId);
+    expect(outbox[0]?.baseVersion).toBe(4);
+    expect(outbox[0]?.enqueuedAt).toBe('2026-12-06T14:00:00.000Z');
+    expect(outbox[0]?.clientUpdatedAt).toBe('2026-12-06T14:00:10.000Z');
+    expect(outbox[0]?.payload).toMatchObject({
+      title: 'Final title 3',
+      body: 'Offline edit 3',
+    });
+    expect(engine.getSnapshot().pendingMutationsCount).toBe(1);
+
+    online = true;
+    const snap = await engine.syncNow();
+    expect(snap.state).toBe('idle');
+    expect(spies.push).toHaveBeenCalledTimes(1);
+    expect(spies.push.mock.calls[0]?.[0].mutations).toHaveLength(1);
+    expect(spies.push.mock.calls[0]?.[0].mutations[0]?.baseVersion).toBe(4);
+    expect((await storage.getNote('note-coalesce'))?.version).toBe(5);
+  });
+
+  it('stores server conflictCopyBody and updates local version and syncSeq on conflict_resolved', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-lww',
+        body: 'Base v1 body',
+        version: 1,
+        syncSeq: 5,
+      }),
+    );
+
+    const conflictCopies: string[] = [];
+    const { transport } = createMockTransport({
+      push: async (req) => ({
+        serverSeq: 25,
+        serverTime: '2026-12-06T15:00:00.000Z',
+        results: req.mutations.map((m) => ({
+          mutationId: m.mutationId,
+          entityType: m.entityType,
+          entityId: m.entityId,
+          status: 'conflict_resolved',
+          serverVersion: 4,
+          syncSeq: 25,
+          conflictCopySaved: true,
+          conflictCopyId: 'srv-conflict-copy-99',
+          conflictCopyBody: 'Displaced server text from other device',
+        })),
+      }),
+      // Return empty pull to prove push result itself updates local note version/syncSeq/conflictCopyBody
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: 25,
+        hasMore: false,
+        serverTime: '2026-12-06T15:00:00.000Z',
+        changes: [],
+      }),
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => true,
+      onConflictCopy: (copy) => conflictCopies.push(`${copy.id}:${copy.body}`),
+    });
+
+    await engine.saveNoteLocal({
+      id: 'note-lww',
+      body: 'Winning local client edit',
+    });
+
+    const snap = await engine.syncNow();
+    expect(snap.state).toBe('idle');
+    expect(snap.pendingMutationsCount).toBe(0);
+
+    // Conflict copy must contain server's displaced conflictCopyBody, NOT local payloadBody
+    const copies = await storage.listConflictCopies('note-lww');
+    expect(copies).toEqual([
+      {
+        id: 'srv-conflict-copy-99',
+        noteId: 'note-lww',
+        body: 'Displaced server text from other device',
+        capturedAt: '2026-12-06T15:00:00.000Z',
+        serverVersion: 4,
+      },
+    ]);
+    expect(conflictCopies).toEqual([
+      'srv-conflict-copy-99:Displaced server text from other device',
+    ]);
+
+    // Local note version, syncSeq, and conflictCopyBody are updated immediately
+    const localNote = await storage.getNote('note-lww');
+    expect(localNote?.body).toBe('Winning local client edit');
+    expect(localNote?.conflictCopyBody).toBe('Displaced server text from other device');
+    expect(localNote?.version).toBe(4);
+    expect(localNote?.syncSeq).toBe(25);
+
+    // Subsequent edit must use updated serverVersion (4) as its baseVersion
+    const followUp = await engine.saveNoteLocal({
+      id: 'note-lww',
+      body: 'Follow-up edit after conflict',
+    });
+    expect(followUp.mutation.baseVersion).toBe(4);
+  });
+
+  it('skips overwriting entities with pending outbox mutations during /v1/sync/pull', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-dirty',
+        body: 'Unsynced local edits that must survive pull',
+        version: 2,
+        syncSeq: 10,
+      }),
+    );
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-clean',
+        body: 'Clean note before pull',
+        version: 1,
+        syncSeq: 5,
+      }),
+    );
+
+    const remoteChanges: string[] = [];
+    const engineRef: { current?: ReturnType<typeof createSyncEngine> } = {};
+    let enqueuedDuringPull = false;
+
+    const { transport } = createMockTransport({
+      push: async (req) => ({
+        serverSeq: 12,
+        serverTime: '2026-12-06T16:00:00.000Z',
+        results: req.mutations.map((m) => ({
+          mutationId: m.mutationId,
+          entityType: m.entityType,
+          entityId: m.entityId,
+          status: 'applied',
+          serverVersion: (m.baseVersion ?? 0) + 1,
+          syncSeq: 12,
+        })),
+      }),
+      pull: async (cursor) => {
+        if (cursor >= 30) {
+          return {
+            cursor,
+            nextCursor: cursor,
+            hasMore: false,
+            serverTime: '2026-12-06T16:01:00.000Z',
+            changes: [],
+          };
+        }
+        // Simulate a local edit to note-dirty & task-dirty arriving right before pull applies
+        if (!enqueuedDuringPull && engineRef.current !== undefined) {
+          enqueuedDuringPull = true;
+          await engineRef.current.saveNoteLocal({
+            id: 'note-dirty',
+            body: 'Unsynced local edits that must survive pull',
+          });
+          await engineRef.current.enqueueMutation({
+            entityType: 'task',
+            entityId: 'task-dirty',
+            op: 'upsert',
+            baseVersion: 1,
+            payload: { title: 'Local pending task edit' },
+          });
+        }
+        return {
+          cursor,
+          nextCursor: 30,
+          hasMore: false,
+          serverTime: '2026-12-06T16:00:00.000Z',
+          changes: [
+            {
+              syncSeq: 28,
+              entityType: 'note',
+              entityId: 'note-dirty',
+              op: 'upsert',
+              version: 5,
+              data: {
+                ...makeServerNote({
+                  id: 'note-dirty',
+                  body: 'Server body that must NOT clobber pending local note',
+                  version: 5,
+                  syncSeq: 28,
+                }),
+              },
+              updatedAt: '2026-12-06T16:00:00.000Z',
+              deletedAt: null,
+            },
+            {
+              syncSeq: 29,
+              entityType: 'task',
+              entityId: 'task-dirty',
+              op: 'upsert',
+              version: 3,
+              data: { title: 'Server task that must NOT clobber pending local task' },
+              updatedAt: '2026-12-06T16:00:00.000Z',
+              deletedAt: null,
+            },
+            {
+              syncSeq: 30,
+              entityType: 'note',
+              entityId: 'note-clean',
+              op: 'upsert',
+              version: 2,
+              data: {
+                ...makeServerNote({
+                  id: 'note-clean',
+                  body: 'Clean note updated from server',
+                  version: 2,
+                  syncSeq: 30,
+                }),
+              },
+              updatedAt: '2026-12-06T16:00:00.000Z',
+              deletedAt: null,
+            },
+          ],
+        };
+      },
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => true,
+      onRemoteChange: (change) => {
+        remoteChanges.push(`${change.entityType}:${change.entityId}`);
+      },
+    });
+    engineRef.current = engine;
+
+    await engine.syncNow();
+    // Wait for follow-up sync triggered by dirtyDuringSync to finish pushing pending edits
+    await vi.waitFor(() => {
+      expect(engine.getSnapshot().state).toBe('idle');
+      expect(engine.getSnapshot().pendingMutationsCount).toBe(0);
+    });
+
+    // note-dirty kept its local edit (never clobbered by pull's "Server body that must NOT clobber...")
+    const dirtyNote = await storage.getNote('note-dirty');
+    expect(dirtyNote?.body).toBe('Unsynced local edits that must survive pull');
+
+    // note-clean WAS updated from pull
+    const cleanNote = await storage.getNote('note-clean');
+    expect(cleanNote?.body).toBe('Clean note updated from server');
+
+    // Only note-clean was delivered to onRemoteChange (pending note-dirty and task-dirty were skipped!)
+    expect(remoteChanges).toEqual(['note:note-clean']);
+  });
+
+  it('triggers an immediate follow-up sync pass when a local save is enqueued during inFlightSync', async () => {
+    const storage = new InMemorySyncStorage();
+    let resolveFirstPush!: (value: SyncPushResponse) => void;
+    const firstPushBlocked = new Promise<SyncPushResponse>((resolve) => {
+      resolveFirstPush = resolve;
+    });
+
+    const pushedPayloads: Array<Array<{ entityId: string; body: unknown; baseVersion?: number }>> =
+      [];
+    let pushCount = 0;
+
+    const { transport, spies } = createMockTransport({
+      push: async (req) => {
+        pushCount += 1;
+        pushedPayloads.push(
+          req.mutations.map((m) => ({
+            entityId: m.entityId,
+            body: m.payload?.body,
+            baseVersion: m.baseVersion,
+          })),
+        );
+        if (pushCount === 1) {
+          return firstPushBlocked;
+        }
+        return {
+          serverSeq: pushCount,
+          serverTime: '2026-12-06T17:00:01.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: (m.baseVersion ?? 0) + 1,
+            syncSeq: pushCount,
+          })),
+        };
+      },
+    });
+
+    const engine = createSyncEngine({ storage, transport, isOnline: () => true });
+    const first = await engine.saveNoteLocal({ id: 'note-mid', body: 'First draft' });
+
+    const firstSyncPromise = engine.syncNow();
+    // Wait a microtask so push #1 is actively in flight
+    await vi.waitFor(() => {
+      expect(spies.push).toHaveBeenCalledTimes(1);
+    });
+
+    // Enqueue a mid-sync edit to the same note AND a second note while first sync is in flight
+    await engine.saveNoteLocal({ id: 'note-mid', body: 'Second draft mid-sync' });
+    await engine.saveNoteLocal({ id: 'note-other-mid', body: 'Another mid-sync note' });
+
+    // Unblock first push
+    resolveFirstPush({
+      serverSeq: 1,
+      serverTime: '2026-12-06T17:00:00.000Z',
+      results: [
+        {
+          mutationId: first.mutation.mutationId,
+          entityType: 'note',
+          entityId: 'note-mid',
+          status: 'applied',
+          serverVersion: 1,
+          syncSeq: 1,
+        },
+      ],
+    });
+
+    await firstSyncPromise;
+
+    // Follow-up sync pass must trigger automatically without another manual syncNow() call
+    await vi.waitFor(() => {
+      expect(spies.push).toHaveBeenCalledTimes(2);
+      expect(engine.getSnapshot().state).toBe('idle');
+      expect(engine.getSnapshot().pendingMutationsCount).toBe(0);
+    });
+
+    expect(pushedPayloads[0]).toEqual([
+      { entityId: 'note-mid', body: 'First draft', baseVersion: 0 },
+    ]);
+    expect(pushedPayloads[1]).toEqual([
+      { entityId: 'note-mid', body: 'Second draft mid-sync', baseVersion: 1 },
+      { entityId: 'note-other-mid', body: 'Another mid-sync note', baseVersion: 0 },
+    ]);
+    expect((await storage.getNote('note-mid'))?.body).toBe('Second draft mid-sync');
+    expect((await storage.getNote('note-mid'))?.version).toBe(2);
+  });
+
+  it('recovers cleanly from syncing to error when storage throws QuotaExceededError during a sync cycle', async () => {
+    const storage = new InMemorySyncStorage();
+    let failPutNote = true;
+    const originalPutNote = storage.putNote.bind(storage);
+    storage.putNote = async (note) => {
+      if (failPutNote && note.id === 'note-from-pull') {
+        throw new DOMException('IndexedDB storage quota exceeded', 'QuotaExceededError');
+      }
+      return originalPutNote(note);
+    };
+
+    const { transport } = createMockTransport({
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: 7,
+        hasMore: false,
+        serverTime: '2026-12-06T18:00:00.000Z',
+        changes: [
+          {
+            syncSeq: 7,
+            entityType: 'note',
+            entityId: 'note-from-pull',
+            op: 'upsert',
+            version: 1,
+            data: {
+              ...makeServerNote({
+                id: 'note-from-pull',
+                body: 'Large synced note',
+                version: 1,
+                syncSeq: 7,
+              }),
+            },
+            updatedAt: '2026-12-06T18:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      }),
+    });
+
+    const engine = createSyncEngine({ storage, transport, isOnline: () => true });
+
+    const errorSnap = await engine.syncNow();
+    expect(errorSnap.state).toBe('error');
+    expect(errorSnap.lastErrorCode).toBe('STORAGE_QUOTA_EXCEEDED');
+    expect(errorSnap.lastErrorMessage).toContain('quota exceeded');
+    expect(engine.getSnapshot().state).toBe('error');
+
+    // Once storage frees space, a follow-up sync recovers cleanly to idle
+    failPutNote = false;
+    const recoveredSnap = await engine.syncNow();
+    expect(recoveredSnap.state).toBe('idle');
+    expect(recoveredSnap.cursor).toBe(7);
+    expect((await storage.getNote('note-from-pull'))?.body).toBe('Large synced note');
   });
 });

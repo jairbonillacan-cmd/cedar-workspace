@@ -345,13 +345,18 @@ export class TasksService {
     assertValidScheduledWindow(scheduledStartAt, scheduledEndAt);
 
     const taskId = input.id ?? crypto.randomUUID();
+    let restoringSoftDeleted = false;
     if (input.id !== undefined) {
       const existing = await this.d1
-        .prepare('SELECT id FROM tasks WHERE id = ? LIMIT 1')
+        .prepare('SELECT id, user_id, deleted_at FROM tasks WHERE id = ? LIMIT 1')
         .bind(taskId)
-        .first<{ id: string }>();
+        .first<{ id: string; user_id: string; deleted_at: string | null }>();
       if (existing) {
-        throw new TasksError('CONFLICT', 409, 'A task with this id already exists');
+        if (existing.user_id === userId && existing.deleted_at !== null) {
+          restoringSoftDeleted = true;
+        } else {
+          throw new TasksError('CONFLICT', 409, 'A task with this id already exists');
+        }
       }
     }
 
@@ -372,49 +377,98 @@ export class TasksService {
     const completedAt = status === 'done' ? nowIso : null;
     const initialSubtasks = input.subtasks ?? [];
 
+    const taskWriteStatement = restoringSoftDeleted
+      ? this.d1
+          .prepare(
+            `UPDATE tasks
+             SET title = ?,
+                 description = ?,
+                 status = ?,
+                 priority = ?,
+                 due_at = ?,
+                 scheduled_start_at = ?,
+                 scheduled_end_at = ?,
+                 estimated_minutes = ?,
+                 source_note_id = ?,
+                 source_quote = ?,
+                 embedded_note = ?,
+                 sort_order = ?,
+                 completed_at = ?,
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?,
+                 deleted_at = NULL
+             WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL
+             RETURNING
+               id, user_id, title, description, status, priority,
+               due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
+               source_note_id, source_quote, embedded_note, sort_order, completed_at,
+               version, sync_seq, created_at, updated_at, deleted_at`,
+          )
+          .bind(
+            input.title,
+            description,
+            status,
+            priority,
+            dueAt,
+            scheduledStartAt,
+            scheduledEndAt,
+            estimatedMinutes,
+            sourceNoteId,
+            sourceQuote,
+            embeddedNote,
+            sortOrder,
+            completedAt,
+            userId,
+            nowIso,
+            taskId,
+            userId,
+          )
+      : this.d1
+          .prepare(
+            `INSERT INTO tasks (
+               id, user_id, title, description, status, priority,
+               due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
+               source_note_id, source_quote, embedded_note, sort_order, completed_at,
+               version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?,
+               ?, ?, ?, ?, ?,
+               1,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )
+             RETURNING
+               id, user_id, title, description, status, priority,
+               due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
+               source_note_id, source_quote, embedded_note, sort_order, completed_at,
+               version, sync_seq, created_at, updated_at, deleted_at`,
+          )
+          .bind(
+            taskId,
+            userId,
+            input.title,
+            description,
+            status,
+            priority,
+            dueAt,
+            scheduledStartAt,
+            scheduledEndAt,
+            estimatedMinutes,
+            sourceNoteId,
+            sourceQuote,
+            embeddedNote,
+            sortOrder,
+            completedAt,
+            userId,
+            nowIso,
+            nowIso,
+          );
+
     const statements: D1PreparedStatement[] = [
       this.prepareBumpSyncCursor(userId, nowIso),
-      this.d1
-        .prepare(
-          `INSERT INTO tasks (
-             id, user_id, title, description, status, priority,
-             due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
-             source_note_id, source_quote, embedded_note, sort_order, completed_at,
-             version, sync_seq, created_at, updated_at, deleted_at
-           ) VALUES (
-             ?, ?, ?, ?, ?, ?,
-             ?, ?, ?, ?,
-             ?, ?, ?, ?, ?,
-             1,
-             (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-             ?, ?, NULL
-           )
-           RETURNING
-             id, user_id, title, description, status, priority,
-             due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
-             source_note_id, source_quote, embedded_note, sort_order, completed_at,
-             version, sync_seq, created_at, updated_at, deleted_at`,
-        )
-        .bind(
-          taskId,
-          userId,
-          input.title,
-          description,
-          status,
-          priority,
-          dueAt,
-          scheduledStartAt,
-          scheduledEndAt,
-          estimatedMinutes,
-          sourceNoteId,
-          sourceQuote,
-          embeddedNote,
-          sortOrder,
-          completedAt,
-          userId,
-          nowIso,
-          nowIso,
-        ),
+      taskWriteStatement,
     ];
 
     const subtaskResultIndices: number[] = [];
@@ -467,6 +521,9 @@ export class TasksService {
     const results = await this.d1.batch(statements);
     const insertedTask = results[1]?.results[0] as RawTaskRow | undefined;
     if (!insertedTask) {
+      if (restoringSoftDeleted) {
+        throw new TasksError('CONFLICT', 409, 'A task with this id already exists');
+      }
       throw new TasksError('INTERNAL_ERROR', 500, 'Failed to create task');
     }
 

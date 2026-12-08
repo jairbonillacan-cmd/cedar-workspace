@@ -1125,4 +1125,102 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
     expect(minimalResult.revokedConnections).toBe(0);
     expect(await countUserRows(hMinimal.d1, 'user', 'user-minimal')).toBe(0);
   });
+
+  it('executes D1 cascade deletion BEFORE R2 purge, preserves R2 on D1 failure, and closes UserHub sockets with 4401', async () => {
+    const h = createHarness(openDbs, {
+      fixedNow: new Date('2026-12-07T20:00:00.000Z'),
+    });
+    const seeded = await seedFullUserData(h.d1, {
+      userId: 'user-order',
+      email: 'order@cedar.local',
+      name: 'Order User',
+    });
+    await h.r2.bucket.put(seeded.attachmentR2Key, 'media-bytes');
+    await h.r2.bucket.put('user-order/extra.bin', 'extra-bytes');
+
+    const callOrder: string[] = [];
+    const closeWebSockets = vi.fn(async (_reason?: string, _code?: number) => ({ closedCount: 2 }));
+    const cancelAllAlarms = vi.fn(async () => ({ cancelledCount: 1 }));
+    const hubBinding = {
+      getByName: vi.fn(() => ({
+        cancelAllAlarms,
+        closeWebSockets,
+      })),
+    } as unknown as AppEnv['USER_HUB'];
+
+    const originalBatch = h.d1.batch.bind(h.d1);
+    const wrappedD1 = new Proxy(h.d1, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async (statements: D1PreparedStatement[]) => {
+            callOrder.push('d1.batch');
+            return originalBatch(statements);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as D1Database;
+
+    const originalDelete = h.r2.bucket.delete.bind(h.r2.bucket);
+    const wrappedR2 = new Proxy(h.r2.bucket, {
+      get(target, prop, receiver) {
+        if (prop === 'delete') {
+          return async (keys: string | string[]) => {
+            callOrder.push('r2.delete');
+            return originalDelete(keys);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as R2Bucket;
+
+    const result = await deleteAccountCascade(
+      {
+        DB: wrappedD1,
+        MEDIA_BUCKET: wrappedR2,
+        USER_HUB: hubBinding,
+      },
+      'user-order',
+    );
+
+    expect(result.deleted).toBe(true);
+    expect(result.purgedR2Objects).toBe(2);
+    expect(callOrder).toEqual(['d1.batch', 'r2.delete']);
+    expect(closeWebSockets).toHaveBeenCalledWith('Account deleted', 4401);
+
+    // If D1 batch fails, R2 objects MUST NOT be deleted while the account still exists
+    const hFail = createHarness(openDbs);
+    const seededFail = await seedFullUserData(hFail.d1, {
+      userId: 'user-d1-fail',
+      email: 'd1fail@cedar.local',
+      name: 'D1 Fail User',
+    });
+    await hFail.r2.bucket.put(seededFail.attachmentR2Key, 'must-survive');
+
+    const failingD1 = new Proxy(hFail.d1, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async () => {
+            throw new Error('D1 outage during cascade delete');
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as D1Database;
+
+    await expect(
+      deleteAccountCascade(
+        {
+          DB: failingD1,
+          MEDIA_BUCKET: hFail.r2.bucket,
+          USER_HUB: hFail.hub.binding,
+        },
+        'user-d1-fail',
+      ),
+    ).rejects.toThrow('D1 outage during cascade delete');
+
+    expect(hFail.r2.deleteCalls).toHaveLength(0);
+    expect(hFail.r2.store.has(seededFail.attachmentR2Key)).toBe(true);
+    expect(await countUserRows(hFail.d1, 'user', 'user-d1-fail')).toBe(1);
+  });
 });

@@ -46,6 +46,7 @@ function QueueHarness() {
 describe('ToastStack', () => {
   afterEach(() => {
     vi.useRealTimers();
+    delete document.documentElement.dataset.reduceMotion;
   });
 
   it('renders polite status toasts and assertive alert toasts for danger tone', () => {
@@ -195,5 +196,78 @@ describe('ToastStack', () => {
     fireEvent.click(firstClose);
     expect(onDismiss).toHaveBeenCalledWith('t2');
     expect(secondClose).toHaveFocus();
+  });
+
+  it('supports 1:1 pointer swipe-to-dismiss horizontally and snaps back below threshold', () => {
+    const onDismiss = vi.fn();
+
+    render(
+      <ToastStack
+        toasts={[{ id: 'swipe-1', title: 'Nota archivada', duration: null }]}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    const toast = screen.getByRole('status');
+    const makePointer = (type: string, clientX: number, clientY = 50, pointerId = 1) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      return event;
+    };
+
+    // Short horizontal drag below threshold snaps back without dismissing
+    fireEvent(toast, makePointer('pointerdown', 100, 50, 1));
+    fireEvent(toast, makePointer('pointermove', 120, 50, 1));
+    expect(toast.style.transform).toBe('translateX(20px)');
+    expect(Number(toast.style.opacity)).toBeLessThan(1);
+    fireEvent(toast, makePointer('pointerup', 120, 50, 1));
+
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(toast).toHaveAttribute('data-snapping', 'true');
+    expect(toast.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(toast.style.opacity).toBe('1');
+
+    // Horizontal swipe past threshold dismisses cleanly
+    fireEvent(toast, makePointer('pointerdown', 100, 50, 2));
+    fireEvent(toast, makePointer('pointermove', 200, 50, 2));
+    expect(toast.style.transform).toBe('translateX(100px)');
+    fireEvent(toast, makePointer('pointerup', 200, 50, 2));
+
+    expect(onDismiss).toHaveBeenCalledWith('swipe-1');
+    expect(toast).toHaveAttribute('data-swiping', 'dismissed');
+  });
+
+  it('dismisses top-center pill toasts on upward swipe and respects reduced motion', () => {
+    document.documentElement.dataset.reduceMotion = 'true';
+    const onDismiss = vi.fn();
+
+    render(
+      <ToastStack
+        position="top-center"
+        variant="pill"
+        toasts={[{ id: 'pill-1', title: 'Guardado', duration: null }]}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    const toast = screen.getByRole('status');
+    const makePointer = (type: string, clientY: number, pointerId = 3) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 160,
+        clientY,
+      });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      return event;
+    };
+
+    fireEvent(toast, makePointer('pointerdown', 120, 3));
+    fireEvent(toast, makePointer('pointermove', 50, 3));
+    expect(toast.style.transform).toBe('translateY(-70px)');
+    fireEvent(toast, makePointer('pointerup', 50, 3));
+
+    expect(onDismiss).toHaveBeenCalledWith('pill-1');
+    expect(toast.style.opacity).toBe('0');
   });
 });

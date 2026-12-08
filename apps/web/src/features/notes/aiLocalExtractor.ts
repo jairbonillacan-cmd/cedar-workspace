@@ -20,7 +20,87 @@ import {
   normalizeTagSlug,
 } from '@cedar/domain';
 import type { SupportedLocale } from '@cedar/i18n';
-import type { WorkspaceTaskItem } from './useWorkspaceTasks';
+import { type WorkspaceTaskItem, getTaskDueTimestamp } from './useWorkspaceTasks';
+
+const AI_REMOTE_TIMEOUT_MS = 60_000;
+
+function serializeTaskDueAtIso(task: WorkspaceTaskItem): string | null {
+  const ts = getTaskDueTimestamp(task);
+  if (!Number.isFinite(ts)) {
+    return null;
+  }
+  return new Date(ts).toISOString();
+}
+
+export function isAiAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
+async function fetchAiWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+    readonly locale: SupportedLocale;
+    readonly onUnauthorized?: () => void;
+  },
+): Promise<Response> {
+  const timeoutMs = options.timeoutMs ?? AI_REMOTE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => {
+    controller.abort(options.signal?.reason);
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetchFn(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+    if (!timedOut && (options.signal?.aborted || isAiAbortError(error))) {
+      throw error;
+    }
+    throw new AiRemoteError(
+      'INTERNAL_ERROR',
+      timedOut ? 504 : 0,
+      timedOut
+        ? options.locale === 'en'
+          ? 'AI request timed out. Please try again.'
+          : 'La solicitud de IA tardó demasiado. Intenta de nuevo.'
+        : formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, options.locale),
+    );
+  }
+
+  clearTimeout(timer);
+  options.signal?.removeEventListener('abort', onCallerAbort);
+
+  if (response.status === 401) {
+    options.onUnauthorized?.();
+  }
+  return response;
+}
 
 export type SelectionQuickActionType = 'make_task' | 'extract_subtasks' | 'summarize' | 'clarify';
 
@@ -33,6 +113,8 @@ export interface ExtractProposalsInput {
   readonly locale?: SupportedLocale;
   readonly timezone?: string;
   readonly forceReanalyze?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onUnauthorized?: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly now?: Date;
 }
@@ -57,6 +139,8 @@ export interface RunNoteFeedbackInput {
   readonly isOnline: boolean;
   readonly locale?: SupportedLocale;
   readonly timezone?: string;
+  readonly signal?: AbortSignal;
+  readonly onUnauthorized?: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly now?: Date;
 }
@@ -86,6 +170,8 @@ export interface RunAgentTurnInput {
   readonly isOnline: boolean;
   readonly locale?: SupportedLocale;
   readonly timezone?: string;
+  readonly signal?: AbortSignal;
+  readonly onUnauthorized?: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly now?: Date;
 }
@@ -108,6 +194,8 @@ export interface RunSelectionQuickActionInput {
   readonly apiBaseUrl?: string | null;
   readonly isAuthenticated?: boolean;
   readonly isOnline?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onUnauthorized?: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly now?: Date;
 }
@@ -1395,13 +1483,14 @@ export async function extractProposalsForNote(
       title: task.title,
       status: task.status,
       priority: task.priority ?? 'medium',
-      dueAt: null,
+      dueAt: serializeTaskDueAtIso(task),
       sourceQuote: task.sourceQuote ?? null,
     }));
 
-    let response: Response;
-    try {
-      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/extract`, {
+    const response = await fetchAiWithTimeout(
+      fetchFn,
+      `${trimmedBaseUrl}/v1/ai/extract`,
+      {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -1414,14 +1503,13 @@ export async function extractProposalsForNote(
           ...(input.forceReanalyze ? { forceReanalyze: true } : {}),
           ...(clientTasksSnapshot.length > 0 ? { clientTasks: clientTasksSnapshot } : {}),
         }),
-      });
-    } catch {
-      throw new AiRemoteError(
-        'INTERNAL_ERROR',
-        0,
-        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
-      );
-    }
+      },
+      {
+        signal: input.signal,
+        locale,
+        onUnauthorized: input.onUnauthorized,
+      },
+    );
 
     const payload: unknown = await response.json().catch(() => null);
 
@@ -1641,9 +1729,10 @@ export async function runSelectionQuickAction(
       );
     }
 
-    let response: Response;
-    try {
-      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/quick-action`, {
+    const response = await fetchAiWithTimeout(
+      fetchFn,
+      `${trimmedBaseUrl}/v1/ai/quick-action`,
+      {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -1655,14 +1744,13 @@ export async function runSelectionQuickAction(
           ...(input.noteId ? { noteId: input.noteId } : {}),
           locale,
         }),
-      });
-    } catch {
-      throw new AiRemoteError(
-        'INTERNAL_ERROR',
-        0,
-        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
-      );
-    }
+      },
+      {
+        signal: input.signal,
+        locale,
+        onUnauthorized: input.onUnauthorized,
+      },
+    );
 
     const payload: unknown = await response.json().catch(() => null);
 
@@ -2150,13 +2238,14 @@ export async function runNoteFeedbackForNote(
       title: task.title,
       status: task.status,
       priority: task.priority ?? 'medium',
-      dueAt: null,
+      dueAt: serializeTaskDueAtIso(task),
       sourceQuote: task.sourceQuote ?? null,
     }));
 
-    let response: Response;
-    try {
-      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/note-feedback`, {
+    const response = await fetchAiWithTimeout(
+      fetchFn,
+      `${trimmedBaseUrl}/v1/ai/note-feedback`,
+      {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
@@ -2167,14 +2256,13 @@ export async function runNoteFeedbackForNote(
           locale,
           ...(clientTasks.length > 0 ? { clientTasks } : {}),
         }),
-      });
-    } catch {
-      throw new AiRemoteError(
-        'INTERNAL_ERROR',
-        0,
-        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
-      );
-    }
+      },
+      {
+        signal: input.signal,
+        locale,
+        onUnauthorized: input.onUnauthorized,
+      },
+    );
 
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 402) {
@@ -2367,13 +2455,14 @@ export async function runAgentTurnForWorkspace(
       title: task.title,
       status: task.status,
       priority: task.priority ?? 'medium',
-      dueAt: null,
+      dueAt: serializeTaskDueAtIso(task),
       sourceQuote: task.sourceQuote ?? null,
     }));
 
-    let response: Response;
-    try {
-      response = await fetchFn(`${trimmedBaseUrl}/v1/ai/agent`, {
+    const response = await fetchAiWithTimeout(
+      fetchFn,
+      `${trimmedBaseUrl}/v1/ai/agent`,
+      {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
@@ -2387,14 +2476,13 @@ export async function runAgentTurnForWorkspace(
           locale,
           ...(clientTasks.length > 0 ? { clientTasks } : {}),
         }),
-      });
-    } catch {
-      throw new AiRemoteError(
-        'INTERNAL_ERROR',
-        0,
-        formatRemoteAiErrorMessage('INTERNAL_ERROR', 0, undefined, locale),
-      );
-    }
+      },
+      {
+        signal: input.signal,
+        locale,
+        onUnauthorized: input.onUnauthorized,
+      },
+    );
 
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 402) {

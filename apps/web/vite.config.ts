@@ -120,7 +120,6 @@ export default defineConfig(({ mode }) => {
           importScripts: ['/sw-push.js'],
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
-          globIgnores: ['**/AuthScreen*', '**/SettingsView*'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/v1\//, /^\/health$/],
           runtimeCaching: [

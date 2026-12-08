@@ -1344,7 +1344,7 @@ describe('AuthProvider and useAuth lifecycle', () => {
     expect(await storage.getCursor()).toBe(0);
     expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(userB.id);
 
-    // Now seed a User B local draft, then expire the session with 401
+    // Now seed a User B local draft (creating a pending offline outbox mutation), then expire the session with 401
     fireEvent.click(screen.getByText('seed-user-b-draft'));
     await waitFor(async () => {
       expect(await storage.listNotes()).toHaveLength(1);
@@ -1357,9 +1357,10 @@ describe('AuthProvider and useAuth lifecycle', () => {
       expect(screen.getByTestId('oauth-status')).toHaveTextContent('unauthenticated');
     });
 
-    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBeNull();
-    expect(await storage.listNotes({ includeDeleted: true })).toEqual([]);
-    expect(await storage.listOutboxMutations()).toEqual([]);
-    expect(await storage.getCursor()).toBe(0);
+    // Unsynced offline outbox data & owner marker are preserved across unexpected 401 expiry
+    // so the user can re-sign in without losing offline work (and a different account will still wipe it).
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(userB.id);
+    expect(await storage.listNotes({ includeDeleted: true })).toHaveLength(1);
+    expect(await storage.listOutboxMutations()).toHaveLength(1);
   });
 });

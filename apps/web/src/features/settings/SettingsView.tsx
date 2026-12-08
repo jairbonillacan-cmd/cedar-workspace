@@ -67,6 +67,7 @@ import {
 import { AppearancePopover } from '../../components/AppearancePopover';
 import { useAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useApiClient } from '../../lib/clients';
+import { readDefaultAiPreference, writeDefaultAiPreference } from '../../lib/default-ai';
 import { useI18n } from '../../lib/i18n';
 import {
   type NotificationPermissionState,
@@ -78,6 +79,13 @@ import {
 } from '../../lib/push-notifications';
 import { Link, useRouter } from '../../lib/router';
 import { useTheme } from '../../lib/theme';
+import { TimePickerPopover } from '../notes/DateTimePickers';
+import {
+  AI_SYNC_MODE_STORAGE_KEY,
+  type AiSyncMode,
+  readAiSyncMode,
+  writeAiSyncMode,
+} from '../notes/aiNoteScheduler';
 import './SettingsView.css';
 
 const DEFAULT_LEDGER_LIMIT = 20;
@@ -103,11 +111,13 @@ export function resolveSettingsTab(raw: string | null | undefined): SettingsTab 
 }
 
 export function readStoredDefaultAi(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  if (storage === undefined) {
+    return readDefaultAiPreference();
+  }
   try {
-    const target = storage === undefined ? window.localStorage : storage;
-    return target?.getItem(DEFAULT_AI_STORAGE_KEY) === 'true';
+    return storage?.getItem(DEFAULT_AI_STORAGE_KEY) !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -115,12 +125,15 @@ export function writeStoredDefaultAi(
   enabled: boolean,
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
 ): void {
+  if (storage === undefined) {
+    writeDefaultAiPreference(enabled);
+    return;
+  }
   try {
-    const target = storage === undefined ? window.localStorage : storage;
-    if (!target) {
+    if (!storage) {
       return;
     }
-    target.setItem(DEFAULT_AI_STORAGE_KEY, enabled ? 'true' : 'false');
+    storage.setItem(DEFAULT_AI_STORAGE_KEY, enabled ? 'true' : 'false');
   } catch {
     // Ignore storage access errors.
   }
@@ -167,10 +180,15 @@ interface SettingsLocalCopy {
   readonly notSignedIn: string;
   readonly defaultAiTitle: string;
   readonly defaultAiDescription: string;
+  readonly aiSyncModeTitle: string;
+  readonly aiSyncModeDescription: string;
+  readonly aiSyncAuto: string;
+  readonly aiSyncReview: string;
   readonly languageDescription: string;
   readonly appearanceDescription: string;
   readonly customizeAppearance: string;
   readonly refresh: string;
+  readonly loadMoreLedger: string;
   readonly resetsOn: string;
   readonly monthlyCreditsLabel: string;
   readonly topupLabel: string;
@@ -232,12 +250,16 @@ interface SettingsLocalCopy {
   readonly quietHoursDescription: string;
   readonly quietHoursStartLabel: string;
   readonly quietHoursEndLabel: string;
+  readonly quietHoursUnsetPlaceholder: string;
+  readonly quietHoursClearStart: string;
+  readonly quietHoursClearEnd: string;
   readonly quietHoursIncompleteError: string;
   readonly morningDigestTitle: string;
   readonly morningDigestDescription: string;
   readonly timezoneLabel: string;
   readonly useLocalTimezone: string;
   readonly saveNotificationPrefsButton: string;
+  readonly unsavedNotificationChanges: string;
   readonly notificationPrefsSavedNotice: string;
 }
 
@@ -254,10 +276,16 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     defaultAiTitle: 'Planear con IA por defecto',
     defaultAiDescription:
       'Activa automáticamente la extracción de tareas y eventos al crear nuevas notas',
+    aiSyncModeTitle: 'Modo de sincronización IA',
+    aiSyncModeDescription:
+      'Elige si las tareas y eventos extraídos se guardan al instante o esperan tu revisión',
+    aiSyncAuto: 'Automático',
+    aiSyncReview: 'Revisar',
     languageDescription: 'Idioma de la interfaz y formato de fechas',
     appearanceDescription: 'Tema, tamaño de texto, ancho de notas y densidad de tareas',
     customizeAppearance: 'Personalizar apariencia',
     refresh: 'Actualizar',
+    loadMoreLedger: 'Cargar más',
     resetsOn: 'Renueva el',
     monthlyCreditsLabel: 'Créditos del mes',
     topupLabel: 'Saldo adicional',
@@ -346,6 +374,9 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
       'Pausa los avisos durante esta franja horaria. Déjalo vacío para recibir avisos siempre.',
     quietHoursStartLabel: 'Inicio',
     quietHoursEndLabel: 'Fin',
+    quietHoursUnsetPlaceholder: 'Sin definir',
+    quietHoursClearStart: 'Quitar hora de inicio',
+    quietHoursClearEnd: 'Quitar hora de fin',
     quietHoursIncompleteError: 'Define tanto la hora de inicio como la de fin para «No molestar».',
     morningDigestTitle: 'Resumen matutino',
     morningDigestDescription:
@@ -353,6 +384,7 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     timezoneLabel: 'Zona horaria',
     useLocalTimezone: 'Usar zona local',
     saveNotificationPrefsButton: 'Guardar preferencias',
+    unsavedNotificationChanges: 'Cambios sin guardar',
     notificationPrefsSavedNotice: 'Preferencias de notificación guardadas.',
   },
   en: {
@@ -366,10 +398,16 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
     notSignedIn: 'Sign in to manage your account and sync across devices',
     defaultAiTitle: 'Plan with AI by default',
     defaultAiDescription: 'Automatically enable task and event extraction when creating new notes',
+    aiSyncModeTitle: 'AI sync mode',
+    aiSyncModeDescription:
+      'Choose whether extracted tasks and events save immediately or wait for your review',
+    aiSyncAuto: 'Automatic',
+    aiSyncReview: 'Review',
     languageDescription: 'Interface and date formatting language',
     appearanceDescription: 'Theme, text size, notes width, and task density',
     customizeAppearance: 'Customize appearance',
     refresh: 'Refresh',
+    loadMoreLedger: 'Load more',
     resetsOn: 'Resets on',
     monthlyCreditsLabel: 'Monthly credits',
     topupLabel: 'Top-up balance',
@@ -453,12 +491,16 @@ const SETTINGS_COPY: Readonly<Record<SupportedLocale, SettingsLocalCopy>> = {
       'Pause alerts during this window. Leave blank to receive alerts anytime.',
     quietHoursStartLabel: 'Start',
     quietHoursEndLabel: 'End',
+    quietHoursUnsetPlaceholder: 'Not set',
+    quietHoursClearStart: 'Clear start time',
+    quietHoursClearEnd: 'Clear end time',
     quietHoursIncompleteError: 'Set both a start and end time for Quiet hours.',
     morningDigestTitle: 'Morning digest',
     morningDigestDescription: 'Receive a daily email digest with your scheduled tasks and events.',
     timezoneLabel: 'Timezone',
     useLocalTimezone: 'Use local timezone',
     saveNotificationPrefsButton: 'Save preferences',
+    unsavedNotificationChanges: 'Unsaved changes',
     notificationPrefsSavedNotice: 'Notification preferences saved.',
   },
 };
@@ -504,25 +546,42 @@ function getLedgerStatusTone(status: CreditLedgerStatus): BadgeTone {
   }
 }
 
+const RESET_DATE_FORMATTERS: Readonly<Record<SupportedLocale, Intl.DateTimeFormat>> = {
+  es: new Intl.DateTimeFormat('es', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }),
+  en: new Intl.DateTimeFormat('en', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }),
+};
+
+const SIGNED_DELTA_FORMATTERS: Readonly<Record<SupportedLocale, Intl.NumberFormat>> = {
+  es: new Intl.NumberFormat('es', {
+    signDisplay: 'exceptZero',
+    maximumFractionDigits: 1,
+  }),
+  en: new Intl.NumberFormat('en', {
+    signDisplay: 'exceptZero',
+    maximumFractionDigits: 1,
+  }),
+};
+
 function formatResetDate(isoDate: string, locale: SupportedLocale, prefix: string): string {
   const parsed = new Date(isoDate);
   if (Number.isNaN(parsed.getTime())) {
     return '';
   }
-  const formatted = new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(parsed);
+  const formatted = RESET_DATE_FORMATTERS[locale].format(parsed);
   return `${prefix} ${formatted}`;
 }
 
 function formatSignedDelta(delta: number, locale: SupportedLocale): string {
   const safeValue = Number.isFinite(delta) ? delta : 0;
-  return new Intl.NumberFormat(locale, {
-    signDisplay: 'exceptZero',
-    maximumFractionDigits: 1,
-  }).format(safeValue);
+  return SIGNED_DELTA_FORMATTERS[locale].format(safeValue);
 }
 
 function mapApiErrorMessage(error: unknown, t: TranslateFn): string {
@@ -535,9 +594,12 @@ function mapApiErrorMessage(error: unknown, t: TranslateFn): string {
 
 const spotlightRectCache = new WeakMap<HTMLDivElement, DOMRect>();
 
-/** Account card light drifts toward the pointer without forcing layout reads every frame. */
+/** Account card light drifts toward the pointer using compositor-only transform/opacity. */
 function trackSpotlight(event: ReactPointerEvent<HTMLDivElement>): void {
   if (event.pointerType !== 'mouse') {
+    return;
+  }
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
     return;
   }
   const card = event.currentTarget;
@@ -546,16 +608,18 @@ function trackSpotlight(event: ReactPointerEvent<HTMLDivElement>): void {
     box = card.getBoundingClientRect();
     spotlightRectCache.set(card, box);
   }
-  const x = ((event.clientX - box.left) / Math.max(1, box.width)) * 100;
-  const y = ((event.clientY - box.top) / Math.max(1, box.height)) * 100;
-  card.style.setProperty('--cedar-spot-x', `${x.toFixed(1)}%`);
-  card.style.setProperty('--cedar-spot-y', `${Math.min(y, 60).toFixed(1)}%`);
+  const normX = (event.clientX - box.left) / Math.max(1, box.width) - 0.5;
+  const normY = Math.min((event.clientY - box.top) / Math.max(1, box.height), 0.65) - 0.5;
+  card.style.setProperty('--cedar-spot-tx', `${(normX * 44).toFixed(1)}%`);
+  card.style.setProperty('--cedar-spot-ty', `${(normY * 36).toFixed(1)}%`);
+  card.style.setProperty('--cedar-spot-opacity', '1');
 }
 
 function resetSpotlight(event: ReactPointerEvent<HTMLDivElement>): void {
   spotlightRectCache.delete(event.currentTarget);
-  event.currentTarget.style.removeProperty('--cedar-spot-x');
-  event.currentTarget.style.removeProperty('--cedar-spot-y');
+  event.currentTarget.style.removeProperty('--cedar-spot-tx');
+  event.currentTarget.style.removeProperty('--cedar-spot-ty');
+  event.currentTarget.style.removeProperty('--cedar-spot-opacity');
 }
 
 function getAccountInitial(name: string | undefined, email: string | undefined): string {
@@ -665,10 +729,16 @@ export function SettingsView({
     }
     return initialTab ?? 'account';
   });
-  const [defaultAiEnabled, setDefaultAiEnabled] = useState<boolean>(() => readStoredDefaultAi());
+  const [defaultAiEnabled, setDefaultAiEnabled] = useState<boolean>(() =>
+    readDefaultAiPreference(),
+  );
+  const [aiSyncMode, setAiSyncMode] = useState<AiSyncMode>(() => readAiSyncMode());
   const [appearancePopoverOpen, setAppearancePopoverOpen] = useState(false);
 
   const [ledgerItems, setLedgerItems] = useState<readonly CreditLedgerEntry[]>([]);
+  const [ledgerNextCursor, setLedgerNextCursor] = useState<string | null>(null);
+  const [ledgerHasMore, setLedgerHasMore] = useState(false);
+  const [isLoadingMoreLedger, setIsLoadingMoreLedger] = useState(false);
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
   const [isLoadingLedger, setIsLoadingLedger] = useState(true);
   const [summaryError, setSummaryError] = useState<string | null>(null);
@@ -736,7 +806,9 @@ export function SettingsView({
   const ledgerHeadingId = useId();
   const notifFormHeadingId = useId();
   const quietStartId = useId();
+  const quietStartLabelId = useId();
   const quietEndId = useId();
+  const quietEndLabelId = useId();
 
   useEffect(() => {
     if (queryTabParam !== null) {
@@ -771,7 +843,9 @@ export function SettingsView({
     }
     const handleStorage = (event: StorageEvent) => {
       if (event.key === DEFAULT_AI_STORAGE_KEY) {
-        setDefaultAiEnabled(event.newValue === 'true');
+        setDefaultAiEnabled(event.newValue !== 'false');
+      } else if (event.key === AI_SYNC_MODE_STORAGE_KEY) {
+        setAiSyncMode(event.newValue === 'review' ? 'review' : 'auto');
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -782,7 +856,12 @@ export function SettingsView({
 
   const handleDefaultAiChange = useCallback((checked: boolean) => {
     setDefaultAiEnabled(checked);
-    writeStoredDefaultAi(checked);
+    writeDefaultAiPreference(checked);
+  }, []);
+
+  const handleAiSyncModeChange = useCallback((nextMode: AiSyncMode) => {
+    setAiSyncMode(nextMode);
+    writeAiSyncMode(nextMode);
   }, []);
 
   const fetchLedger = useCallback(async (): Promise<void> => {
@@ -794,6 +873,9 @@ export function SettingsView({
         return;
       }
       setLedgerItems(response.items);
+      const nextCursor = response.nextCursor ?? null;
+      setLedgerNextCursor(nextCursor);
+      setLedgerHasMore(Boolean(response.hasMore && nextCursor));
     } catch (error) {
       if (!mountedRef.current) {
         return;
@@ -805,6 +887,40 @@ export function SettingsView({
       }
     }
   }, [apiClient]);
+
+  const handleLoadMoreLedger = useCallback(async (): Promise<void> => {
+    if (isLoadingMoreLedger || isLoadingLedger || !ledgerHasMore || !ledgerNextCursor) {
+      return;
+    }
+    setIsLoadingMoreLedger(true);
+    setLedgerError(null);
+    try {
+      const response = await apiClient.credits.getLedger({
+        limit: DEFAULT_LEDGER_LIMIT,
+        cursor: ledgerNextCursor,
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      setLedgerItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const appended = response.items.filter((item) => !seen.has(item.id));
+        return appended.length > 0 ? [...prev, ...appended] : prev;
+      });
+      const nextCursor = response.nextCursor ?? null;
+      setLedgerNextCursor(nextCursor);
+      setLedgerHasMore(Boolean(response.hasMore && nextCursor));
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setLedgerError(mapApiErrorMessage(error, tRef.current));
+    } finally {
+      if (mountedRef.current) {
+        setIsLoadingMoreLedger(false);
+      }
+    }
+  }, [apiClient, isLoadingLedger, isLoadingMoreLedger, ledgerHasMore, ledgerNextCursor]);
 
   const fetchSummary = useCallback(async (): Promise<void> => {
     setIsLoadingSummary(true);
@@ -878,7 +994,10 @@ export function SettingsView({
     if (status === 'unauthenticated') {
       ensuredSummaryRef.current = false;
       setIsLoadingLedger(false);
+      setIsLoadingMoreLedger(false);
       setLedgerItems([]);
+      setLedgerNextCursor(null);
+      setLedgerHasMore(false);
       setSummaryError(null);
       setLedgerError(null);
       setCalendarConnections([]);
@@ -1209,7 +1328,9 @@ export function SettingsView({
         anchor.click();
         anchor.remove();
       } finally {
-        URL.revokeObjectURL(objectUrl);
+        window.setTimeout(() => {
+          URL.revokeObjectURL(objectUrl);
+        }, 5_000);
       }
       setExportNotice(copy.exportDataSuccess);
     } catch (error) {
@@ -1279,11 +1400,11 @@ export function SettingsView({
   }, [status, credits, fetchSummary]);
 
   const handleRefreshUsage = useCallback(() => {
-    if (isLoadingSummary || isLoadingLedger) {
+    if (isLoadingSummary || isLoadingLedger || isLoadingMoreLedger) {
       return;
     }
     void Promise.all([fetchSummary(), fetchLedger()]);
-  }, [fetchLedger, fetchSummary, isLoadingLedger, isLoadingSummary]);
+  }, [fetchLedger, fetchSummary, isLoadingLedger, isLoadingMoreLedger, isLoadingSummary]);
 
   const handleSignOut = useCallback(async () => {
     if (isSigningOut) {
@@ -1358,6 +1479,14 @@ export function SettingsView({
     [supportedLocales],
   );
 
+  const aiSyncModeOptions = useMemo<readonly SegmentedTabOption<AiSyncMode>[]>(
+    () => [
+      { value: 'auto', label: copy.aiSyncAuto },
+      { value: 'review', label: copy.aiSyncReview },
+    ],
+    [copy.aiSyncAuto, copy.aiSyncReview],
+  );
+
   const creditMeterLabels = useMemo<Partial<CreditMeterLabels>>(
     () => ({
       title: t('credits.sectionTitle'),
@@ -1389,6 +1518,32 @@ export function SettingsView({
     ? formatResetDate(credits.resetAt, locale, copy.resetsOn)
     : undefined;
 
+  const hasUnsavedNotifChanges = useMemo(() => {
+    const normalizedCurrentStart = quietHoursStart.trim() || null;
+    const normalizedCurrentEnd = quietHoursEnd.trim() || null;
+    const effectiveTimezone = notifTimezone || browserTimezone;
+    if (serverNotifPrefs === null) {
+      return (
+        normalizedCurrentStart !== null ||
+        normalizedCurrentEnd !== null ||
+        morningDigestEmailEnabled
+      );
+    }
+    return (
+      normalizedCurrentStart !== (serverNotifPrefs.quietHoursStart ?? null) ||
+      normalizedCurrentEnd !== (serverNotifPrefs.quietHoursEnd ?? null) ||
+      morningDigestEmailEnabled !== serverNotifPrefs.morningDigestEmailEnabled ||
+      effectiveTimezone !== (serverNotifPrefs.timezone || browserTimezone)
+    );
+  }, [
+    browserTimezone,
+    morningDigestEmailEnabled,
+    notifTimezone,
+    quietHoursEnd,
+    quietHoursStart,
+    serverNotifPrefs,
+  ]);
+
   const visibleCalendarConnections = useMemo(
     () => calendarConnections.filter((conn) => conn.status !== 'disconnected'),
     [calendarConnections],
@@ -1408,7 +1563,7 @@ export function SettingsView({
     <div className="cedar-settings cedar-flow-in">
       <div className="cedar-settings__shell">
         {/* ── Left column: Heading + Vertical SegmentedTabs ─────── */}
-        <aside className="cedar-settings__sidebar">
+        <aside className="cedar-settings__sidebar" aria-label={copy.navLabel}>
           <header className="cedar-settings__header">
             <h1 className="cedar-settings__title">{t('settings.title')}</h1>
           </header>
@@ -1745,7 +1900,7 @@ export function SettingsView({
                   <div className="cedar-settings__ledger-skeleton" aria-busy="true">
                     <Skeleton variant="text" lines={3} />
                   </div>
-                ) : ledgerError !== null ? (
+                ) : ledgerError !== null && ledgerItems.length === 0 ? (
                   <div role="alert" className="cedar-settings__error-box">
                     <span className="cedar-settings__error-copy">
                       <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -1766,69 +1921,105 @@ export function SettingsView({
                     <p>{t('credits.ledgerEmpty')}</p>
                   </div>
                 ) : (
-                  <section
-                    aria-labelledby={ledgerHeadingId}
-                    className="cedar-settings__table-region"
-                  >
-                    <table
-                      ref={ledgerTableRef}
-                      className="cedar-settings__table cedar-settings__table--ledger"
+                  <>
+                    <section
+                      aria-labelledby={ledgerHeadingId}
+                      className="cedar-settings__table-region"
                     >
-                      <caption>{t('credits.ledgerTitle')}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{copy.colAction}</th>
-                          <th scope="col">{copy.colDate}</th>
-                          <th scope="col">{copy.colStatus}</th>
-                          <th scope="col" className="cedar-settings__cell-end">
-                            {copy.colCredits}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ledgerItems.map((entry) => {
-                          const sign =
-                            entry.creditsDelta > 0
-                              ? 'positive'
-                              : entry.creditsDelta < 0
-                                ? 'negative'
-                                : 'zero';
-                          const actionLabel = copy.actionLabels[entry.actionType];
-                          const statusLabel = copy.statusLabels[entry.status];
-                          const relativeDate = formatRelativeDate(entry.createdAt, locale);
-                          const fullDate = formatShortDateTime(entry.createdAt, locale);
+                      <table
+                        ref={ledgerTableRef}
+                        className="cedar-settings__table cedar-settings__table--ledger"
+                      >
+                        <caption>{t('credits.ledgerTitle')}</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">{copy.colAction}</th>
+                            <th scope="col">{copy.colDate}</th>
+                            <th scope="col">{copy.colStatus}</th>
+                            <th scope="col" className="cedar-settings__cell-end">
+                              {copy.colCredits}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ledgerItems.map((entry) => {
+                            const sign =
+                              entry.creditsDelta > 0
+                                ? 'positive'
+                                : entry.creditsDelta < 0
+                                  ? 'negative'
+                                  : 'zero';
+                            const actionLabel = copy.actionLabels[entry.actionType];
+                            const statusLabel = copy.statusLabels[entry.status];
+                            const relativeDate = formatRelativeDate(entry.createdAt, locale);
+                            const fullDate = formatShortDateTime(entry.createdAt, locale);
 
-                          return (
-                            <tr key={entry.id}>
-                              <th scope="row">{actionLabel}</th>
-                              <td className="cedar-settings__ledger-date-cell">
-                                <time
-                                  dateTime={entry.createdAt}
-                                  title={fullDate}
-                                  className="cedar-settings__date"
-                                >
-                                  {relativeDate || fullDate}
-                                </time>
-                              </td>
-                              <td className="cedar-settings__ledger-status-cell">
-                                <Badge size="sm" tone={getLedgerStatusTone(entry.status)}>
-                                  {statusLabel}
-                                </Badge>
-                              </td>
-                              <td className="cedar-settings__cell-end cedar-settings__ledger-delta-cell">
-                                <span
-                                  className="cedar-settings__delta cedar-tabular"
-                                  data-sign={sign}
-                                >
-                                  {formatSignedDelta(entry.creditsDelta, locale)}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </section>
+                            return (
+                              <tr key={entry.id}>
+                                <th scope="row">{actionLabel}</th>
+                                <td className="cedar-settings__ledger-date-cell">
+                                  <time
+                                    dateTime={entry.createdAt}
+                                    title={fullDate}
+                                    className="cedar-settings__date"
+                                  >
+                                    {relativeDate || fullDate}
+                                  </time>
+                                </td>
+                                <td className="cedar-settings__ledger-status-cell">
+                                  <Badge size="sm" tone={getLedgerStatusTone(entry.status)}>
+                                    {statusLabel}
+                                  </Badge>
+                                </td>
+                                <td className="cedar-settings__cell-end cedar-settings__ledger-delta-cell">
+                                  <span
+                                    className="cedar-settings__delta cedar-tabular"
+                                    data-sign={sign}
+                                  >
+                                    {formatSignedDelta(entry.creditsDelta, locale)}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </section>
+
+                    {ledgerError !== null ? (
+                      <div role="alert" className="cedar-settings__error-box">
+                        <span className="cedar-settings__error-copy">
+                          <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+                          <span>{ledgerError}</span>
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          pill
+                          onClick={() => void handleLoadMoreLedger()}
+                        >
+                          {t('common.retry')}
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    {ledgerHasMore ? (
+                      <div className="cedar-settings__ledger-footer">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          pill
+                          loading={isLoadingMoreLedger}
+                          loadingLabel={t('common.loading')}
+                          onClick={() => void handleLoadMoreLedger()}
+                        >
+                          {copy.loadMoreLedger}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </div>
             </section>
@@ -1845,7 +2036,7 @@ export function SettingsView({
                 <h2 className="cedar-settings__panel-title">{copy.preferencesTitle}</h2>
               </div>
 
-              {/* Card 1: Plan with AI by default */}
+              {/* Card 1: Plan with AI by default & AI Sync Mode */}
               <div className="cedar-settings__surface-card cedar-settings__pref-card">
                 <Toggle
                   accent="cedar"
@@ -1856,6 +2047,22 @@ export function SettingsView({
                   checked={defaultAiEnabled}
                   onCheckedChange={handleDefaultAiChange}
                 />
+
+                <div className="cedar-settings__notif-divider" />
+
+                <div className="cedar-settings__control-row">
+                  <div className="cedar-settings__control-copy">
+                    <h3 className="cedar-settings__card-title">{copy.aiSyncModeTitle}</h3>
+                    <p className="cedar-settings__control-desc">{copy.aiSyncModeDescription}</p>
+                  </div>
+                  <SegmentedTabs
+                    aria-label={copy.aiSyncModeTitle}
+                    options={aiSyncModeOptions}
+                    value={aiSyncMode}
+                    onValueChange={handleAiSyncModeChange}
+                    size="sm"
+                  />
+                </div>
               </div>
 
               {/* Card 2: Language */}
@@ -2276,39 +2483,83 @@ export function SettingsView({
 
                         <div className="cedar-settings__time-grid">
                           <div className="cedar-settings__time-field">
-                            <label htmlFor={quietStartId} className="cedar-settings__time-label">
+                            <label
+                              id={quietStartLabelId}
+                              htmlFor={quietStartId}
+                              className="cedar-settings__time-label"
+                            >
                               {copy.quietHoursStartLabel}
                             </label>
-                            <input
-                              id={quietStartId}
-                              name="quietHoursStart"
-                              type="time"
-                              value={quietHoursStart}
-                              onChange={(event) => {
-                                setQuietHoursStart(event.currentTarget.value);
-                                setNotifPrefsError(null);
-                                setNotifPrefsNotice(null);
-                              }}
-                              className="cedar-settings__time-input cedar-tabular"
-                            />
+                            <div className="cedar-settings__time-control">
+                              <TimePickerPopover
+                                id={quietStartId}
+                                ariaLabelledBy={quietStartLabelId}
+                                value={quietHoursStart}
+                                onChange={(nextValue) => {
+                                  setQuietHoursStart(nextValue);
+                                  setNotifPrefsError(null);
+                                  setNotifPrefsNotice(null);
+                                }}
+                                locale={locale}
+                                placeholder={copy.quietHoursUnsetPlaceholder}
+                                align="start"
+                                className="cedar-settings__time-picker-trigger"
+                              />
+                              {quietHoursStart ? (
+                                <button
+                                  type="button"
+                                  className="cedar-settings__time-clear cedar-pressable"
+                                  aria-label={copy.quietHoursClearStart}
+                                  onClick={() => {
+                                    setQuietHoursStart('');
+                                    setNotifPrefsError(null);
+                                    setNotifPrefsNotice(null);
+                                  }}
+                                >
+                                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
 
                           <div className="cedar-settings__time-field">
-                            <label htmlFor={quietEndId} className="cedar-settings__time-label">
+                            <label
+                              id={quietEndLabelId}
+                              htmlFor={quietEndId}
+                              className="cedar-settings__time-label"
+                            >
                               {copy.quietHoursEndLabel}
                             </label>
-                            <input
-                              id={quietEndId}
-                              name="quietHoursEnd"
-                              type="time"
-                              value={quietHoursEnd}
-                              onChange={(event) => {
-                                setQuietHoursEnd(event.currentTarget.value);
-                                setNotifPrefsError(null);
-                                setNotifPrefsNotice(null);
-                              }}
-                              className="cedar-settings__time-input cedar-tabular"
-                            />
+                            <div className="cedar-settings__time-control">
+                              <TimePickerPopover
+                                id={quietEndId}
+                                ariaLabelledBy={quietEndLabelId}
+                                value={quietHoursEnd}
+                                onChange={(nextValue) => {
+                                  setQuietHoursEnd(nextValue);
+                                  setNotifPrefsError(null);
+                                  setNotifPrefsNotice(null);
+                                }}
+                                locale={locale}
+                                placeholder={copy.quietHoursUnsetPlaceholder}
+                                align="start"
+                                className="cedar-settings__time-picker-trigger"
+                              />
+                              {quietHoursEnd ? (
+                                <button
+                                  type="button"
+                                  className="cedar-settings__time-clear cedar-pressable"
+                                  aria-label={copy.quietHoursClearEnd}
+                                  onClick={() => {
+                                    setQuietHoursEnd('');
+                                    setNotifPrefsError(null);
+                                    setNotifPrefsNotice(null);
+                                  }}
+                                >
+                                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
                         </div>
                       </fieldset>
@@ -2364,6 +2615,12 @@ export function SettingsView({
                         >
                           {copy.saveNotificationPrefsButton}
                         </Button>
+                        {hasUnsavedNotifChanges ? (
+                          <output className="cedar-settings__unsaved-hint">
+                            <span className="cedar-settings__unsaved-dot" aria-hidden="true" />
+                            <span>{copy.unsavedNotificationChanges}</span>
+                          </output>
+                        ) : null}
                       </div>
                     </form>
                   </>

@@ -122,6 +122,40 @@
     overscroll-behavior: none;
   }
 
+  /* Calm high-contrast thin scrollbars across all Cedar scrollports (Modern Web Guidance) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb, var(--border-strong))
+      var(--scrollbar-track, transparent);
+  }
+
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
+
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: var(--scrollbar-track, transparent);
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb, var(--border-strong));
+      border-radius: 9999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover, var(--text-muted));
+      background-clip: content-box;
+    }
+  }
+
   body {
     margin: 0;
     min-height: 100dvh;

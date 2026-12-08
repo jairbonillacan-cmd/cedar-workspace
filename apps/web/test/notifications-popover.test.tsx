@@ -188,7 +188,9 @@ describe('parseSafeDeepLink', () => {
     expect(taskLink?.hash).toBe('#details');
 
     const inboxLink = parseSafeDeepLink('/inbox?nudge=inmind-1');
-    expect(inboxLink?.to).toBe('/notes');
+    expect(inboxLink?.to).toBe('/tasks');
+    expect(inboxLink?.query?.get('view')).toBe('in_mind');
+    expect(inboxLink?.query?.get('nudge')).toBe('inmind-1');
 
     expect(parseSafeDeepLink('https://evil.example/tasks')).toBeNull();
     expect(parseSafeDeepLink('//evil.example/tasks')).toBeNull();

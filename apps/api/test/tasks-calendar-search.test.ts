@@ -1142,4 +1142,91 @@ describe('Tasks, Calendar, and FTS5 Search backend modules', () => {
         .status,
     ).toBe(400);
   });
+
+  it('restores a soft-deleted task cleanly via POST /v1/tasks with same id + userId (Undo Delete) while preserving 409 on active or cross-tenant ids', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-a', 'alice@cedar.local');
+    await seedUser(h.d1, 'user-b', 'bob@cedar.local');
+
+    // 1. Create task with explicit client id
+    const createRes = await h.request('/v1/tasks', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'task-undo-1',
+        title: 'Enviar factura mensual',
+        description: 'Incluye desglose fiscal',
+        priority: 'high',
+        subtasks: [{ title: 'Adjuntar PDF', completed: false }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as TaskRecord;
+    expect(created.id).toBe('task-undo-1');
+    expect(created.version).toBe(1);
+
+    // 2. Duplicate POST with same id while task is still active returns 409 CONFLICT
+    const activeConflict = await h.request('/v1/tasks', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'task-undo-1', title: 'Duplicado activo' }),
+    });
+    expect(activeConflict.status).toBe(409);
+
+    // 3. Soft-delete the task (version becomes 2, removed from FTS)
+    h.advanceMs(1_000);
+    const delRes = await h.request('/v1/tasks/task-undo-1', {
+      method: 'DELETE',
+      userId: 'user-a',
+    });
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { deleted: boolean; syncSeq: number };
+    expect(delBody.deleted).toBe(true);
+
+    // 4. Another user attempting to recreate the soft-deleted id still gets 409 CONFLICT
+    const crossUserAttempt = await h.request('/v1/tasks', {
+      method: 'POST',
+      userId: 'user-b',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'task-undo-1', title: 'Robo de id' }),
+    });
+    expect(crossUserAttempt.status).toBe(409);
+
+    // 5. Same user posting same id restores the soft-deleted task (Undo Delete) with bumped version & syncSeq + FTS restored
+    h.advanceMs(1_000);
+    const restoreRes = await h.request('/v1/tasks', {
+      method: 'POST',
+      userId: 'user-a',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'task-undo-1',
+        title: 'Enviar factura mensual restaurada',
+        description: 'Incluye desglose fiscal actualizado',
+        priority: 'high',
+        subtasks: [{ title: 'Adjuntar PDF', completed: true }],
+      }),
+    });
+    expect(restoreRes.status).toBe(201);
+    const restored = (await restoreRes.json()) as TaskRecord;
+    expect(restored.id).toBe('task-undo-1');
+    expect(restored.title).toBe('Enviar factura mensual restaurada');
+    expect(restored.deletedAt).toBeNull();
+    expect(restored.version).toBe(3);
+    expect(restored.syncSeq).toBeGreaterThan(delBody.syncSeq);
+    expect(restored.subtasks).toHaveLength(1);
+    expect(restored.subtasks[0]?.completed).toBe(true);
+
+    // Restored task is visible in GET and searchable via FTS5
+    const fetched = await h.request('/v1/tasks/task-undo-1', { method: 'GET', userId: 'user-a' });
+    expect(fetched.status).toBe(200);
+
+    const searchRes = await h.request('/v1/search?q=restaurada&type=task', {
+      method: 'GET',
+      userId: 'user-a',
+    });
+    const searchBody = (await searchRes.json()) as SearchResponse;
+    expect(searchBody.results.map((item) => item.entityId)).toContain('task-undo-1');
+  });
 });

@@ -294,3 +294,20 @@
     animation: none;
   }
 }
+
+[data-reduce-motion="true"] .cedar-attachment-card,
+[data-reduce-motion="true"] .cedar-attachment-card__main--interactive,
+[data-reduce-motion="true"] .cedar-attachment-card__remove {
+  animation: none;
+  transition: none;
+  filter: none;
+}
+
+[data-reduce-motion="true"] .cedar-attachment-card__main--interactive:active:not(:disabled),
+[data-reduce-motion="true"] .cedar-attachment-card__remove:active:not(:disabled) {
+  transform: none;
+}
+
+[data-reduce-motion="true"] .cedar-attachment-card__status-spinner {
+  animation: none;
+}

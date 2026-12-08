@@ -230,7 +230,7 @@ function buildNudgeJobPayload(itemId: string, title: string, context: string | n
   return JSON.stringify({
     title,
     body: context ?? '',
-    deepLink: `/inbox?nudge=${encodeURIComponent(itemId)}`,
+    deepLink: `/tasks?view=in_mind&nudge=${encodeURIComponent(itemId)}`,
   });
 }
 

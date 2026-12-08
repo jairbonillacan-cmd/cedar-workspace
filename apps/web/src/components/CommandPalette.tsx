@@ -982,7 +982,7 @@ export function CommandPalette({
         score: 0,
         onSelect: () => {
           closePalette();
-          push('/calendar');
+          push('/calendar', { query: { event: remoteItem.entityId } });
         },
       });
     }

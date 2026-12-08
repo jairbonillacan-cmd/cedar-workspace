@@ -31,7 +31,7 @@ export interface UseInMindItemsResult {
   readonly isLoading: boolean;
   readonly refresh: () => Promise<void>;
   readonly addItem: (input: CreateWorkspaceInMindInput) => WorkspaceInMindItem | null;
-  readonly scheduleToday: (itemId: string, dueAt?: string) => Promise<void>;
+  readonly scheduleToday: (itemId: string, dueAt?: string) => Promise<string | null>;
   readonly snoozeItem: (itemId: string, days?: number) => Promise<void>;
   readonly completeItem: (itemId: string) => Promise<void>;
   readonly deleteItem: (itemId: string) => Promise<void>;
@@ -226,6 +226,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const mountedRef = useRef(true);
+  const itemsCacheRef = useRef<Map<string, WorkspaceInMindItem[]>>(new Map([[userId, items]]));
   const instanceIdRef = useRef<symbol>(Symbol('useInMindItems'));
   const lastHydratedUserIdRef = useRef(userId);
   const activeUserIdRef = useRef(userId);
@@ -250,7 +251,9 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     lastHydratedUserIdRef.current = userId;
     itemIdAliasRef.current.clear();
     closedItemIdsRef.current.clear();
-    setItems(readStoredInMindItems(userId));
+    const hydrated = readStoredInMindItems(userId);
+    itemsCacheRef.current.set(userId, hydrated);
+    setItems(hydrated);
   }, [userId]);
 
   useEffect(() => {
@@ -259,7 +262,9 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     }
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
-        setItems(readStoredInMindItems(userId));
+        const next = readStoredInMindItems(userId);
+        itemsCacheRef.current.set(userId, next);
+        setItems(next);
       }
     };
     const handleInternalSync = (event: Event) => {
@@ -274,7 +279,11 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         return;
       }
       if (!detail?.key || detail.key === storageKey) {
-        setItems(Array.isArray(detail?.items) ? [...detail.items] : readStoredInMindItems(userId));
+        const next = Array.isArray(detail?.items)
+          ? [...detail.items]
+          : readStoredInMindItems(userId);
+        itemsCacheRef.current.set(userId, next);
+        setItems(next);
       }
     };
 
@@ -286,16 +295,18 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     };
   }, [storageKey, userId]);
 
-  // StrictMode-safe commit: computes next state outside setState before persisting.
+  // StrictMode-safe commit: computes next state from in-memory cache without re-parsing storage.
   const commitItemsForUser = useCallback(
     (
       targetUserId: string,
       updater: (previous: readonly WorkspaceInMindItem[]) => WorkspaceInMindItem[],
     ): WorkspaceInMindItem[] => {
-      const current = readStoredInMindItems(targetUserId);
+      const current =
+        itemsCacheRef.current.get(targetUserId) ?? readStoredInMindItems(targetUserId);
       const deduped = dedupeInMindItems(updater(current)).filter((item) =>
         isOpenInMindStatus(item.status),
       );
+      itemsCacheRef.current.set(targetUserId, deduped);
       setItems(deduped);
       writeStoredInMindItems(targetUserId, deduped, instanceIdRef.current);
       return deduped;
@@ -342,6 +353,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
             .filter((entry) => entry.deletedAt === null && isOpenInMindStatus(entry.status))
             .map(mapApiInMindToWorkspace),
         );
+        itemsCacheRef.current.set(targetUserId, mapped);
         setItems(mapped);
         writeStoredInMindItems(targetUserId, mapped);
       } catch {
@@ -380,7 +392,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       if (!detail || detail.type !== 'SYNC_HINT') {
         return;
       }
-      if (detail.entityType === 'in_mind') {
+      if (detail.entityType === 'in_mind' || detail.entityType === undefined) {
         void refreshInternal();
       }
     };
@@ -473,7 +485,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
   );
 
   const scheduleToday = useCallback(
-    async (itemId: string, dueAt?: string): Promise<void> => {
+    async (itemId: string, dueAt?: string): Promise<string | null> => {
       const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
       closedItemIdsRef.current.add(itemId);
       closedItemIdsRef.current.add(remoteId);
@@ -481,7 +493,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
 
       if (!apiClient) {
-        return;
+        return null;
       }
 
       try {
@@ -501,8 +513,10 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
             }),
           );
         }
+        return response.task.id;
       } catch {
         // Keep optimistic local removal when offline.
+        return null;
       }
     },
     [apiClient, commitItems],
@@ -513,7 +527,8 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
       const targetUserId = userId;
-      const current = readStoredInMindItems(targetUserId);
+      const current =
+        itemsCacheRef.current.get(targetUserId) ?? readStoredInMindItems(targetUserId);
       const existing = current.find((entry) => entry.id === itemId);
       const effectiveDays = clampNudgeIntervalDays(days ?? existing?.nudgeIntervalDays);
       const nextNudgeAt = new Date(nowMs + effectiveDays * MS_PER_DAY).toISOString();

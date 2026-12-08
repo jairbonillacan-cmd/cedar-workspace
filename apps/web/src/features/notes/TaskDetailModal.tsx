@@ -1,11 +1,13 @@
 import {
   Badge,
+  BottomSheet,
   Button,
   Checkbox,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  IconButton,
   Input,
   Popover,
   PopoverContent,
@@ -17,6 +19,7 @@ import {
   Flag,
   GripHorizontal,
   ListChecks,
+  Pencil,
   Plus,
   Tag,
   Trash2,
@@ -38,22 +41,27 @@ import {
   type ReactNode,
   Suspense,
   lazy,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { HoverHighlight, MorphGhost, RadialReveal } from '../../components/morph';
-import { MORPH_SPRING, liquidMorphEase } from '../../components/morph-motion';
+import {
+  MORPH_SPRING,
+  isReduceMotionPreferred,
+  liquidMorphEase,
+} from '../../components/morph-motion';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
   type UpdateWorkspaceTaskPatch,
   type WorkspaceTaskItem,
-  type WorkspaceTaskPriority,
-  type WorkspaceTaskStatus,
+  type WorkspaceTaskSubtask,
   getPriorityPresentation,
   getTaskStatusPresentation,
 } from './useWorkspaceTasks';
@@ -67,6 +75,8 @@ export interface TaskDetailModalProps {
   readonly onUpdateTask: (taskId: string, patch: UpdateWorkspaceTaskPatch) => void;
   readonly onToggleSubtask: (taskId: string, subtaskId: string) => void;
   readonly onAddSubtask: (taskId: string, title: string) => void;
+  readonly onUpdateSubtask?: (taskId: string, subtaskId: string, title: string) => void;
+  readonly onDeleteSubtask?: (taskId: string, subtaskId: string) => void;
   readonly onArchiveTask: (taskId: string) => void;
   readonly onDeleteTask: (taskId: string) => void;
 }
@@ -75,16 +85,40 @@ type ConfirmAction = null | 'archive' | 'delete';
 
 const DEFAULT_WIDTH = 496;
 const DEFAULT_HEIGHT = 576;
-const MIN_WIDTH = 360;
+const MIN_WIDTH = 280;
 const MIN_HEIGHT = 380;
+const MOBILE_MEDIA_QUERY = '(max-width: 47.99rem)';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+  '[contenteditable="true"]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function readIsMobileViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute('hidden') && !el.closest('[inert], [aria-hidden="true"]'),
+  );
+}
 
 function computeInitialRect(): { x: number; y: number; width: number; height: number } {
   if (typeof window === 'undefined') {
     return { x: 160, y: 96, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
   }
-  const width = Math.min(DEFAULT_WIDTH, Math.max(MIN_WIDTH, window.innerWidth - 32));
-  const height = Math.min(DEFAULT_HEIGHT, Math.max(MIN_HEIGHT, window.innerHeight - 64));
-  const x = Math.max(16, Math.round((window.innerWidth - width) / 2));
+  const width = Math.min(DEFAULT_WIDTH, Math.max(280, window.innerWidth - 24));
+  const height = Math.min(DEFAULT_HEIGHT, Math.max(280, window.innerHeight - 64));
+  const x = Math.max(12, Math.round((window.innerWidth - width) / 2));
   const y = Math.max(24, Math.round((window.innerHeight - height) / 2));
   return { x, y, width, height };
 }
@@ -133,25 +167,41 @@ function morphOriginFor(taskId: string | null, rect: InspectorRect): MorphOrigin
 }
 
 const INSPECTOR_VARIANTS: Variants = {
-  hidden: (origin: MorphOrigin | null) =>
-    origin
+  hidden: (origin: MorphOrigin | null) => {
+    if (isReduceMotionPreferred()) {
+      return { opacity: 0 };
+    }
+    return origin
       ? { opacity: 0, x: origin.x, y: origin.y, scale: origin.scale, filter: 'blur(14px)' }
-      : { opacity: 0, x: 0, y: 14, scale: 0.95, filter: 'blur(16px)' },
-  shown: {
-    opacity: 1,
-    x: 0,
-    y: 0,
-    scale: 1,
-    filter: 'blur(0px)',
-    transition: {
-      duration: 0.48,
-      ease: liquidMorphEase,
-      opacity: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
-      filter: { duration: 0.38, ease: liquidMorphEase },
-    },
+      : { opacity: 0, x: 0, y: 14, scale: 0.95, filter: 'blur(16px)' };
   },
-  gone: (origin: MorphOrigin | null) =>
-    origin
+  shown: () =>
+    isReduceMotionPreferred()
+      ? {
+          opacity: 1,
+          x: 0,
+          y: 0,
+          scale: 1,
+          transition: { duration: 0.12 },
+        }
+      : {
+          opacity: 1,
+          x: 0,
+          y: 0,
+          scale: 1,
+          filter: 'blur(0px)',
+          transition: {
+            duration: 0.48,
+            ease: liquidMorphEase,
+            opacity: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+            filter: { duration: 0.38, ease: liquidMorphEase },
+          },
+        },
+  gone: (origin: MorphOrigin | null) => {
+    if (isReduceMotionPreferred()) {
+      return { opacity: 0, transition: { duration: 0.1 } };
+    }
+    return origin
       ? {
           opacity: 0,
           x: origin.x,
@@ -170,7 +220,8 @@ const INSPECTOR_VARIANTS: Variants = {
           scale: 0.96,
           filter: 'blur(12px)',
           transition: { duration: 0.22, ease: [0.4, 0, 1, 1] },
-        },
+        };
+  },
 };
 
 /** Inline confirmation grows out of the Archive / Delete button that asked for it. */
@@ -184,9 +235,12 @@ export function TaskDetailModal({
   onUpdateTask,
   onToggleSubtask,
   onAddSubtask,
+  onUpdateSubtask,
+  onDeleteSubtask,
   onArchiveTask,
   onDeleteTask,
 }: TaskDetailModalProps): ReactNode {
+  const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
   const [rect, setRect] = useState(computeInitialRect);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [titleDraft, setTitleDraft] = useState(task?.title ?? '');
@@ -195,6 +249,8 @@ export function TaskDetailModal({
   const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
   const [showSubtasks, setShowSubtasks] = useState(true);
   const [subtaskDraft, setSubtaskDraft] = useState('');
+  const [editingSubtaskId, setEditingSubtaskId] = useState<string | null>(null);
+  const [editingSubtaskDraft, setEditingSubtaskDraft] = useState('');
   const [hoveredSubtaskId, setHoveredSubtaskId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
@@ -206,15 +262,23 @@ export function TaskDetailModal({
   const dragY = useMotionValue(0);
   const dragControls = useDragControls();
 
-  // Morph origin: measured once when a task opens, and again when it closes.
-  const enterOriginRef = useRef<{ taskId: string | null; origin: MorphOrigin | null }>({
-    taskId: null,
-    origin: null,
-  });
+  // Morph origin: measured exclusively in useLayoutEffect / event handlers, never during render.
+  const [enterOriginState, setEnterOriginState] = useState<{
+    readonly taskId: string | null;
+    readonly origin: MorphOrigin | null;
+  }>({ taskId: null, origin: null });
   const lastOpenTaskIdRef = useRef<string | null>(null);
   const exitOriginRef = useRef<MorphOrigin | null>(null);
+  const rectRef = useRef(rect);
+  rectRef.current = rect;
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subtaskEditInputRef = useRef<HTMLInputElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const wasDesktopOpenRef = useRef(false);
+  const scrimBlockedByPopperRef = useRef(false);
   const resizeOriginRef = useRef<{
     pointerId: number;
     startX: number;
@@ -224,6 +288,26 @@ export function TaskDetailModal({
     lastW: number;
     lastH: number;
   } | null>(null);
+
+  const reduceMotion = useReducedMotionConfig();
+  const isReducedMotion = Boolean(reduceMotion) || isReduceMotionPreferred();
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const mql = window.matchMedia(MOBILE_MEDIA_QUERY);
+    setIsMobile(mql.matches);
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsMobile(event.matches);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    mql.addListener(handleChange);
+    return () => mql.removeListener(handleChange);
+  }, []);
 
   const copy = useMemo(
     () =>
@@ -255,8 +339,12 @@ export function TaskDetailModal({
             save: 'Save',
             noSubtasks: 'No subtasks yet',
             addSubtask: 'Add subtask',
+            editSubtask: 'Edit subtask',
+            deleteSubtask: 'Delete subtask',
             subtaskPlaceholder: 'Write a subtask…',
             notesPlaceholder: 'Start writing task notes…',
+            toolbarLabel: 'Text formatting',
+            textStyleLabel: 'Text style',
             blockLabels: { paragraph: 'Text', h1: 'Title', h2: 'Heading' } as const,
             bold: 'Bold',
             italic: 'Italic',
@@ -292,8 +380,12 @@ export function TaskDetailModal({
             save: 'Guardar',
             noSubtasks: 'No hay subtareas',
             addSubtask: 'Agregar subtarea',
+            editSubtask: 'Editar subtarea',
+            deleteSubtask: 'Eliminar subtarea',
             subtaskPlaceholder: 'Escribe una subtarea…',
             notesPlaceholder: 'Empieza a escribir notas de la tarea…',
+            toolbarLabel: 'Formato de texto',
+            textStyleLabel: 'Estilo de texto',
             blockLabels: { paragraph: 'Texto', h1: 'Título', h2: 'Encabezado' } as const,
             bold: 'Negrita',
             italic: 'Cursiva',
@@ -306,6 +398,22 @@ export function TaskDetailModal({
   );
 
   const lastSyncedTaskIdRef = useRef<string | null>(task?.id ?? null);
+  const taskId = task?.id ?? null;
+
+  const handleClose = useCallback(() => {
+    if (lastOpenTaskIdRef.current !== null && !isMobile) {
+      const currentRect = rectRef.current;
+      exitOriginRef.current = isReduceMotionPreferred()
+        ? null
+        : morphOriginFor(lastOpenTaskIdRef.current, {
+            x: currentRect.x + dragX.get(),
+            y: currentRect.y + dragY.get(),
+            width: currentRect.width,
+            height: currentRect.height,
+          });
+    }
+    onClose();
+  }, [dragX, dragY, isMobile, onClose]);
 
   // Sync local drafts only when switching to a different task
   useEffect(() => {
@@ -320,6 +428,8 @@ export function TaskDetailModal({
     setDescDraft(task?.description ?? '');
     setTagDraft(task?.tag ?? '');
     setSubtaskDraft('');
+    setEditingSubtaskId(null);
+    setEditingSubtaskDraft('');
     if (task) {
       setRect(computeInitialRect());
       // Re-center a window the user had dragged away; on first open the
@@ -331,35 +441,211 @@ export function TaskDetailModal({
     }
   }, [dragX, dragY, task]);
 
-  // Close on Escape (cancels inline confirmation first, then closes window)
-  useEffect(() => {
-    if (!task || typeof window === 'undefined') {
+  // Measure morph origin cleanly in useLayoutEffect (never during render)
+  useLayoutEffect(() => {
+    if (isMobile) {
+      lastOpenTaskIdRef.current = taskId;
+      exitOriginRef.current = null;
       return;
+    }
+    if (taskId === null) {
+      if (lastOpenTaskIdRef.current !== null) {
+        lastOpenTaskIdRef.current = null;
+        setEnterOriginState({ taskId: null, origin: null });
+      }
+      return;
+    }
+    const isFreshOpen = lastOpenTaskIdRef.current === null;
+    const nextRect = isFreshOpen ? computeInitialRect() : rectRef.current;
+    if (isFreshOpen) {
+      rectRef.current = nextRect;
+      setRect(nextRect);
+    }
+    const measuredOrigin = isReduceMotionPreferred() ? null : morphOriginFor(taskId, nextRect);
+    exitOriginRef.current = measuredOrigin;
+    lastOpenTaskIdRef.current = taskId;
+    setEnterOriginState({
+      taskId,
+      origin: isFreshOpen ? measuredOrigin : null,
+    });
+  }, [isMobile, taskId]);
+
+  // Keep exit morph origin fresh if the user resizes the desktop window
+  useLayoutEffect(() => {
+    if (isMobile || taskId === null) {
+      return;
+    }
+    exitOriginRef.current = isReduceMotionPreferred() ? null : morphOriginFor(taskId, rect);
+  }, [isMobile, rect, taskId]);
+
+  const isDesktopDialogReady =
+    !isMobile &&
+    task !== null &&
+    (enterOriginState.taskId === task.id || lastOpenTaskIdRef.current !== null);
+
+  // Move focus into desktop dialog on open & restore to trigger on close/unmount
+  useEffect(() => {
+    if (isDesktopDialogReady) {
+      if (!wasDesktopOpenRef.current) {
+        previouslyFocusedRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        wasDesktopOpenRef.current = true;
+        const dialogEl = dialogRef.current;
+        if (dialogEl && !dialogEl.contains(document.activeElement)) {
+          dialogEl.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+
+    if (wasDesktopOpenRef.current) {
+      wasDesktopOpenRef.current = false;
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev?.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    }
+  }, [isDesktopDialogReady]);
+
+  useEffect(() => {
+    return () => {
+      if (wasDesktopOpenRef.current) {
+        wasDesktopOpenRef.current = false;
+        const prev = previouslyFocusedRef.current;
+        previouslyFocusedRef.current = null;
+        if (prev?.isConnected) {
+          prev.focus({ preventScroll: true });
+        }
+      }
+    };
+  }, []);
+
+  // Move focus to the Cancel button when inline archive/delete confirmation opens
+  useEffect(() => {
+    if (confirmAction === null) {
+      return undefined;
+    }
+    if (cancelConfirmBtnRef.current) {
+      cancelConfirmBtnRef.current.focus({ preventScroll: true });
+      return undefined;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      cancelConfirmBtnRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [confirmAction]);
+
+  // Move focus to the inline subtask rename input when activated
+  useEffect(() => {
+    if (editingSubtaskId === null) {
+      return undefined;
+    }
+    const inputEl = subtaskEditInputRef.current;
+    if (inputEl) {
+      inputEl.focus({ preventScroll: true });
+      inputEl.select();
+      return undefined;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      subtaskEditInputRef.current?.focus({ preventScroll: true });
+      subtaskEditInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [editingSubtaskId]);
+
+  // Desktop Escape + Tab/Shift+Tab focus trap (ignoring Radix popovers outside)
+  useEffect(() => {
+    if (isMobile || !task || typeof window === 'undefined') {
+      return undefined;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (isEscapeOwnedByLayerAbove(event)) {
+        if (isEscapeOwnedByLayerAbove(event, dialogRef.current)) {
           return;
         }
         event.stopPropagation();
-        if (confirmAction !== null) {
+        if (editingSubtaskId !== null) {
+          setEditingSubtaskId(null);
+          setEditingSubtaskDraft('');
+        } else if (confirmAction !== null) {
           setConfirmAction(null);
         } else {
-          onClose();
+          handleClose();
+        }
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const dialogEl = dialogRef.current;
+        if (!dialogEl) {
+          return;
+        }
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-radix-popper-content-wrapper], [role="menu"]')) {
+          return;
+        }
+        const focusables = getFocusableElements(dialogEl);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          dialogEl.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0] as HTMLElement;
+        const last = focusables[focusables.length - 1] as HTMLElement;
+        const active =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (event.shiftKey) {
+          if (!active || active === first || !dialogEl.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !dialogEl.contains(active)) {
+          event.preventDefault();
+          first.focus();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [confirmAction, onClose, task]);
+  }, [confirmAction, editingSubtaskId, handleClose, isMobile, task]);
+
+  // Mobile BottomSheet: let Escape cancel subtask rename or inline confirmation before closing sheet
+  useEffect(() => {
+    if (
+      !isMobile ||
+      !task ||
+      (confirmAction === null && editingSubtaskId === null) ||
+      typeof document === 'undefined'
+    ) {
+      return undefined;
+    }
+    const handleCaptureKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) {
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-radix-popper-content-wrapper], [role="menu"]')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (editingSubtaskId !== null) {
+        setEditingSubtaskId(null);
+        setEditingSubtaskDraft('');
+      } else if (confirmAction !== null) {
+        setConfirmAction(null);
+      }
+    };
+    document.addEventListener('keydown', handleCaptureKeyDown, true);
+    return () => document.removeEventListener('keydown', handleCaptureKeyDown, true);
+  }, [confirmAction, editingSubtaskId, isMobile, task]);
 
   // Opening another task while the window is up: the content refocuses in
   // place (no remount, so the notes editor keeps its instance) instead of
   // snapping to the new task.
   const [bodyScope, animateBody] = useAnimate<HTMLDivElement>();
-  const reduceMotion = useReducedMotionConfig();
   const shownTaskIdRef = useRef<string | null>(task?.id ?? null);
-  const taskId = task?.id ?? null;
   useEffect(() => {
     const previousId = shownTaskIdRef.current;
     shownTaskIdRef.current = taskId;
@@ -368,7 +654,7 @@ export function TaskDetailModal({
       return;
     }
     body.scrollTop = 0;
-    if (reduceMotion) {
+    if (isReducedMotion) {
       return;
     }
     void animateBody(
@@ -376,11 +662,11 @@ export function TaskDetailModal({
       { opacity: [0.2, 1], y: [6, 0], filter: ['blur(4px)', 'blur(0px)'] },
       { duration: 0.26, ease: [0.22, 1, 0.36, 1] },
     );
-  }, [animateBody, bodyScope, reduceMotion, taskId]);
+  }, [animateBody, bodyScope, isReducedMotion, taskId]);
 
   // Dragging: the header is the handle; motion owns the gesture, momentum and edge spring.
   const handleDragPointerDown = (event: PointerEvent<HTMLElement>) => {
-    if ((event.target as HTMLElement).closest('button, input, textarea')) {
+    if (isMobile || (event.target as HTMLElement).closest('button, input, textarea')) {
       return;
     }
     dragControls.start(event);
@@ -420,14 +706,10 @@ export function TaskDetailModal({
     // The visible left/top edge is the resting rect plus the current drag offset.
     const maxW = Math.min(860, window.innerWidth - (rect.x + dragX.get()) - 16);
     const maxH = Math.min(780, window.innerHeight - (rect.y + dragY.get()) - 16);
-    const nextW = Math.min(
-      maxW,
-      Math.max(MIN_WIDTH, resize.originW + (event.clientX - resize.startX)),
-    );
-    const nextH = Math.min(
-      maxH,
-      Math.max(MIN_HEIGHT, resize.originH + (event.clientY - resize.startY)),
-    );
+    const minW = Math.min(MIN_WIDTH, maxW);
+    const minH = Math.min(MIN_HEIGHT, maxH);
+    const nextW = Math.min(maxW, Math.max(minW, resize.originW + (event.clientX - resize.startX)));
+    const nextH = Math.min(maxH, Math.max(minH, resize.originH + (event.clientY - resize.startY)));
     resize.lastW = nextW;
     resize.lastH = nextH;
     const dialogEl = dialogRef.current;
@@ -451,104 +733,75 @@ export function TaskDetailModal({
     }
   };
 
+  const startEditingSubtask = (sub: WorkspaceTaskSubtask) => {
+    if (!onUpdateSubtask) {
+      return;
+    }
+    setEditingSubtaskId(sub.id);
+    setEditingSubtaskDraft(sub.title);
+  };
+
+  const cancelSubtaskEdit = () => {
+    setEditingSubtaskId(null);
+    setEditingSubtaskDraft('');
+  };
+
+  const commitSubtaskEdit = (sub: WorkspaceTaskSubtask) => {
+    if (!task) {
+      return;
+    }
+    const clean = editingSubtaskDraft.trim();
+    if (clean.length > 0 && clean !== sub.title) {
+      onUpdateSubtask?.(task.id, sub.id, clean);
+    }
+    setEditingSubtaskId(null);
+    setEditingSubtaskDraft('');
+  };
+
   if (typeof document === 'undefined') {
     return null;
   }
 
-  if (!task) {
-    // Keep the same portal + AnimatePresence tree so the closing window can
-    // morph back into the row it came from (or blur away if the row is gone).
-    // Measured once on the open → closed transition, so re-renders during the
-    // exit don't retarget it.
-    if (lastOpenTaskIdRef.current !== null) {
-      exitOriginRef.current = morphOriginFor(lastOpenTaskIdRef.current, rect);
-      lastOpenTaskIdRef.current = null;
-      enterOriginRef.current = { taskId: null, origin: null };
-    }
-    return createPortal(
-      <AnimatePresence custom={exitOriginRef.current}>{null}</AnimatePresence>,
-      document.body,
-    );
-  }
+  const renderInspectorContent = (activeTask: WorkspaceTaskItem) => {
+    const statusMeta = getTaskStatusPresentation(activeTask.status, locale);
+    const priorityMeta = activeTask.priority
+      ? getPriorityPresentation(activeTask.priority, locale)
+      : null;
 
-  if (enterOriginRef.current.taskId !== task.id) {
-    const isFreshOpen = lastOpenTaskIdRef.current === null;
-    enterOriginRef.current = {
-      taskId: task.id,
-      origin: isFreshOpen ? morphOriginFor(task.id, rect) : null,
+    const handleAddSubtaskSubmit = (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const clean = subtaskDraft.trim();
+      if (!clean) {
+        return;
+      }
+      onAddSubtask(activeTask.id, clean);
+      setSubtaskDraft('');
     };
-  }
-  lastOpenTaskIdRef.current = task.id;
 
-  const statusMeta = getTaskStatusPresentation(task.status, locale);
-  const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
+    const handleSaveTag = (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      onUpdateTask(activeTask.id, { tag: tagDraft.trim() || null });
+      setTagPopoverOpen(false);
+    };
 
-  const handleAddSubtaskSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const clean = subtaskDraft.trim();
-    if (!clean) {
-      return;
-    }
-    onAddSubtask(task.id, clean);
-    setSubtaskDraft('');
-  };
-
-  const handleSaveTag = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    onUpdateTask(task.id, { tag: tagDraft.trim() || null });
-    setTagPopoverOpen(false);
-  };
-
-  const modalNode = (
-    <motion.dialog
-      ref={dialogRef}
-      key="task-inspector"
-      open
-      aria-label={copy.dialogLabel}
-      data-testid="task-detail-modal"
-      data-dragging={isDragging ? 'true' : undefined}
-      data-resizing={isResizing ? 'true' : undefined}
-      className="cedar-task-inspector"
-      custom={enterOriginRef.current.origin}
-      variants={INSPECTOR_VARIANTS}
-      initial="hidden"
-      animate="shown"
-      exit="gone"
-      drag
-      dragListener={false}
-      dragControls={dragControls}
-      dragConstraints={dragConstraints}
-      dragElastic={0.12}
-      dragMomentum
-      dragTransition={{ power: 0.24, timeConstant: 240, bounceStiffness: 420, bounceDamping: 32 }}
-      onDragStart={() => setIsDragging(true)}
-      onDragEnd={() => setIsDragging(false)}
-      style={{
-        left: `${rect.x}px`,
-        top: `${rect.y}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-        x: dragX,
-        y: dragY,
-        transformOrigin: '0 0',
-      }}
-    >
-      {/* ── Scrollable squircle-in-squircle content: nested hero card, subtasks tree, nested TipTap note card ── */}
-      <div ref={bodyScope} className="cedar-task-inspector__body cedar-scroll-contain">
-        <RadialReveal key={task.id} delay={0.06} origin="center" />
+    return (
+      <>
+        {!isMobile && !isReducedMotion ? (
+          <RadialReveal key={activeTask.id} delay={0.06} origin="center" />
+        ) : null}
 
         {/* Nested 32px hero card: draggable top bar + title + interactive hole/filled TaskChips + description */}
         <div className="cedar-task-inspector__hero-card">
           <header
             className="cedar-task-inspector__header"
-            aria-label={copy.dragLabel}
-            onPointerDown={handleDragPointerDown}
+            aria-label={isMobile ? copy.dialogLabel : copy.dragLabel}
+            onPointerDown={isMobile ? undefined : handleDragPointerDown}
           >
             <AnimatePresence mode="popLayout" initial={false}>
               {confirmAction !== null ? (
                 <motion.div
                   key={confirmAction}
-                  layoutId={confirmMorphId(confirmAction)}
+                  layoutId={isReducedMotion ? undefined : confirmMorphId(confirmAction)}
                   className="cedar-task-inspector__confirm"
                   data-testid={`task-confirm-${confirmAction}`}
                   data-confirm-action={confirmAction}
@@ -556,7 +809,11 @@ export function TaskDetailModal({
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ layout: MORPH_SPRING, opacity: { duration: 0.16 } }}
+                  transition={
+                    isReducedMotion
+                      ? { duration: 0.1 }
+                      : { layout: MORPH_SPRING, opacity: { duration: 0.16 } }
+                  }
                 >
                   <div className="cedar-task-inspector__confirm-copy">
                     <strong className="cedar-task-inspector__confirm-title">
@@ -567,7 +824,13 @@ export function TaskDetailModal({
                     </span>
                   </div>
                   <div className="cedar-task-inspector__confirm-actions">
-                    <Button variant="ghost" size="sm" pill onClick={() => setConfirmAction(null)}>
+                    <Button
+                      ref={cancelConfirmBtnRef}
+                      variant="ghost"
+                      size="sm"
+                      pill
+                      onClick={() => setConfirmAction(null)}
+                    >
                       {copy.cancel}
                     </Button>
                     <Button
@@ -576,12 +839,12 @@ export function TaskDetailModal({
                       pill
                       onClick={() => {
                         if (confirmAction === 'archive') {
-                          onArchiveTask(task.id);
+                          onArchiveTask(activeTask.id);
                         } else {
-                          onDeleteTask(task.id);
+                          onDeleteTask(activeTask.id);
                         }
                         setConfirmAction(null);
-                        onClose();
+                        handleClose();
                       }}
                     >
                       {confirmAction === 'archive' ? copy.archiveConfirm : copy.deleteConfirm}
@@ -592,10 +855,10 @@ export function TaskDetailModal({
                 <motion.div
                   key="bar"
                   className="cedar-task-inspector__bar"
-                  initial={{ opacity: 0, filter: 'blur(4px)' }}
-                  animate={{ opacity: 1, filter: 'blur(0px)' }}
-                  exit={{ opacity: 0, filter: 'blur(4px)' }}
-                  transition={{ duration: 0.16 }}
+                  initial={isReducedMotion ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }}
+                  animate={isReducedMotion ? { opacity: 1 } : { opacity: 1, filter: 'blur(0px)' }}
+                  exit={isReducedMotion ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }}
+                  transition={{ duration: isReducedMotion ? 0.1 : 0.16 }}
                 >
                   <div className="cedar-task-inspector__bar-start">
                     <button
@@ -603,13 +866,15 @@ export function TaskDetailModal({
                       aria-label={copy.closeLabel}
                       title={copy.closeLabel}
                       className="cedar-task-inspector__icon-btn cedar-pressable"
-                      onClick={onClose}
+                      onClick={handleClose}
                     >
                       <X size={15} strokeWidth={1.65} aria-hidden="true" />
                     </button>
-                    <span className="cedar-task-inspector__grip" aria-hidden="true">
-                      <GripHorizontal size={15} strokeWidth={1.6} />
-                    </span>
+                    {!isMobile ? (
+                      <span className="cedar-task-inspector__grip" aria-hidden="true">
+                        <GripHorizontal size={15} strokeWidth={1.6} />
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="cedar-task-inspector__actions">
@@ -631,7 +896,9 @@ export function TaskDetailModal({
                       className="cedar-task-inspector__icon-btn cedar-pressable"
                       onClick={() => setConfirmAction('archive')}
                     >
-                      <MorphGhost layoutId={confirmMorphId('archive')} radius={18} />
+                      {!isReducedMotion ? (
+                        <MorphGhost layoutId={confirmMorphId('archive')} radius={18} />
+                      ) : null}
                       <Archive size={15} strokeWidth={1.55} aria-hidden="true" />
                     </button>
 
@@ -642,7 +909,9 @@ export function TaskDetailModal({
                       className="cedar-task-inspector__icon-btn cedar-task-inspector__icon-btn--danger cedar-pressable"
                       onClick={() => setConfirmAction('delete')}
                     >
-                      <MorphGhost layoutId={confirmMorphId('delete')} radius={18} />
+                      {!isReducedMotion ? (
+                        <MorphGhost layoutId={confirmMorphId('delete')} radius={18} />
+                      ) : null}
                       <Trash2 size={15} strokeWidth={1.55} aria-hidden="true" />
                     </button>
                   </div>
@@ -652,6 +921,7 @@ export function TaskDetailModal({
           </header>
 
           <input
+            ref={titleInputRef}
             type="text"
             enterKeyHint="done"
             aria-label={copy.titlePlaceholder}
@@ -661,7 +931,12 @@ export function TaskDetailModal({
               const val = event.currentTarget.value;
               setTitleDraft(val);
               if (val.trim().length > 0) {
-                onUpdateTask(task.id, { title: val });
+                onUpdateTask(activeTask.id, { title: val });
+              }
+            }}
+            onBlur={() => {
+              if (titleDraft.trim().length === 0) {
+                setTitleDraft(activeTask.title);
               }
             }}
             className="cedar-task-inspector__title-input"
@@ -688,13 +963,13 @@ export function TaskDetailModal({
                   return (
                     <DropdownMenuItem
                       key={statusOption}
-                      selected={task.status === statusOption}
+                      selected={activeTask.status === statusOption}
                       icon={
-                        task.status === statusOption ? (
+                        activeTask.status === statusOption ? (
                           <Check size={14} strokeWidth={1.75} />
                         ) : undefined
                       }
-                      onSelect={() => onUpdateTask(task.id, { status: statusOption })}
+                      onSelect={() => onUpdateTask(activeTask.id, { status: statusOption })}
                     >
                       {meta.label}
                     </DropdownMenuItem>
@@ -731,11 +1006,13 @@ export function TaskDetailModal({
                 ).map(([prioVal, prioLabel]) => (
                   <DropdownMenuItem
                     key={prioVal ?? 'none'}
-                    selected={task.priority === prioVal}
+                    selected={activeTask.priority === prioVal}
                     icon={
-                      task.priority === prioVal ? <Check size={14} strokeWidth={1.75} /> : undefined
+                      activeTask.priority === prioVal ? (
+                        <Check size={14} strokeWidth={1.75} />
+                      ) : undefined
                     }
-                    onSelect={() => onUpdateTask(task.id, { priority: prioVal })}
+                    onSelect={() => onUpdateTask(activeTask.id, { priority: prioVal })}
                   >
                     {prioLabel}
                   </DropdownMenuItem>
@@ -748,16 +1025,16 @@ export function TaskDetailModal({
               <PopoverTrigger asChild>
                 <button
                   type="button"
-                  data-selected={task.tag ? 'true' : undefined}
-                  data-hole={!task.tag ? 'true' : undefined}
+                  data-selected={activeTask.tag ? 'true' : undefined}
+                  data-hole={!activeTask.tag ? 'true' : undefined}
                   className="cedar-picker-trigger cedar-pressable"
                 >
-                  {task.tag ? (
+                  {activeTask.tag ? (
                     <Tag size={13} strokeWidth={1.5} aria-hidden="true" />
                   ) : (
                     <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
                   )}
-                  <span>{task.tag || copy.tagFallback}</span>
+                  <span>{activeTask.tag || copy.tagFallback}</span>
                 </button>
               </PopoverTrigger>
               <PopoverContent align="start" width="sm" compact>
@@ -780,21 +1057,25 @@ export function TaskDetailModal({
 
             {/* Interactive 3-Stage Calendar Date Picker */}
             <DatePickerPopover
-              value={task.dueLabel ?? ''}
-              onChange={(nextLabel) => onUpdateTask(task.id, { dueLabel: nextLabel || null })}
+              value={activeTask.dueLabel ?? ''}
+              onChange={(nextLabel) => onUpdateTask(activeTask.id, { dueLabel: nextLabel || null })}
               locale={locale}
               leadingIcon={
-                task.dueLabel ? undefined : <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                activeTask.dueLabel ? undefined : (
+                  <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                )
               }
             />
 
             {/* Interactive Dual-Ring SVG Analog Clock Time Picker */}
             <TimePickerPopover
-              value={task.dueTime ?? ''}
-              onChange={(nextTime) => onUpdateTask(task.id, { dueTime: nextTime || null })}
+              value={activeTask.dueTime ?? ''}
+              onChange={(nextTime) => onUpdateTask(activeTask.id, { dueTime: nextTime || null })}
               locale={locale}
               leadingIcon={
-                task.dueTime ? undefined : <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                activeTask.dueTime ? undefined : (
+                  <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
+                )
               }
             />
           </div>
@@ -807,45 +1088,22 @@ export function TaskDetailModal({
             onChange={(event) => {
               const val = event.currentTarget.value;
               setDescDraft(val);
-              onUpdateTask(task.id, { description: val.trim() || null });
+              onUpdateTask(activeTask.id, { description: val.trim() || null });
             }}
             className="cedar-task-inspector__desc-input"
           />
         </div>
 
-        {/* Connected external L-curve subtasks tree */}
-        <AnimatePresence initial={false}>
-          {showSubtasks ? (
-            <motion.section
-              key="inspector-subtasks"
-              className="cedar-task-inspector__subtasks"
-              aria-label={copy.subtasksToggle}
-              initial={
-                reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0, filter: 'blur(4px)' }
-              }
-              animate={
-                reduceMotion
-                  ? { opacity: 1, transition: { duration: 0.12 } }
-                  : {
-                      height: 'auto',
-                      opacity: 1,
-                      filter: 'blur(0px)',
-                      transition: { duration: 0.28, ease: liquidMorphEase },
-                    }
-              }
-              exit={
-                reduceMotion
-                  ? { opacity: 0, transition: { duration: 0.1 } }
-                  : {
-                      height: 0,
-                      opacity: 0,
-                      filter: 'blur(4px)',
-                      transition: { duration: 0.18, ease: [0.4, 0, 1, 1] },
-                    }
-              }
-              style={{ overflow: 'hidden' }}
-            >
-              {task.subtasks.length === 0 ? (
+        {/* Connected external L-curve subtasks tree (CSS Grid disclosure wrapper) */}
+        <div
+          className="cedar-task-inspector__subtasks-grid"
+          data-open={showSubtasks ? 'true' : 'false'}
+          aria-hidden={!showSubtasks}
+          inert={!showSubtasks}
+        >
+          <div className="cedar-task-inspector__subtasks-inner">
+            <section className="cedar-task-inspector__subtasks" aria-label={copy.subtasksToggle}>
+              {activeTask.subtasks.length === 0 ? (
                 <div className="cedar-task-inspector__subtasks-empty">
                   <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>{copy.noSubtasks}</span>
@@ -856,25 +1114,110 @@ export function TaskDetailModal({
                     className="cedar-task-inspector__subtasks-list"
                     onMouseLeave={() => setHoveredSubtaskId(null)}
                   >
-                    {task.subtasks.map((sub) => (
-                      <li
-                        key={sub.id}
-                        className="cedar-task-inspector__subtask-row"
-                        onMouseEnter={() => setHoveredSubtaskId(sub.id)}
-                      >
-                        <AnimatePresence>
-                          {hoveredSubtaskId === sub.id ? (
-                            <HoverHighlight layoutId="inspector-subtask-hover" radius={14} />
-                          ) : null}
-                        </AnimatePresence>
-                        <Checkbox
-                          checked={sub.completed}
-                          strikethroughOnChecked
-                          onCheckedChange={() => onToggleSubtask(task.id, sub.id)}
-                          label={sub.title}
-                        />
-                      </li>
-                    ))}
+                    {activeTask.subtasks.map((sub) => {
+                      const isEditingSubtask = editingSubtaskId === sub.id;
+                      return (
+                        <li
+                          key={sub.id}
+                          className="cedar-task-inspector__subtask-row"
+                          onMouseEnter={() => setHoveredSubtaskId(sub.id)}
+                        >
+                          <AnimatePresence>
+                            {hoveredSubtaskId === sub.id && !isReducedMotion ? (
+                              <HoverHighlight layoutId="inspector-subtask-hover" radius={14} />
+                            ) : null}
+                          </AnimatePresence>
+
+                          {isEditingSubtask ? (
+                            <div className="cedar-task-inspector__subtask-edit">
+                              <Checkbox
+                                checked={sub.completed}
+                                strikethroughOnChecked
+                                onCheckedChange={() => onToggleSubtask(activeTask.id, sub.id)}
+                                aria-label={sub.title}
+                                className="cedar-task-card__checkbox-only"
+                              />
+                              <input
+                                ref={subtaskEditInputRef}
+                                type="text"
+                                autoComplete="off"
+                                enterKeyHint="done"
+                                aria-label={`${copy.editSubtask}: ${sub.title}`}
+                                value={editingSubtaskDraft}
+                                className="cedar-task-inspector__subtask-input cedar-task-inspector__subtask-edit-input"
+                                onChange={(event) =>
+                                  setEditingSubtaskDraft(event.currentTarget.value)
+                                }
+                                onBlur={() => commitSubtaskEdit(sub)}
+                                onKeyDown={(event) => {
+                                  if (
+                                    event.key === 'Enter' &&
+                                    !event.nativeEvent.isComposing &&
+                                    event.keyCode !== 229
+                                  ) {
+                                    event.preventDefault();
+                                    commitSubtaskEdit(sub);
+                                  } else if (event.key === 'Escape') {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    cancelSubtaskEdit();
+                                  }
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <>
+                              <Checkbox
+                                checked={sub.completed}
+                                strikethroughOnChecked
+                                onCheckedChange={() => onToggleSubtask(activeTask.id, sub.id)}
+                                label={
+                                  onUpdateSubtask ? (
+                                    <span
+                                      onDoubleClick={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        startEditingSubtask(sub);
+                                      }}
+                                    >
+                                      {sub.title}
+                                    </span>
+                                  ) : (
+                                    sub.title
+                                  )
+                                }
+                              />
+                              {onUpdateSubtask || onDeleteSubtask ? (
+                                <div className="cedar-task-inspector__subtask-actions">
+                                  {onUpdateSubtask ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="sm"
+                                      aria-label={`${copy.editSubtask}: ${sub.title}`}
+                                      title={copy.editSubtask}
+                                      icon={<Pencil size={13} strokeWidth={1.5} />}
+                                      className="cedar-task-card__tool-btn"
+                                      onClick={() => startEditingSubtask(sub)}
+                                    />
+                                  ) : null}
+                                  {onDeleteSubtask ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="sm"
+                                      aria-label={`${copy.deleteSubtask}: ${sub.title}`}
+                                      title={copy.deleteSubtask}
+                                      icon={<Trash2 size={13} strokeWidth={1.5} />}
+                                      className="cedar-task-card__tool-btn"
+                                      onClick={() => onDeleteSubtask(activeTask.id, sub.id)}
+                                    />
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </LayoutGroup>
               )}
@@ -899,9 +1242,9 @@ export function TaskDetailModal({
                   <span>{copy.addSubtask}</span>
                 </button>
               </form>
-            </motion.section>
-          ) : null}
-        </AnimatePresence>
+            </section>
+          </div>
+        </div>
 
         {/* Embedded Mini TipTap Rich-Text Note (lazy-loaded only while modal is open) */}
         <Suspense
@@ -912,28 +1255,127 @@ export function TaskDetailModal({
           }
         >
           <LazyTaskDetailRichNoteEditor
-            taskId={task.id}
-            notes={task.notes ?? ''}
+            taskId={activeTask.id}
+            notes={activeTask.notes ?? ''}
             copy={copy}
             onChangeNotes={(id, nextNotes) => onUpdateTask(id, { notes: nextNotes })}
           />
         </Suspense>
-      </div>
+      </>
+    );
+  };
 
-      {/* Bottom-right resize grip */}
-      <div
-        aria-hidden="true"
-        className="cedar-task-inspector__resize-handle"
-        onPointerDown={handleResizePointerDown}
-        onPointerMove={handleResizePointerMove}
-        onPointerUp={handleResizePointerEnd}
-        onPointerCancel={handleResizePointerEnd}
-      />
-    </motion.dialog>
-  );
+  if (isMobile) {
+    return (
+      <BottomSheet
+        open={task !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            handleClose();
+          }
+        }}
+        title={copy.dialogLabel}
+        hideTitle
+        showCloseButton={false}
+        showHandle
+        dismissible
+        closeLabel={copy.closeLabel}
+        className="cedar-task-inspector__sheet"
+      >
+        {task ? (
+          <div
+            ref={bodyScope}
+            data-testid="task-detail-modal"
+            className="cedar-task-inspector__body cedar-task-inspector__body--sheet cedar-scroll-contain"
+          >
+            {renderInspectorContent(task)}
+          </div>
+        ) : null}
+      </BottomSheet>
+    );
+  }
+
+  const modalNode =
+    isDesktopDialogReady && task ? (
+      <motion.dialog
+        ref={dialogRef}
+        key="task-inspector"
+        open
+        tabIndex={-1}
+        aria-modal="true"
+        aria-label={copy.dialogLabel}
+        data-testid="task-detail-modal"
+        data-dragging={isDragging ? 'true' : undefined}
+        data-resizing={isResizing ? 'true' : undefined}
+        className="cedar-task-inspector"
+        custom={enterOriginState.origin}
+        variants={INSPECTOR_VARIANTS}
+        initial="hidden"
+        animate="shown"
+        exit="gone"
+        drag
+        dragListener={false}
+        dragControls={dragControls}
+        dragConstraints={dragConstraints}
+        dragElastic={0.12}
+        dragMomentum
+        dragTransition={{ power: 0.24, timeConstant: 240, bounceStiffness: 420, bounceDamping: 32 }}
+        onDragStart={() => setIsDragging(true)}
+        onDragEnd={() => setIsDragging(false)}
+        style={{
+          left: `${rect.x}px`,
+          top: `${rect.y}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`,
+          x: dragX,
+          y: dragY,
+          transformOrigin: '0 0',
+        }}
+      >
+        {/* ── Scrollable squircle-in-squircle content: nested hero card, subtasks tree, nested TipTap note card ── */}
+        <div ref={bodyScope} className="cedar-task-inspector__body cedar-scroll-contain">
+          {renderInspectorContent(task)}
+        </div>
+
+        {/* Bottom-right resize grip */}
+        <div
+          aria-hidden="true"
+          className="cedar-task-inspector__resize-handle"
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerEnd}
+          onPointerCancel={handleResizePointerEnd}
+        />
+      </motion.dialog>
+    ) : null;
 
   return createPortal(
-    <AnimatePresence custom={exitOriginRef.current}>{modalNode}</AnimatePresence>,
+    <AnimatePresence custom={exitOriginRef.current}>
+      {isDesktopDialogReady && task ? (
+        <motion.div
+          key="task-inspector-scrim"
+          aria-hidden="true"
+          className="cedar-task-inspector__scrim"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: isReducedMotion ? 0.1 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+          onPointerDown={() => {
+            scrimBlockedByPopperRef.current = Boolean(
+              document.querySelector('[data-radix-popper-content-wrapper], [role="menu"]'),
+            );
+          }}
+          onClick={() => {
+            if (scrimBlockedByPopperRef.current) {
+              scrimBlockedByPopperRef.current = false;
+              return;
+            }
+            handleClose();
+          }}
+        />
+      ) : null}
+      {modalNode}
+    </AnimatePresence>,
     document.body,
   );
 }

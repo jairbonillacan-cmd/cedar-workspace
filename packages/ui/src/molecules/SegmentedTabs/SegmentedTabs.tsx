@@ -1,5 +1,13 @@
 import { motion, useReducedMotionConfig } from 'motion/react';
-import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useId, useRef } from 'react';
+import {
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import { cn } from '../../lib/cn';
 import './SegmentedTabs.css';
 
@@ -96,10 +104,28 @@ export function SegmentedTabs<T extends string = string>({
 }: SegmentedTabsProps<T>) {
   const generatedId = useId();
   const prefersReducedMotion = useReducedMotionConfig();
+  const [appReducedMotion, setAppReducedMotion] = useState<boolean>(() =>
+    typeof document !== 'undefined'
+      ? document.documentElement.dataset.reduceMotion === 'true'
+      : false,
+  );
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const root = document.documentElement;
+    const sync = () => setAppReducedMotion(root.dataset.reduceMotion === 'true');
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-reduce-motion'] });
+    return () => observer.disconnect();
+  }, []);
+
   const pillLayoutId = layoutId ?? `cedar-segmented-pill-${generatedId}`;
-  const pillTransition = prefersReducedMotion ? INSTANT_TRANSITION : LIQUID_TAB_TRANSITION;
+  const pillTransition =
+    prefersReducedMotion || appReducedMotion ? INSTANT_TRANSITION : LIQUID_TAB_TRANSITION;
 
   const enabledIndices: number[] = [];
   for (let index = 0; index < options.length; index += 1) {

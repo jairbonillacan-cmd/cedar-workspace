@@ -27,6 +27,7 @@ import {
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import {
   type AgentChatHistoryItem,
+  isAiAbortError,
   isAiQuotaError,
   isAiRemoteError,
   runAgentTurnForWorkspace,
@@ -141,6 +142,9 @@ export function AgentAssistantPanel({
   const threadRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mountedRef = useRef(true);
+  const activeRequestControllerRef = useRef<AbortController | null>(null);
+  const lastCompositionEndAtRef = useRef<number | null>(null);
   const hasSpeechSupport = useMemo(() => getSpeechRecognitionCtor() !== null, []);
 
   const copy = useMemo(
@@ -197,7 +201,18 @@ export function AgentAssistantPanel({
     [locale],
   );
 
+  const abortActiveRequest = useCallback(() => {
+    activeRequestControllerRef.current?.abort();
+    activeRequestControllerRef.current = null;
+  }, []);
+
+  const handleClose = useCallback(() => {
+    abortActiveRequest();
+    onClose?.();
+  }, [abortActiveRequest, onClose]);
+
   useEffect(() => {
+    mountedRef.current = true;
     const isFinePointer =
       typeof window === 'undefined' ||
       typeof window.matchMedia !== 'function' ||
@@ -206,6 +221,9 @@ export function AgentAssistantPanel({
       textareaRef.current?.focus();
     }
     return () => {
+      mountedRef.current = false;
+      activeRequestControllerRef.current?.abort();
+      activeRequestControllerRef.current = null;
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -224,12 +242,12 @@ export function AgentAssistantPanel({
           return;
         }
         event.stopPropagation();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [handleClose, onClose]);
 
   const scrollTrigger = messages.length + (pendingActions?.length ?? 0) + (isSending ? 1 : 0);
   useEffect(() => {
@@ -262,6 +280,9 @@ export function AgentAssistantPanel({
     recognition.interimResults = false;
     recognition.continuous = false;
     recognition.onresult = (event) => {
+      if (!mountedRef.current) {
+        return;
+      }
       const parts: string[] = [];
       for (let i = 0; i < event.results.length; i += 1) {
         const transcript = event.results[i]?.[0]?.transcript?.trim();
@@ -275,10 +296,14 @@ export function AgentAssistantPanel({
       }
     };
     recognition.onerror = () => {
-      setIsDictating(false);
+      if (mountedRef.current) {
+        setIsDictating(false);
+      }
     };
     recognition.onend = () => {
-      setIsDictating(false);
+      if (mountedRef.current) {
+        setIsDictating(false);
+      }
     };
     recognitionRef.current = recognition;
     setIsDictating(true);
@@ -311,6 +336,10 @@ export function AgentAssistantPanel({
       setPendingActions(null);
       setIsSending(true);
 
+      abortActiveRequest();
+      const controller = new AbortController();
+      activeRequestControllerRef.current = controller;
+
       try {
         const result = await runAgentTurnForWorkspace({
           message: clean,
@@ -323,7 +352,12 @@ export function AgentAssistantPanel({
           isAuthenticated,
           isOnline,
           locale,
+          signal: controller.signal,
         });
+
+        if (!mountedRef.current || controller.signal.aborted) {
+          return;
+        }
 
         const hasDestructive = result.output.actions.some(
           (action) => action.kind === 'delete_task',
@@ -368,6 +402,9 @@ export function AgentAssistantPanel({
           },
         ]);
       } catch (error) {
+        if (!mountedRef.current || controller.signal.aborted || isAiAbortError(error)) {
+          return;
+        }
         const errorText = isAiQuotaError(error)
           ? locale === 'en'
             ? 'No AI credits available right now.'
@@ -388,10 +425,16 @@ export function AgentAssistantPanel({
           },
         ]);
       } finally {
-        setIsSending(false);
+        if (activeRequestControllerRef.current === controller) {
+          activeRequestControllerRef.current = null;
+        }
+        if (mountedRef.current && !controller.signal.aborted) {
+          setIsSending(false);
+        }
       }
     },
     [
+      abortActiveRequest,
       activeNote,
       apiBaseUrl,
       autoMode,
@@ -443,8 +486,14 @@ export function AgentAssistantPanel({
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      // IME-safe enter submission (including Safari WebKit keyCode 229)
+      // IME-safe enter submission (including Safari WebKit keyCode 229 & compositionend burst)
       if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (
+        lastCompositionEndAtRef.current !== null &&
+        Math.abs(event.timeStamp - lastCompositionEndAtRef.current) < 50
+      ) {
         return;
       }
       void sendMessage(draft);
@@ -461,11 +510,6 @@ export function AgentAssistantPanel({
       aria-labelledby={headingId}
       data-testid="agent-assistant-panel"
     >
-      <div className="cedar-ambient-card__blobs" aria-hidden="true">
-        <span className="cedar-ambient-blob cedar-ambient-blob--a" />
-        <span className="cedar-ambient-blob cedar-ambient-blob--b" />
-      </div>
-
       <div className="cedar-agent-panel__surface">
         <header className="cedar-agent-panel__header">
           <div className="cedar-agent-panel__title-wrap">
@@ -488,6 +532,8 @@ export function AgentAssistantPanel({
                 aria-label={copy.clearLabel}
                 title={copy.clearLabel}
                 onClick={() => {
+                  abortActiveRequest();
+                  setIsSending(false);
                   setMessages([]);
                   setPendingActions(null);
                 }}
@@ -501,7 +547,7 @@ export function AgentAssistantPanel({
                 className="cedar-agent-panel__icon-btn cedar-pressable"
                 aria-label={copy.closeLabel}
                 title={copy.closeLabel}
-                onClick={onClose}
+                onClick={handleClose}
               >
                 <X size={16} strokeWidth={1.6} aria-hidden="true" />
               </button>
@@ -523,8 +569,10 @@ export function AgentAssistantPanel({
 
         <div
           ref={threadRef}
+          role="log"
           className="cedar-agent-panel__thread cedar-scroll-contain"
           aria-live="polite"
+          aria-relevant="additions"
         >
           {messages.length === 0 ? (
             <div className="cedar-agent-panel__empty cedar-flow-in">
@@ -555,8 +603,8 @@ export function AgentAssistantPanel({
                 <p className="cedar-agent-msg__text">{msg.content}</p>
                 {msg.appliedActions && msg.appliedActions.length > 0 ? (
                   <ul className="cedar-agent-msg__actions">
-                    {msg.appliedActions.map((label) => (
-                      <li key={label} className="cedar-agent-msg__action-pill">
+                    {msg.appliedActions.map((label, idx) => (
+                      <li key={`${msg.id}-action-${idx}`} className="cedar-agent-msg__action-pill">
                         <CheckCircle2 size={12} strokeWidth={1.75} aria-hidden="true" />
                         <span>{label}</span>
                       </li>
@@ -629,6 +677,9 @@ export function AgentAssistantPanel({
             value={draft}
             disabled={isSending}
             onChange={(event) => setDraft(event.currentTarget.value)}
+            onCompositionEnd={(event) => {
+              lastCompositionEndAtRef.current = event.timeStamp;
+            }}
             onKeyDown={handleTextareaKeyDown}
           />
           <div className="cedar-agent-panel__composer-bar">

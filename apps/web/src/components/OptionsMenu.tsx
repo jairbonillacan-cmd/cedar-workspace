@@ -1,6 +1,6 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
-import { Gauge, LogIn, LogOut, Moon, Palette, Settings, Sun } from 'lucide-react';
+import { Gauge, LogIn, LogOut, Moon, Palette, Search, Settings, Sun } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import { type ReactNode, useCallback, useId, useRef, useState } from 'react';
 import { useAuth } from '../lib/auth-context';
@@ -20,6 +20,7 @@ import './OptionsMenu.css';
 
 interface OptionsMenuCopy {
   readonly title: string;
+  readonly search: string;
   readonly settings: string;
   readonly appearance: string;
   readonly usageAndCredits: string;
@@ -33,6 +34,7 @@ interface OptionsMenuCopy {
 const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
   es: {
     title: 'Opciones',
+    search: 'Buscar',
     settings: 'Configuración',
     appearance: 'Apariencia',
     usageAndCredits: 'Uso y Créditos',
@@ -44,6 +46,7 @@ const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
   },
   en: {
     title: 'Options',
+    search: 'Search',
     settings: 'Settings',
     appearance: 'Appearance',
     usageAndCredits: 'Usage & Credits',
@@ -55,6 +58,23 @@ const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
   },
 };
 
+const creditRemainingFormatters = new Map<string, Intl.NumberFormat>();
+const creditAllowanceFormatters = new Map<string, Intl.NumberFormat>();
+
+function formatCreditsBadge(locale: SupportedLocale, remaining: number, allowance: number): string {
+  let remFmt = creditRemainingFormatters.get(locale);
+  if (!remFmt) {
+    remFmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    creditRemainingFormatters.set(locale, remFmt);
+  }
+  let allFmt = creditAllowanceFormatters.get(locale);
+  if (!allFmt) {
+    allFmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    creditAllowanceFormatters.set(locale, allFmt);
+  }
+  return `${remFmt.format(remaining)} / ${allFmt.format(allowance)}`;
+}
+
 export interface OptionsMenuProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -64,6 +84,7 @@ export interface OptionsMenuProps {
   readonly sideOffset?: number;
   readonly overlapTrigger?: boolean;
   readonly onOpenAppearance: () => void;
+  readonly onOpenSearch?: () => void;
   /** Shared layoutId with the trigger's <MorphGhost>, so the menu grows out of it. */
   readonly morphId?: string;
   /**
@@ -83,6 +104,7 @@ export function OptionsMenu({
   sideOffset = 14,
   overlapTrigger = false,
   onOpenAppearance,
+  onOpenSearch,
   morphId,
   titleMorphId,
   className,
@@ -94,6 +116,11 @@ export function OptionsMenu({
 
   const copy = OPTIONS_MENU_COPY[locale];
   const anchorRef = useRef<HTMLSpanElement | null>(null);
+
+  const handleOpenSearch = useCallback(() => {
+    onOpenChange(false);
+    onOpenSearch?.();
+  }, [onOpenChange, onOpenSearch]);
 
   const handleOpenSettings = useCallback(() => {
     onOpenChange(false);
@@ -128,7 +155,7 @@ export function OptionsMenu({
 
   const formattedCreditBadge =
     isAuthenticated && credits !== null
-      ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(credits.totalRemaining)} / ${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(credits.monthlyAllowance)}`
+      ? formatCreditsBadge(locale, credits.totalRemaining, credits.monthlyAllowance)
       : null;
 
   const nextThemeLabel = resolvedTheme === 'dark' ? copy.lightShort : copy.darkShort;
@@ -198,6 +225,7 @@ export function OptionsMenu({
               themeAriaLabel={themeAriaLabel}
               onOpenSettings={handleOpenSettings}
               onOpenAppearance={handleOpenAppearance}
+              onOpenSearch={onOpenSearch ? handleOpenSearch : undefined}
               onOpenCredits={handleOpenCredits}
               onToggleTheme={handleToggleTheme}
               onSignOut={handleSignOut}
@@ -221,6 +249,7 @@ interface OptionsMenuItemsProps {
   readonly themeAriaLabel: string;
   readonly onOpenSettings: () => void;
   readonly onOpenAppearance: () => void;
+  readonly onOpenSearch?: () => void;
   readonly onOpenCredits: () => void;
   readonly onToggleTheme: () => void;
   readonly onSignOut: () => void;
@@ -238,6 +267,7 @@ function OptionsMenuItems({
   themeAriaLabel,
   onOpenSettings,
   onOpenAppearance,
+  onOpenSearch,
   onOpenCredits,
   onToggleTheme,
   onSignOut,
@@ -289,6 +319,15 @@ function OptionsMenuItems({
           }
         }}
       >
+        {onOpenSearch ? (
+          <OptionsMenuRow
+            {...rowProps}
+            id="search"
+            icon={<Search size={15} strokeWidth={1.5} />}
+            label={copy.search}
+            onSelect={onOpenSearch}
+          />
+        ) : null}
         <OptionsMenuRow
           {...rowProps}
           id="settings"

@@ -885,9 +885,12 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     // 3. Switch to Preferencias e IA tab
     fireEvent.click(within(sectionNav).getByRole('tab', { name: 'Preferencias e IA' }));
 
-    // Toggle Planear con IA por defecto
+    // Toggle Planear con IA por defecto (defaults ON for new workspaces to match App.tsx)
     const defaultAiToggle = screen.getByRole('switch', { name: 'Planear con IA por defecto' });
+    expect(defaultAiToggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(defaultAiToggle);
     expect(defaultAiToggle).toHaveAttribute('aria-checked', 'false');
+    expect(window.localStorage.getItem(DEFAULT_AI_STORAGE_KEY)).toBe('false');
     fireEvent.click(defaultAiToggle);
     expect(defaultAiToggle).toHaveAttribute('aria-checked', 'true');
     expect(window.localStorage.getItem(DEFAULT_AI_STORAGE_KEY)).toBe('true');

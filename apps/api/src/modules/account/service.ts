@@ -272,7 +272,7 @@ async function cancelUserHubAlarmsBestEffort(
     }
     const closeSocketsMethod: unknown = Reflect.get(stub, 'closeWebSockets');
     if (typeof closeSocketsMethod === 'function') {
-      await Promise.resolve(Reflect.apply(closeSocketsMethod, stub, ['Account deleted']));
+      await Promise.resolve(Reflect.apply(closeSocketsMethod, stub, ['Account deleted', 4401]));
     }
   } catch {
     // Best-effort alarm & socket teardown: never block cascade account deletion if DO is unreachable.
@@ -452,10 +452,11 @@ export async function exportAccountData(
 
 /**
  * Executes a full GDPR cascade deletion strictly scoped to `userId`:
- * 1. Purges all R2 media objects recorded in `note_attachments` and under `${userId}/` & `users/${userId}/`.
- * 2. Best-effort revokes active external calendar connections via optional `revokeCalendarToken`.
- * 3. Best-effort cancels Durable Object alarms on `env.USER_HUB`.
- * 4. Atomically deletes all user-scoped D1 rows in safe foreign-key order (including FTS5 & BetterAuth tables).
+ * 1. Collects all R2 media keys (from `note_attachments` + `${userId}/` & `users/${userId}/`) and active calendar tokens.
+ * 2. Atomically deletes all user-scoped D1 rows in safe foreign-key order (including FTS5 & BetterAuth tables) BEFORE purging R2 media.
+ * 3. Best-effort revokes active external calendar connections via optional `revokeCalendarToken`.
+ * 4. Best-effort cancels Durable Object alarms and closes WebSockets (`4401`) on `env.USER_HUB`.
+ * 5. Best-effort purges all collected R2 media objects so a transient R2 error never destroys media while the account still exists.
  */
 export async function deleteAccountCascade(
   env: AccountServiceEnv,
@@ -475,11 +476,26 @@ export async function deleteAccountCascade(
     .where(eq(userTable.id, userId))
     .limit(1);
 
-  // Step 1: Collect and purge all R2 objects owned by `userId`.
-  const attachmentRows = await db
-    .select({ r2Key: noteAttachments.r2Key })
-    .from(noteAttachments)
-    .where(eq(noteAttachments.userId, userId));
+  // Step 1: Collect R2 keys and active calendar connections BEFORE mutating D1.
+  const [attachmentRows, activeConnections] = await Promise.all([
+    db
+      .select({ r2Key: noteAttachments.r2Key })
+      .from(noteAttachments)
+      .where(eq(noteAttachments.userId, userId)),
+    db
+      .select({
+        accessTokenEncrypted: calendarConnections.accessTokenEncrypted,
+        refreshTokenEncrypted: calendarConnections.refreshTokenEncrypted,
+      })
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.userId, userId),
+          eq(calendarConnections.status, 'active'),
+          isNull(calendarConnections.deletedAt),
+        ),
+      ),
+  ]);
 
   const keysToDelete = new Set<string>();
   for (const row of attachmentRows) {
@@ -489,54 +505,23 @@ export async function deleteAccountCascade(
   }
 
   if (env.MEDIA_BUCKET && isSafeUserPrefixSegment(userId)) {
-    await collectR2KeysByPrefix(env.MEDIA_BUCKET, `${userId}/`, keysToDelete);
-    await collectR2KeysByPrefix(env.MEDIA_BUCKET, `users/${userId}/`, keysToDelete);
-  }
-
-  let purgedR2Objects = 0;
-  const r2Keys = Array.from(keysToDelete);
-  if (env.MEDIA_BUCKET && r2Keys.length > 0) {
-    for (let index = 0; index < r2Keys.length; index += R2_DELETE_BATCH_SIZE) {
-      const batch = r2Keys.slice(index, index + R2_DELETE_BATCH_SIZE);
-      await env.MEDIA_BUCKET.delete(batch);
-      purgedR2Objects += batch.length;
+    try {
+      await collectR2KeysByPrefix(env.MEDIA_BUCKET, `${userId}/`, keysToDelete);
+      await collectR2KeysByPrefix(env.MEDIA_BUCKET, `users/${userId}/`, keysToDelete);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'account.delete.r2_list_failed',
+          userId,
+          errorName: error instanceof Error ? error.name : 'Error',
+        }),
+      );
     }
   }
 
-  // Step 2: Best-effort revoke active calendar OAuth tokens.
-  const activeConnections = await db
-    .select({
-      accessTokenEncrypted: calendarConnections.accessTokenEncrypted,
-      refreshTokenEncrypted: calendarConnections.refreshTokenEncrypted,
-    })
-    .from(calendarConnections)
-    .where(
-      and(
-        eq(calendarConnections.userId, userId),
-        eq(calendarConnections.status, 'active'),
-        isNull(calendarConnections.deletedAt),
-      ),
-    );
-
-  let revokedConnections = 0;
-  if (options.revokeCalendarToken) {
-    for (const connection of activeConnections) {
-      try {
-        await options.revokeCalendarToken(
-          connection.accessTokenEncrypted,
-          connection.refreshTokenEncrypted,
-        );
-        revokedConnections += 1;
-      } catch {
-        // Best-effort revocation: upstream provider outages must not block account deletion.
-      }
-    }
-  }
-
-  // Step 3: Best-effort cancel scheduled Durable Object alarms for `userId`.
-  await cancelUserHubAlarmsBestEffort(env.USER_HUB, userId);
-
-  // Step 4: Atomically delete all D1 records strictly scoped to `userId` in safe FK order.
+  // Step 2: Atomically delete all D1 records strictly scoped to `userId` in safe FK order
+  // BEFORE deleting R2 objects, so a transient D1/R2 failure never destroys user media while the account still exists.
   const deleteStatements: D1PreparedStatement[] = [
     env.DB.prepare('DELETE FROM search_fts WHERE user_id = ?').bind(userId),
     env.DB.prepare('DELETE FROM sync_mutations_log WHERE user_id = ?').bind(userId),
@@ -571,6 +556,48 @@ export async function deleteAccountCascade(
   deleteStatements.push(env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId));
 
   await env.DB.batch(deleteStatements);
+
+  // Step 3: Best-effort revoke active calendar OAuth tokens.
+  let revokedConnections = 0;
+  if (options.revokeCalendarToken) {
+    for (const connection of activeConnections) {
+      try {
+        await options.revokeCalendarToken(
+          connection.accessTokenEncrypted,
+          connection.refreshTokenEncrypted,
+        );
+        revokedConnections += 1;
+      } catch {
+        // Best-effort revocation: upstream provider outages must not block account deletion.
+      }
+    }
+  }
+
+  // Step 4: Best-effort cancel scheduled Durable Object alarms & close WebSockets for `userId`.
+  await cancelUserHubAlarmsBestEffort(env.USER_HUB, userId);
+
+  // Step 5: Best-effort purge all collected R2 objects owned by `userId`.
+  let purgedR2Objects = 0;
+  const r2Keys = Array.from(keysToDelete);
+  if (env.MEDIA_BUCKET && r2Keys.length > 0) {
+    for (let index = 0; index < r2Keys.length; index += R2_DELETE_BATCH_SIZE) {
+      const batch = r2Keys.slice(index, index + R2_DELETE_BATCH_SIZE);
+      try {
+        await env.MEDIA_BUCKET.delete(batch);
+        purgedR2Objects += batch.length;
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'account.delete.r2_purge_failed',
+            userId,
+            batchSize: batch.length,
+            errorName: error instanceof Error ? error.name : 'Error',
+          }),
+        );
+      }
+    }
+  }
 
   return AccountDeleteResultSchema.parse({
     deleted: true,

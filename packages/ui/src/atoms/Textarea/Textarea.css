@@ -44,7 +44,7 @@
     border: 1px solid transparent;
     background-color: var(--bg-surface);
     color: var(--text-primary);
-    box-shadow: 0 0 0 1px var(--border-control), 0 1px 3px rgba(0, 0, 0, 0.04);
+    box-shadow: 0 0 0 1px var(--border-control), var(--shadow-control);
     transition: box-shadow var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
       border-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1)),
       background-color var(--dur-fast) var(--ease-flow, cubic-bezier(0.25, 0.1, 0.25, 1));
@@ -56,14 +56,13 @@
         [data-invalid="true"],
         [data-variant="borderless"]
       ) {
-      box-shadow: 0 0 0 1px var(--text-secondary),
-        var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+      box-shadow: 0 0 0 1px var(--text-secondary), var(--shadow-soft);
     }
   }
 
   .cedar-textarea-control:focus-within:not([data-disabled="true"], [data-variant="borderless"]) {
     background-color: var(--bg-surface);
-    box-shadow: 0 0 0 1.5px var(--text-primary), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: 0 0 0 1.5px var(--text-primary), var(--shadow-soft);
   }
 
   .cedar-textarea-control:has(.cedar-textarea-native:focus-visible) {
@@ -84,7 +83,7 @@
   }
 
   .cedar-textarea-control[data-invalid="true"] {
-    box-shadow: 0 0 0 1.5px var(--status-danger), 0 1px 3px rgba(0, 0, 0, 0.04);
+    box-shadow: 0 0 0 1.5px var(--status-danger), var(--shadow-control);
     transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-fast)
       var(--ease-out);
   }
@@ -100,7 +99,7 @@
       [data-disabled="true"],
       [data-variant="borderless"]
     ) {
-    box-shadow: 0 0 0 1.5px var(--status-danger), var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: 0 0 0 1.5px var(--status-danger), var(--shadow-soft);
   }
 
   .cedar-textarea-control[data-invalid="true"]:has(.cedar-textarea-native:focus-visible) {
@@ -235,4 +234,12 @@
   .cedar-textarea-error {
     animation: none;
   }
+}
+
+[data-reduce-motion="true"] .cedar-textarea-control {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-textarea-error {
+  animation: none;
 }

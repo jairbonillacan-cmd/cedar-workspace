@@ -41,5 +41,12 @@
   .cedar-skeleton.cedar-shimmer::after {
     animation: none;
     opacity: 0;
+    will-change: auto;
   }
+}
+
+[data-reduce-motion="true"] .cedar-skeleton.cedar-shimmer::after {
+  animation: none;
+  opacity: 0;
+  will-change: auto;
 }

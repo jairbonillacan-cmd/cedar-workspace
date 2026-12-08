@@ -34,6 +34,10 @@
       border-radius: var(--radius-pill);
     }
 
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
+
     ::-webkit-scrollbar-track {
       background: var(--scrollbar-track);
     }

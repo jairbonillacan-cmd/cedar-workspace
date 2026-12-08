@@ -181,4 +181,5 @@ export type {
   VoiceCapsuleLabels,
   VoiceCapsuleProps,
   VoiceCapsuleState,
+  VoicePlaybackRate,
 } from './molecules/VoiceCapsule';

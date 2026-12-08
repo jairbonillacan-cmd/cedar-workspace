@@ -10,6 +10,17 @@
   }
 }
 
+@keyframes cedar-checkbox-ring-pulse {
+  0% {
+    opacity: 0.42;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.48);
+  }
+}
+
 @layer components {
   .cedar-checkbox {
     display: inline-flex;
@@ -83,6 +94,20 @@
     animation: cedar-checkbox-pop 280ms var(--ease-spring-soft, cubic-bezier(0.34, 1.28, 0.64, 1));
   }
 
+  .cedar-checkbox-box::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
+    border: 1.5px solid var(--action-primary);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .cedar-checkbox-box[data-state="checked"]::after {
+    animation: cedar-checkbox-ring-pulse 360ms var(--ease-smooth-out) forwards;
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .cedar-checkbox:hover:not([data-disabled="true"])
       .cedar-checkbox-box:is([data-state="checked"], [data-state="indeterminate"]) {
@@ -134,35 +159,41 @@
   }
 
   .cedar-checkbox-content {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-0-5);
+    display: block;
     min-width: 0;
   }
 
   .cedar-checkbox-label {
+    display: inline;
     font-size: var(--text-base);
     line-height: var(--leading-base);
     font-weight: var(--font-weight-regular);
     color: var(--text-primary);
-    text-decoration-line: none;
-    text-decoration-color: transparent;
-    text-decoration-thickness: 1.5px;
-    transition: color var(--dur-fast) var(--ease-out), text-decoration-color var(--dur-fast)
-      var(--ease-out);
+    background-image: linear-gradient(currentColor, currentColor);
+    background-position: 0 54%;
+    background-repeat: no-repeat;
+    background-size: 0% 1px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    transition: color var(--dur-fast) var(--ease-out), background-size 220ms var(--ease-smooth-out);
   }
 
   .cedar-checkbox-label[data-strikethrough="true"] {
     color: var(--text-muted);
-    text-decoration-line: line-through;
-    text-decoration-color: var(--text-muted);
+    background-size: 100% 1px;
   }
 
   .cedar-checkbox-description {
+    display: block;
+    margin-top: var(--space-0-5);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     color: var(--text-secondary);
     transition: color var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-checkbox-description:first-child {
+    margin-top: 0;
   }
 
   .cedar-checkbox[data-strikethrough-active="true"] .cedar-checkbox-description {
@@ -199,6 +230,14 @@
       border-color: Highlight;
       color: HighlightText;
     }
+
+    .cedar-checkbox-box::after {
+      display: none;
+    }
+
+    .cedar-checkbox-label[data-strikethrough="true"] {
+      text-decoration-line: line-through;
+    }
   }
 }
 
@@ -214,11 +253,40 @@
   }
 
   .cedar-checkbox-box[data-state="checked"],
-  .cedar-checkbox-box[data-state="indeterminate"] {
+  .cedar-checkbox-box[data-state="indeterminate"],
+  .cedar-checkbox-box[data-state="checked"]::after {
     animation: none;
+  }
+
+  .cedar-checkbox-box[data-state="checked"]::after {
+    opacity: 0;
   }
 
   .cedar-checkbox:active:not([data-disabled="true"]) .cedar-checkbox-box {
     transform: none;
   }
+}
+
+[data-reduce-motion="true"] .cedar-checkbox-box,
+[data-reduce-motion="true"] .cedar-checkbox-mark,
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="checked"] .cedar-checkbox-mark,
+[data-reduce-motion="true"] .cedar-checkbox-dash,
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="indeterminate"] .cedar-checkbox-dash,
+[data-reduce-motion="true"] .cedar-checkbox-label,
+[data-reduce-motion="true"] .cedar-checkbox-description {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="checked"],
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="indeterminate"],
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="checked"]::after {
+  animation: none;
+}
+
+[data-reduce-motion="true"] .cedar-checkbox-box[data-state="checked"]::after {
+  opacity: 0;
+}
+
+[data-reduce-motion="true"] .cedar-checkbox:active:not([data-disabled="true"]) .cedar-checkbox-box {
+  transform: none;
 }

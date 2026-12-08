@@ -27,8 +27,51 @@
     padding: var(--space-8) var(--space-6);
     border-radius: var(--radius-modal, 2.25rem);
     border: 1px solid var(--border-pane);
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-surface);
     box-shadow: var(--shadow-modal);
+  }
+
+  .cedar-auth__corner-controls {
+    position: absolute;
+    inset-block-start: var(--space-5);
+    inset-inline-end: var(--space-5);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .cedar-auth__corner-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 2rem;
+    height: 2rem;
+    padding-inline: 0.4375rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast)
+      var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-auth__corner-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-auth__corner-btn:hover {
+      background-color: var(--bg-surface-hover);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
   }
 
   @media (min-width: 640px) {

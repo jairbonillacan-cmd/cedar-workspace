@@ -135,11 +135,21 @@ export function NoteCaretFeedback({
       }, CARET_FEEDBACK_IDLE_MS);
     };
 
+    let blurTimer: number | null = null;
+    const clearBlurTimer = () => {
+      if (blurTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+    };
+
     const handleBlur = () => {
       clearIdleTimer();
+      clearBlurTimer();
       // Keep visible briefly if user clicked the trigger button itself
       if (typeof window !== 'undefined') {
-        window.setTimeout(() => {
+        blurTimer = window.setTimeout(() => {
+          blurTimer = null;
           if (!isOpen && document.activeElement !== inputRef.current) {
             setAnchor(null);
           }
@@ -154,6 +164,7 @@ export function NoteCaretFeedback({
 
     return () => {
       clearIdleTimer();
+      clearBlurTimer();
       editor.off('selectionUpdate', scheduleCheck);
       editor.off('update', scheduleCheck);
       editor.off('focus', scheduleCheck);
@@ -167,6 +178,9 @@ export function NoteCaretFeedback({
       return undefined;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.repeat) {
+        return;
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'j') {
         if (!editor.isFocused) {
           return;
@@ -225,8 +239,12 @@ export function NoteCaretFeedback({
     if (clean.length === 0 || isSubmitting) {
       return;
     }
-    await onSubmitInstruction(clean);
-    closeAndRestoreFocus();
+    try {
+      await onSubmitInstruction(clean);
+      closeAndRestoreFocus();
+    } catch {
+      // Preserve the user's instruction draft when submission fails so they can retry.
+    }
   }, [closeAndRestoreFocus, instruction, isSubmitting, onSubmitInstruction]);
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {

@@ -80,7 +80,7 @@
     border-radius: var(--radius-surface, 1.75rem);
     background-color: var(--bg-surface);
     border: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
-    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.05));
+    box-shadow: var(--shadow-soft);
   }
 
   .cedar-credit-meter__header {
@@ -403,4 +403,15 @@
   .cedar-credit-meter__compact-action:active:not(:disabled) {
     transform: none;
   }
+}
+
+[data-reduce-motion="true"] .cedar-credit-meter__fill,
+[data-reduce-motion="true"] .cedar-credit-meter__action,
+[data-reduce-motion="true"] .cedar-credit-meter__compact-action {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .cedar-credit-meter__action:active:not(:disabled),
+[data-reduce-motion="true"] .cedar-credit-meter__compact-action:active:not(:disabled) {
+  transform: none;
 }

@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { isEscapeOwnedByLayerAbove } from '../lib/escape-layer';
 import {
   HOVER_HIGHLIGHT_TRANSITION,
   MORPH_SURFACE_TRANSITION,
@@ -64,11 +65,85 @@ export function MorphLayer({
   children,
 }: MorphLayerProps): ReactNode {
   const layerRef = useRef<HTMLDialogElement | null>(null);
-  const [, forceReposition] = useReducer((tick: number) => tick + 1, 0);
+  const [positionStyle, setPositionStyle] = useState<CSSProperties>({});
   const [presenceGeneration, bumpPresenceGeneration] = useReducer((tick: number) => tick + 1, 0);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   const wasOpenRef = useRef(open);
+
+  const measureAnchorPosition = useCallback((): CSSProperties => {
+    if (typeof window === 'undefined') {
+      return {};
+    }
+    const anchorBox = anchorRef.current?.getBoundingClientRect();
+    if (!anchorBox || (anchorBox.width <= 0 && anchorBox.height <= 0)) {
+      return {};
+    }
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const spaceBelow = viewportHeight - anchorBox.bottom - offset - VIEWPORT_GUTTER;
+    const spaceAbove = anchorBox.top - offset - VIEWPORT_GUTTER;
+
+    // Flip vertical side when anchored below and viewport space is tight (e.g. tall popovers in Settings).
+    const resolvedSide: 'top' | 'bottom' =
+      !overlapTrigger && side === 'bottom' && spaceBelow < 320 && spaceAbove > spaceBelow
+        ? 'top'
+        : !overlapTrigger && side === 'top' && spaceAbove < 240 && spaceBelow > spaceAbove
+          ? 'bottom'
+          : side;
+
+    let style: CSSProperties = {};
+    if (overlapTrigger) {
+      if (resolvedSide === 'top') {
+        const bottom = Math.max(VIEWPORT_GUTTER, viewportHeight - anchorBox.bottom);
+        style = {
+          bottom,
+          maxHeight: Math.max(220, viewportHeight - bottom - VIEWPORT_GUTTER),
+        };
+      } else {
+        const top = Math.max(VIEWPORT_GUTTER, anchorBox.top);
+        style = {
+          top,
+          maxHeight: Math.max(220, viewportHeight - top - VIEWPORT_GUTTER),
+        };
+      }
+    } else if (resolvedSide === 'top') {
+      const bottom = Math.max(VIEWPORT_GUTTER, viewportHeight - anchorBox.top + offset);
+      style = {
+        bottom,
+        maxHeight: Math.max(220, viewportHeight - bottom - VIEWPORT_GUTTER),
+      };
+    } else {
+      const top = Math.max(VIEWPORT_GUTTER, anchorBox.bottom + offset);
+      style = {
+        top,
+        maxHeight: Math.max(220, viewportHeight - top - VIEWPORT_GUTTER),
+      };
+    }
+
+    if (align === 'start') {
+      const maxLeft = Math.max(VIEWPORT_GUTTER, viewportWidth - 260 - VIEWPORT_GUTTER);
+      style = {
+        ...style,
+        left: Math.min(Math.max(VIEWPORT_GUTTER, anchorBox.left), maxLeft),
+      };
+    } else {
+      const maxRight = Math.max(VIEWPORT_GUTTER, viewportWidth - 260 - VIEWPORT_GUTTER);
+      style = {
+        ...style,
+        right: Math.min(Math.max(VIEWPORT_GUTTER, viewportWidth - anchorBox.right), maxRight),
+      };
+    }
+
+    return style;
+  }, [align, anchorRef, offset, overlapTrigger, side]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    setPositionStyle(measureAnchorPosition());
+  }, [measureAnchorPosition, open]);
 
   useEffect(() => {
     if (open) {
@@ -103,7 +178,7 @@ export function MorphLayer({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (event.key === 'Escape' && !isEscapeOwnedByLayerAbove(event, layerRef.current)) {
         event.preventDefault();
         event.stopPropagation();
         onOpenChangeRef.current(false);
@@ -112,11 +187,14 @@ export function MorphLayer({
         });
       }
     };
-    const handleResize = () => forceReposition();
+    const handleReposition = () => {
+      setPositionStyle(measureAnchorPosition());
+    };
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeyDown, true);
-    window.addEventListener('resize', handleResize);
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
 
     // Move focus into the layer once it's mounted (non-modal: no trap).
     const frame = window.requestAnimationFrame(() => {
@@ -128,38 +206,14 @@ export function MorphLayer({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
-      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
       window.cancelAnimationFrame(frame);
     };
-  }, [anchorRef, open]);
+  }, [anchorRef, measureAnchorPosition, open]);
 
   if (typeof document === 'undefined') {
     return null;
-  }
-
-  let positionStyle: CSSProperties = {};
-  const anchorBox = open ? anchorRef.current?.getBoundingClientRect() : undefined;
-  if (anchorBox && (anchorBox.width > 0 || anchorBox.height > 0)) {
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
-    if (overlapTrigger) {
-      positionStyle =
-        side === 'top'
-          ? { bottom: Math.max(VIEWPORT_GUTTER, viewportHeight - anchorBox.bottom) }
-          : { top: Math.max(VIEWPORT_GUTTER, anchorBox.top) };
-    } else {
-      positionStyle =
-        side === 'top'
-          ? { bottom: Math.max(VIEWPORT_GUTTER, viewportHeight - anchorBox.top + offset) }
-          : { top: anchorBox.bottom + offset };
-    }
-    positionStyle =
-      align === 'start'
-        ? { ...positionStyle, left: Math.max(VIEWPORT_GUTTER, anchorBox.left) }
-        : {
-            ...positionStyle,
-            right: Math.max(VIEWPORT_GUTTER, viewportWidth - anchorBox.right),
-          };
   }
 
   return createPortal(
@@ -169,6 +223,7 @@ export function MorphLayer({
           key="morph-layer"
           ref={layerRef}
           open
+          aria-modal="false"
           aria-label={label}
           data-variant={variant}
           className="cedar-morph-layer"
@@ -258,7 +313,10 @@ export function LiquidMorphOverlay({
     Boolean(reduceMotionConfig) ||
     (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true');
 
-  const [snapshot, setSnapshot] = useState<LiquidTriggerSnapshot | null>(null);
+  const [snapshotEntry, setSnapshotEntry] = useState<{
+    readonly key: string;
+    readonly snap: LiquidTriggerSnapshot;
+  } | null>(null);
   const lastSnapshotRef = useRef<LiquidTriggerSnapshot | null>(null);
   const hiddenTriggerRef = useRef<HTMLElement | null>(null);
 
@@ -284,7 +342,7 @@ export function LiquidMorphOverlay({
         if (isReducedMotion) {
           revealHiddenTrigger(el);
         } else {
-          window.setTimeout(() => revealHiddenTrigger(el), 260);
+          window.setTimeout(() => revealHiddenTrigger(el), 220);
         }
       }
       return;
@@ -294,7 +352,7 @@ export function LiquidMorphOverlay({
       ? null
       : measureTriggerSnapshot(triggerEl, hostRef.current, maxWidth);
     lastSnapshotRef.current = nextSnapshot;
-    setSnapshot(nextSnapshot);
+    setSnapshotEntry(nextSnapshot ? { key: morphKey, snap: nextSnapshot } : null);
 
     if (triggerEl && nextSnapshot && !isReducedMotion) {
       if (hiddenTriggerRef.current && hiddenTriggerRef.current !== triggerEl) {
@@ -319,13 +377,25 @@ export function LiquidMorphOverlay({
     };
   }, []);
 
-  const activeSnap = open ? snapshot : lastSnapshotRef.current;
+  const activeSnap =
+    open && morphKey
+      ? snapshotEntry?.key === morphKey
+        ? snapshotEntry.snap
+        : null
+      : lastSnapshotRef.current;
   const bodyWidthStyle: CSSProperties | undefined = activeSnap
     ? { width: `${activeSnap.targetWidth}px` }
     : undefined;
 
   return (
-    <AnimatePresence>
+    <AnimatePresence
+      onExitComplete={() => {
+        if (!open) {
+          lastSnapshotRef.current = null;
+          setSnapshotEntry(null);
+        }
+      }}
+    >
       {open && morphKey ? (
         <div key="cedar-liquid-morph-layer" className="cedar-liquid-morph-layer">
           <motion.div

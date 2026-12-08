@@ -358,12 +358,13 @@ export class UserHubDO extends DurableObject<AppEnv> {
     };
   }
 
-  async closeWebSockets(reason = 'Session closed'): Promise<{ closedCount: number }> {
+  async closeWebSockets(reason = 'Session closed', code = 4401): Promise<{ closedCount: number }> {
+    const closeCode = normalizeCloseCode(code);
     const sockets = this.ctx.getWebSockets('sync');
     let closedCount = 0;
     for (const socket of sockets) {
       try {
-        socket.close(1000, reason);
+        socket.close(closeCode, reason);
         closedCount += 1;
       } catch {
         // Ignore already-closed sockets.
@@ -397,7 +398,7 @@ export class UserHubDO extends DurableObject<AppEnv> {
       const overflowCount = existingSockets.length - MAX_CONCURRENT_WEBSOCKETS + 1;
       for (const staleSocket of existingSockets.slice(0, overflowCount)) {
         try {
-          staleSocket.close(1008, 'Too many concurrent connections');
+          staleSocket.close(4409, 'Too many concurrent connections');
         } catch {
           // Ignore already-closed sockets.
         }
