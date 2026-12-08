@@ -1,4 +1,4 @@
-import { isCedarApiError } from '@cedar/api-client';
+import { isCedarApiError } from '@cedar/api-client/lite';
 import type { SupportedLocale, TranslateFn, TranslationKey } from '@cedar/i18n';
 import { Button, Input } from '@cedar/ui';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Globe, Moon, Sun, X } from 'lucide-react';
@@ -8,7 +8,7 @@ import { useAuth } from '../../lib/auth-context';
 import { appEnv } from '../../lib/env';
 import { useI18n } from '../../lib/i18n';
 import { Link, useRouter } from '../../lib/router';
-import { useTheme } from '../../lib/theme';
+import { useResolvedTheme, useThemeActions } from '../../lib/theme';
 import { TurnstileWidget } from './TurnstileWidget';
 import './AuthScreen.css';
 
@@ -131,7 +131,8 @@ export function AuthScreen({
   const isTurnstileRequired = resolvedTurnstileSiteKey.length > 0;
 
   const { locale, setLocale, t } = useI18n();
-  const { resolvedTheme, setMode } = useTheme();
+  const resolvedTheme = useResolvedTheme();
+  const { setMode } = useThemeActions();
   const { signInEmail, signUpEmail, signInWithGoogle } = useAuth();
   const { replace } = useRouter();
 

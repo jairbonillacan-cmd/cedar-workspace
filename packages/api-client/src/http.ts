@@ -1,6 +1,20 @@
-import { ApiErrorCodeSchema, ApiErrorResponseSchema } from '@cedar/domain';
-import type { z } from 'zod';
+import type { ApiErrorCode, ApiErrorResponse } from '@cedar/domain';
+import { API_ERROR_CODES } from '@cedar/domain/constants';
 import { CedarApiError, isUnauthorizedError, mapHttpStatusToErrorCode } from './errors';
+
+export interface ResponseSchema<T = unknown> {
+  safeParse(
+    data: unknown,
+  ):
+    | { readonly success: true; readonly data: T }
+    | { readonly success: false; readonly error: { readonly issues: readonly unknown[] } };
+}
+
+const API_ERROR_CODE_SET: ReadonlySet<string> = new Set(API_ERROR_CODES);
+
+function isApiErrorCode(value: unknown): value is ApiErrorCode {
+  return typeof value === 'string' && API_ERROR_CODE_SET.has(value);
+}
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const AI_TIMEOUT_MS = 60_000;
@@ -34,7 +48,7 @@ export interface RequestOptions<TResponse = unknown> {
   query?: Record<string, QueryParamValue>;
   body?: unknown;
   headers?: Record<string, string>;
-  schema?: z.ZodType<TResponse, z.ZodTypeDef, unknown>;
+  schema?: ResponseSchema<TResponse>;
   emptyResponseValue?: TResponse;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -164,6 +178,34 @@ async function resolveBearerToken(options: HttpClientOptions): Promise<string | 
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function parseApiErrorEnvelope(value: unknown): ApiErrorResponse['error'] | null {
+  if (!isRecord(value) || !isRecord(value.error)) {
+    return null;
+  }
+  const err = value.error;
+  if (!isApiErrorCode(err.code)) {
+    return null;
+  }
+  if (typeof err.message !== 'string' || err.message.length === 0) {
+    return null;
+  }
+  if (err.details !== undefined && !isRecord(err.details)) {
+    return null;
+  }
+  if (
+    err.requestId !== undefined &&
+    (typeof err.requestId !== 'string' || err.requestId.length === 0)
+  ) {
+    return null;
+  }
+  return {
+    code: err.code,
+    message: err.message,
+    ...(err.details !== undefined ? { details: err.details } : {}),
+    ...(err.requestId !== undefined ? { requestId: err.requestId } : {}),
+  };
+}
+
 async function parseErrorResponse(response: Response): Promise<CedarApiError> {
   const headerRequestId = response.headers.get('x-request-id') ?? undefined;
   const isTimeout = response.status === 408 || response.status === 504;
@@ -178,9 +220,9 @@ async function parseErrorResponse(response: Response): Promise<CedarApiError> {
   if (rawText.trim().length > 0) {
     try {
       const parsed: unknown = JSON.parse(rawText);
-      const apiErrorResult = ApiErrorResponseSchema.safeParse(parsed);
-      if (apiErrorResult.success) {
-        const { code, message, details, requestId } = apiErrorResult.data.error;
+      const envelopeError = parseApiErrorEnvelope(parsed);
+      if (envelopeError !== null) {
+        const { code, message, details, requestId } = envelopeError;
         return new CedarApiError({
           code,
           message,
@@ -200,11 +242,8 @@ async function parseErrorResponse(response: Response): Promise<CedarApiError> {
             : typeof parsed.code === 'string'
               ? parsed.code
               : undefined;
-        const parsedCode = rawCode !== undefined ? ApiErrorCodeSchema.safeParse(rawCode) : null;
-        const code =
-          parsedCode?.success === true
-            ? parsedCode.data
-            : mapHttpStatusToErrorCode(response.status);
+        const hasKnownCode = rawCode !== undefined && isApiErrorCode(rawCode);
+        const code = hasKnownCode ? rawCode : mapHttpStatusToErrorCode(response.status);
 
         const extractedMessage =
           typeof nestedError?.message === 'string' && nestedError.message.trim().length > 0
@@ -226,7 +265,7 @@ async function parseErrorResponse(response: Response): Promise<CedarApiError> {
           ? { ...nestedError.details }
           : isRecord(parsed.details)
             ? { ...parsed.details }
-            : rawCode !== undefined && parsedCode?.success !== true
+            : rawCode !== undefined && !hasKnownCode
               ? { providerCode: rawCode }
               : undefined;
 

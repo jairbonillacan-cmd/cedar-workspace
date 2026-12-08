@@ -5,9 +5,8 @@ import {
   type Note,
 } from '@cedar/domain';
 import type { SupportedLocale } from '@cedar/i18n';
+import { AiQuotaError, AiRemoteError } from './aiErrors';
 import {
-  AiQuotaError,
-  AiRemoteError,
   extractErrorMeta,
   fetchAiWithTimeout,
   findLocalMatchingTask,
@@ -17,7 +16,7 @@ import {
   resolveLocalTimezone,
   runLocalNoteFeedback,
   serializeTaskDueAtIso,
-} from './aiLocalExtractor';
+} from './aiExtractionEngine';
 import type { WorkspaceTaskItem } from './useWorkspaceTasks';
 
 export interface AgentChatHistoryItem {

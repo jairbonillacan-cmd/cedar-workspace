@@ -1,96 +1,40 @@
 import { z } from 'zod';
 import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from './common';
+import {
+  ALLOWED_MIME_TYPES,
+  ATTACHMENT_KINDS,
+  ATTACHMENT_LIMITS,
+  ATTACHMENT_UPLOAD_STATUSES,
+  NOTE_AI_STATUSES,
+  NOTE_CAPTURE_TYPES,
+  canonicalizeAllowedMimeType,
+  getMaxAttachmentBytes,
+  isAllowedMimeType,
+} from './constants';
 
-export const NoteCaptureTypeSchema = z.enum(['text', 'voice', 'image', 'pdf', 'mixed']);
+export {
+  ALLOWED_MIME_TYPES,
+  ATTACHMENT_KINDS,
+  ATTACHMENT_LIMITS,
+  ATTACHMENT_UPLOAD_STATUSES,
+  NOTE_AI_STATUSES,
+  NOTE_CAPTURE_TYPES,
+  canonicalizeAllowedMimeType,
+  getMaxAttachmentBytes,
+  isAllowedMimeType,
+};
+
+export const NoteCaptureTypeSchema = z.enum(NOTE_CAPTURE_TYPES);
 export type NoteCaptureType = z.infer<typeof NoteCaptureTypeSchema>;
 
-export const NoteAiStatusSchema = z.enum([
-  'none',
-  'queued',
-  'processing',
-  'ready',
-  'failed',
-  'quota_blocked',
-]);
+export const NoteAiStatusSchema = z.enum(NOTE_AI_STATUSES);
 export type NoteAiStatus = z.infer<typeof NoteAiStatusSchema>;
 
-export const AttachmentKindSchema = z.enum(['audio', 'image', 'pdf']);
+export const AttachmentKindSchema = z.enum(ATTACHMENT_KINDS);
 export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
 
-export const AttachmentUploadStatusSchema = z.enum(['pending', 'uploaded', 'processed', 'failed']);
+export const AttachmentUploadStatusSchema = z.enum(ATTACHMENT_UPLOAD_STATUSES);
 export type AttachmentUploadStatus = z.infer<typeof AttachmentUploadStatusSchema>;
-
-export const ATTACHMENT_LIMITS = {
-  MAX_VOICE_SECONDS: 300,
-  MAX_IMAGES_PER_NOTE: 3,
-  MAX_AUDIO_PER_NOTE: 2,
-  MAX_PDFS_PER_NOTE: 3,
-  MAX_IMAGE_DIMENSION_PX: 1600,
-  MAX_IMAGE_BYTES: 5 * 1024 * 1024,
-  MAX_PDF_BYTES: 10 * 1024 * 1024,
-  MAX_PDF_PAGES: 15,
-  MAX_AUDIO_BYTES: 25 * 1024 * 1024,
-  MAX_OFFLINE_ATTACHMENTS: 5,
-} as const;
-
-export const ALLOWED_MIME_TYPES = {
-  audio: [
-    'audio/webm',
-    'audio/webm;codecs=opus',
-    'audio/ogg',
-    'audio/ogg;codecs=opus',
-    'audio/mp4',
-    'audio/aac',
-    'audio/mpeg',
-    'audio/wav',
-    'audio/x-m4a',
-  ],
-  image: ['image/png', 'image/jpeg', 'image/webp'],
-  pdf: ['application/pdf'],
-} as const;
-
-export function getMaxAttachmentBytes(kind: AttachmentKind): number {
-  switch (kind) {
-    case 'audio':
-      return ATTACHMENT_LIMITS.MAX_AUDIO_BYTES;
-    case 'image':
-      return ATTACHMENT_LIMITS.MAX_IMAGE_BYTES;
-    case 'pdf':
-      return ATTACHMENT_LIMITS.MAX_PDF_BYTES;
-  }
-}
-
-const SAFE_AUDIO_CODEC_PARAM_REGEX = /^codecs=[a-z0-9._,-]{1,48}$/;
-
-export function canonicalizeAllowedMimeType(kind: AttachmentKind, mimeType: string): string | null {
-  const normalized = mimeType.trim().toLowerCase().replace(/\s+/g, '');
-  if (normalized.length === 0 || /[\r\n]/.test(normalized)) {
-    return null;
-  }
-  const allowedList: readonly string[] = ALLOWED_MIME_TYPES[kind];
-  if (allowedList.includes(normalized)) {
-    return normalized;
-  }
-  if (kind !== 'audio') {
-    return null;
-  }
-  const parts = normalized.split(';');
-  const baseMime = parts[0];
-  if (!baseMime || !allowedList.includes(baseMime)) {
-    return null;
-  }
-  if (parts.length === 1) {
-    return baseMime;
-  }
-  if (parts.length === 2 && SAFE_AUDIO_CODEC_PARAM_REGEX.test(parts[1] ?? '')) {
-    return `${baseMime};${parts[1]}`;
-  }
-  return null;
-}
-
-export function isAllowedMimeType(kind: AttachmentKind, mimeType: string): boolean {
-  return canonicalizeAllowedMimeType(kind, mimeType) !== null;
-}
 
 export const NoteAttachmentSchema = z.object({
   id: IdSchema,

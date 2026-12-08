@@ -27,7 +27,7 @@ import {
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import './AiFeatures.css';
 import { type AgentChatHistoryItem, runAgentTurnForWorkspace } from './aiAgentEngine';
-import { isAiAbortError, isAiQuotaError, isAiRemoteError } from './aiLocalExtractor';
+import { isAiAbortError, isAiQuotaError, isAiRemoteError } from './aiErrors';
 import { readAgentAutoMode, writeAgentAutoMode } from './aiNoteScheduler';
 import type { WorkspaceTaskItem } from './useWorkspaceTasks';
 

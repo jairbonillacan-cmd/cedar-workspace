@@ -1,4 +1,5 @@
 import type { Note } from '@cedar/domain';
+import type { SupportedLocale } from '@cedar/i18n';
 import type { SyncSnapshot } from '@cedar/sync-core';
 import { Button, Checkbox, IconButton, Input, cn } from '@cedar/ui';
 import {
@@ -25,6 +26,7 @@ import {
   type ComponentType,
   type FormEvent,
   type MutableRefObject,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -34,6 +36,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { RollingNumber } from '../../components/RollingNumber';
 import { LiquidMorphOverlay } from '../../components/morph';
@@ -44,6 +47,7 @@ import { type RouterContextValue, useRouter } from '../../lib/router';
 import type { TaskDetailModalProps } from './TaskDetailModal';
 import type { TaskDockMode, TaskSideDockProps } from './TaskSideDock';
 import type { AiSyncMode } from './aiNoteScheduler';
+import type { NoteQuoteHoverStore } from './noteQuoteHoverStore';
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import {
   AI_EXTRACT_DEBOUNCE_MS,
@@ -231,6 +235,390 @@ function TaskSubtasksDisclosure({
   );
 }
 
+const NOOP_HOVER_SUBSCRIBE = () => () => undefined;
+const TOUCH_HOVER_SUPPRESS_MS = 700;
+
+interface TaskRowCopy {
+  readonly subtaskPlaceholder: string;
+  readonly addSubtaskAction: string;
+  readonly deleteTask: string;
+  readonly toggleSubtasks: string;
+  readonly cycleStatus: string;
+}
+
+interface TaskRowItemProps {
+  readonly task: WorkspaceTaskItem;
+  readonly index: number;
+  readonly activeNoteId: string | null;
+  readonly locale: SupportedLocale;
+  readonly isSubtasksExpanded: boolean;
+  readonly isAddingSubtask: boolean;
+  readonly inlineSubtaskText: string;
+  readonly isJustSettling: boolean;
+  readonly isReducedMotion: boolean;
+  readonly isPropQuoteLit: boolean;
+  readonly quoteHoverStore?: NoteQuoteHoverStore;
+  readonly lastTouchAtRef: MutableRefObject<number>;
+  readonly copy: TaskRowCopy;
+  readonly saveLabel: string;
+  readonly onToggleTaskDone: (task: WorkspaceTaskItem) => void;
+  readonly onInspectTask: (taskId: string) => void;
+  readonly onTitleKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  readonly onToggleInlineSubtask: (taskId: string) => void;
+  readonly onCancelInlineSubtask: () => void;
+  readonly onInlineSubtaskTextChange: (value: string) => void;
+  readonly onInlineSubtaskSubmit: (event: FormEvent<HTMLFormElement>, taskId: string) => void;
+  readonly onDeleteTask: (taskId: string) => void;
+  readonly onToggleSubtasksVisibility: (taskId: string) => void;
+  readonly onCycleStatus: (task: WorkspaceTaskItem) => void;
+  readonly onToggleSubtask: (taskId: string, subtaskId: string) => void;
+  readonly onHoverSourceQuote?: (quote: string | null) => void;
+  readonly onHoverLinkedTask?: (taskId: string | null, quote: string | null) => void;
+}
+
+const TaskRowItem = memo(function TaskRowItem({
+  task,
+  index,
+  activeNoteId,
+  locale,
+  isSubtasksExpanded,
+  isAddingSubtask,
+  inlineSubtaskText,
+  isJustSettling,
+  isReducedMotion,
+  isPropQuoteLit,
+  quoteHoverStore,
+  lastTouchAtRef,
+  copy,
+  saveLabel,
+  onToggleTaskDone,
+  onInspectTask,
+  onTitleKeyDown,
+  onToggleInlineSubtask,
+  onCancelInlineSubtask,
+  onInlineSubtaskTextChange,
+  onInlineSubtaskSubmit,
+  onDeleteTask,
+  onToggleSubtasksVisibility,
+  onCycleStatus,
+  onToggleSubtask,
+  onHoverSourceQuote,
+  onHoverLinkedTask,
+}: TaskRowItemProps): ReactNode {
+  const addSubtaskBtnRef = useRef<HTMLButtonElement | null>(null);
+  const titleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isPointerHoveredRef = useRef(false);
+
+  const subscribeHover = quoteHoverStore ? quoteHoverStore.subscribe : NOOP_HOVER_SUBSCRIBE;
+  const getIsStoreQuoteLit = useCallback(
+    () => (quoteHoverStore ? quoteHoverStore.getSnapshot().taskId === task.id : false),
+    [quoteHoverStore, task.id],
+  );
+  const isStoreQuoteLit = useSyncExternalStore(
+    subscribeHover,
+    getIsStoreQuoteLit,
+    getIsStoreQuoteLit,
+  );
+  const isQuoteLit = isStoreQuoteLit || isPropQuoteLit;
+
+  const isDone = task.status === 'done';
+  const statusMeta = getTaskStatusPresentation(task.status, locale);
+  const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
+  const hasSubtasks = task.subtasks.length > 0;
+  const completedSubtasks = task.subtasks.filter((sub) => sub.completed).length;
+  const isLinkedToCurrentNote =
+    Boolean(task.sourceQuote) && (task.noteId === null || task.noteId === activeNoteId);
+  const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(index, 6) };
+
+  const hasMeta =
+    task.status === 'in_progress' ||
+    Boolean(priorityMeta) ||
+    Boolean(task.tag) ||
+    Boolean(task.dueLabel) ||
+    Boolean(task.dueTime);
+
+  const handleHoverEnter = useCallback(() => {
+    if (!isLinkedToCurrentNote || !task.sourceQuote) {
+      return;
+    }
+    if (Date.now() - lastTouchAtRef.current < TOUCH_HOVER_SUPPRESS_MS) {
+      return;
+    }
+    if (isPointerHoveredRef.current) {
+      return;
+    }
+    isPointerHoveredRef.current = true;
+    quoteHoverStore?.setHover(task.id, task.sourceQuote);
+    onHoverSourceQuote?.(task.sourceQuote);
+    onHoverLinkedTask?.(task.id, task.sourceQuote);
+  }, [
+    isLinkedToCurrentNote,
+    lastTouchAtRef,
+    onHoverLinkedTask,
+    onHoverSourceQuote,
+    quoteHoverStore,
+    task.id,
+    task.sourceQuote,
+  ]);
+
+  const handleHoverLeave = useCallback(() => {
+    if (!isLinkedToCurrentNote) {
+      return;
+    }
+    if (Date.now() - lastTouchAtRef.current < TOUCH_HOVER_SUPPRESS_MS) {
+      return;
+    }
+    if (!isPointerHoveredRef.current) {
+      return;
+    }
+    isPointerHoveredRef.current = false;
+    if (quoteHoverStore && quoteHoverStore.getSnapshot().taskId === task.id) {
+      quoteHoverStore.clear();
+    }
+    onHoverSourceQuote?.(null);
+    onHoverLinkedTask?.(null, null);
+  }, [
+    isLinkedToCurrentNote,
+    lastTouchAtRef,
+    onHoverLinkedTask,
+    onHoverSourceQuote,
+    quoteHoverStore,
+    task.id,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (isPointerHoveredRef.current) {
+        isPointerHoveredRef.current = false;
+        if (quoteHoverStore && quoteHoverStore.getSnapshot().taskId === task.id) {
+          quoteHoverStore.clear();
+        }
+      }
+    };
+  }, [quoteHoverStore, task.id]);
+
+  return (
+    <m.li
+      {...morphListItemMotion}
+      style={staggerStyle}
+      data-task-morph-id={task.id}
+      data-task-status={task.status}
+      data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
+      data-quote-lit={isQuoteLit ? 'true' : undefined}
+      className="cedar-task-item"
+      onTouchStart={() => {
+        lastTouchAtRef.current = Date.now();
+      }}
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'touch') {
+          lastTouchAtRef.current = Date.now();
+          return;
+        }
+        handleHoverEnter();
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === 'touch') {
+          return;
+        }
+        handleHoverLeave();
+      }}
+      onMouseEnter={handleHoverEnter}
+      onMouseLeave={handleHoverLeave}
+      onFocus={() => {
+        if (isLinkedToCurrentNote && task.sourceQuote) {
+          quoteHoverStore?.setHover(task.id, task.sourceQuote);
+          onHoverSourceQuote?.(task.sourceQuote);
+          onHoverLinkedTask?.(task.id, task.sourceQuote);
+        }
+      }}
+      onBlur={(event) => {
+        if (
+          isLinkedToCurrentNote &&
+          !event.currentTarget.contains(event.relatedTarget as Node | null)
+        ) {
+          if (quoteHoverStore && quoteHoverStore.getSnapshot().taskId === task.id) {
+            quoteHoverStore.clear();
+          }
+          onHoverSourceQuote?.(null);
+          onHoverLinkedTask?.(null, null);
+        }
+      }}
+    >
+      <div
+        className={cn(
+          'cedar-task-row cedar-flow-in',
+          isDone && 'cedar-task-row--done',
+          isJustSettling && 'cedar-task-settling',
+          isQuoteLit && 'cedar-task-row--quote-lit',
+        )}
+      >
+        <div className="cedar-task-row__main">
+          <div className="cedar-task-card__lead">
+            <Checkbox
+              checked={isDone}
+              strikethroughOnChecked
+              onCheckedChange={() => onToggleTaskDone(task)}
+              aria-label={task.title}
+              className="cedar-task-card__checkbox-only"
+            />
+            <button
+              ref={titleBtnRef}
+              type="button"
+              className={cn(
+                'cedar-task-card__title-btn',
+                isDone && 'cedar-task-card__title-btn--done',
+              )}
+              onClick={() => onInspectTask(task.id)}
+              onKeyDown={onTitleKeyDown}
+            >
+              {task.title}
+            </button>
+          </div>
+
+          <div className="cedar-task-row__end-controls">
+            <div className="cedar-task-card__tools">
+              <IconButton
+                ref={addSubtaskBtnRef}
+                variant="ghost"
+                size="sm"
+                aria-label={`${copy.addSubtaskAction}: ${task.title}`}
+                title={copy.addSubtaskAction}
+                icon={<Plus size={14} strokeWidth={1.5} />}
+                className="cedar-task-card__tool-btn"
+                onClick={() => onToggleInlineSubtask(task.id)}
+              />
+              <IconButton
+                variant="ghost"
+                size="sm"
+                aria-label={`${copy.deleteTask}: ${task.title}`}
+                title={copy.deleteTask}
+                icon={<Trash2 size={14} strokeWidth={1.5} />}
+                className="cedar-task-card__tool-btn"
+                onClick={() => onDeleteTask(task.id)}
+              />
+            </div>
+
+            {hasSubtasks ? (
+              <button
+                type="button"
+                className="cedar-task-row__chevron-btn cedar-pressable"
+                aria-expanded={isSubtasksExpanded}
+                data-expanded={isSubtasksExpanded ? 'true' : undefined}
+                aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
+                onClick={() => onToggleSubtasksVisibility(task.id)}
+              >
+                <span className="cedar-task-row__chevron-count cedar-tabular">
+                  {completedSubtasks}/{task.subtasks.length}
+                </span>
+                <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
+
+        {hasMeta ? (
+          <div className="cedar-task-row__meta">
+            {task.status === 'in_progress' ? (
+              <button
+                type="button"
+                className="cedar-task-meta-item cedar-task-meta-item--accent"
+                aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
+                onClick={() => onCycleStatus(task)}
+              >
+                <span className="cedar-task-meta-dot" aria-hidden="true" />
+                <span>{statusMeta.label}</span>
+              </button>
+            ) : null}
+
+            {priorityMeta ? (
+              <span className="cedar-task-meta-item" data-priority={task.priority}>
+                <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{priorityMeta.label}</span>
+              </span>
+            ) : null}
+
+            {task.tag ? (
+              <span className="cedar-task-meta-item">
+                <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.tag}</span>
+              </span>
+            ) : null}
+
+            {task.dueLabel ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueLabel}</span>
+              </span>
+            ) : null}
+
+            {task.dueTime ? (
+              <span className="cedar-task-meta-item cedar-tabular">
+                <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                <span>{task.dueTime}</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {isAddingSubtask ? (
+          <form
+            className="cedar-task-card__inline-subtask"
+            onSubmit={(event) => onInlineSubtaskSubmit(event, task.id)}
+          >
+            <Input
+              size="sm"
+              autoFocus
+              autoComplete="off"
+              aria-label={copy.subtaskPlaceholder}
+              placeholder={copy.subtaskPlaceholder}
+              value={inlineSubtaskText}
+              onChange={(event) => onInlineSubtaskTextChange(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  (addSubtaskBtnRef.current ?? titleBtnRef.current)?.focus();
+                  onCancelInlineSubtask();
+                }
+              }}
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              disabled={!inlineSubtaskText.trim()}
+            >
+              {saveLabel}
+            </Button>
+          </form>
+        ) : null}
+      </div>
+
+      {hasSubtasks ? (
+        <TaskSubtasksDisclosure
+          open={isSubtasksExpanded}
+          isReducedMotion={isReducedMotion}
+          ariaLabel={copy.toggleSubtasks}
+        >
+          {task.subtasks.map((subtask) => (
+            <li key={subtask.id} className="cedar-task-subtasks__item">
+              <Checkbox
+                checked={subtask.completed}
+                strikethroughOnChecked
+                onCheckedChange={() => onToggleSubtask(task.id, subtask.id)}
+                label={subtask.title}
+                className="cedar-task-subtasks__checkbox"
+              />
+            </li>
+          ))}
+        </TaskSubtasksDisclosure>
+      ) : null}
+    </m.li>
+  );
+});
+
 export interface TasksSidePanelProps {
   readonly activeNote: Note | null;
   readonly controller?: NoteAiOrchestrator;
@@ -238,6 +626,7 @@ export interface TasksSidePanelProps {
   readonly hideHeading?: boolean;
   readonly aiSyncMode?: AiSyncMode;
   readonly onAiSyncModeChange?: (mode: AiSyncMode) => void;
+  readonly quoteHoverStore?: NoteQuoteHoverStore;
   readonly hoveredLinkedTaskId?: string | null;
   readonly focusedTaskSignal?: { readonly taskId: string; readonly seq: number } | null;
   readonly blurFlushSignal?: number;
@@ -278,6 +667,7 @@ function TasksSidePanelView({
   hideHeading = false,
   aiSyncMode = 'review',
   onAiSyncModeChange,
+  quoteHoverStore,
   hoveredLinkedTaskId = null,
   focusedTaskSignal = null,
   feedbackHandlerRef,
@@ -402,8 +792,11 @@ function TasksSidePanelView({
   const [collapsedTaskIds, setCollapsedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [addingSubtaskForId, setAddingSubtaskForId] = useState<string | null>(null);
   const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+  const inlineSubtaskTextRef = useRef(inlineSubtaskText);
+  inlineSubtaskTextRef.current = inlineSubtaskText;
   const [settlingTaskIds, setSettlingTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const settleTimersRef = useRef<Map<string, number>>(new Map());
+  const lastTouchAtRef = useRef<number>(Number.NEGATIVE_INFINITY);
   const mountedRef = useRef(true);
   const lastFocusedSeqRef = useRef(0);
 
@@ -657,7 +1050,7 @@ function TasksSidePanelView({
     setShowCompleted(true);
   }, []);
 
-  const toggleSubtasksVisibility = (taskId: string) => {
+  const toggleSubtasksVisibility = useCallback((taskId: string) => {
     setCollapsedTaskIds((prev) => {
       const next = new Set(prev);
       if (next.has(taskId)) {
@@ -667,266 +1060,99 @@ function TasksSidePanelView({
       }
       return next;
     });
-  };
+  }, []);
 
-  const handleCycleStatus = (task: WorkspaceTaskItem) => {
-    const nextStatus: WorkspaceTaskStatus =
-      task.status === 'pending'
-        ? 'in_progress'
-        : task.status === 'in_progress'
-          ? 'done'
-          : 'pending';
-    updateTaskStatus(task.id, nextStatus);
-  };
+  const handleCycleStatus = useCallback(
+    (task: WorkspaceTaskItem) => {
+      const nextStatus: WorkspaceTaskStatus =
+        task.status === 'pending'
+          ? 'in_progress'
+          : task.status === 'in_progress'
+            ? 'done'
+            : 'pending';
+      updateTaskStatus(task.id, nextStatus);
+    },
+    [updateTaskStatus],
+  );
 
-  const handleInlineSubtaskSubmit = (event: FormEvent<HTMLFormElement>, taskId: string) => {
-    event.preventDefault();
-    const clean = inlineSubtaskText.trim();
-    if (clean.length === 0) {
+  const handleToggleInlineSubtask = useCallback((taskId: string) => {
+    setAddingSubtaskForId((current) => (current === taskId ? null : taskId));
+    setInlineSubtaskText('');
+  }, []);
+
+  const handleCancelInlineSubtask = useCallback(() => {
+    setAddingSubtaskForId(null);
+  }, []);
+
+  const handleInlineSubtaskSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>, taskId: string) => {
+      event.preventDefault();
+      const clean = inlineSubtaskTextRef.current.trim();
+      if (clean.length === 0) {
+        return;
+      }
+      addSubtask(taskId, clean);
+      setInlineSubtaskText('');
+      setAddingSubtaskForId(null);
+      setCollapsedTaskIds((prev) => {
+        if (!prev.has(taskId)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    },
+    [addSubtask],
+  );
+
+  const handleTaskTitleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
       return;
     }
-    addSubtask(taskId, clean);
-    setInlineSubtaskText('');
-    setAddingSubtaskForId(null);
-    setCollapsedTaskIds((prev) => {
-      if (!prev.has(taskId)) {
-        return prev;
-      }
-      const next = new Set(prev);
-      next.delete(taskId);
-      return next;
-    });
-  };
-
-  const renderTaskRow = (task: WorkspaceTaskItem, index: number) => {
-    const isDone = task.status === 'done';
-    const statusMeta = getTaskStatusPresentation(task.status, locale);
-    const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
-    const hasSubtasks = task.subtasks.length > 0;
-    const isSubtasksExpanded = !collapsedTaskIds.has(task.id);
-    const completedSubtasks = task.subtasks.filter((sub) => sub.completed).length;
-    const isLinkedToCurrentNote =
-      Boolean(task.sourceQuote) && (task.noteId === null || task.noteId === activeNote?.id);
-    const staggerStyle: StaggerStyle = { '--stagger-index': Math.min(index, 6) };
-
-    const hasMeta =
-      task.status === 'in_progress' ||
-      Boolean(priorityMeta) ||
-      Boolean(task.tag) ||
-      Boolean(task.dueLabel) ||
-      Boolean(task.dueTime);
-
-    const isJustSettling = settlingTaskIds.has(task.id);
-    const isQuoteLit = hoveredLinkedTaskId !== null && hoveredLinkedTaskId === task.id;
-
-    return (
-      <m.li
-        key={task.id}
-        {...morphListItemMotion}
-        style={staggerStyle}
-        data-task-morph-id={task.id}
-        data-task-status={task.status}
-        data-linked-note={isLinkedToCurrentNote ? 'true' : undefined}
-        data-quote-lit={isQuoteLit ? 'true' : undefined}
-        className="cedar-task-item"
-        onMouseEnter={() => {
-          if (isLinkedToCurrentNote && task.sourceQuote) {
-            onHoverSourceQuote?.(task.sourceQuote);
-            onHoverLinkedTask?.(task.id, task.sourceQuote);
-          }
-        }}
-        onMouseLeave={() => {
-          if (isLinkedToCurrentNote) {
-            onHoverSourceQuote?.(null);
-            onHoverLinkedTask?.(null, null);
-          }
-        }}
-        onFocus={() => {
-          if (isLinkedToCurrentNote && task.sourceQuote) {
-            onHoverSourceQuote?.(task.sourceQuote);
-            onHoverLinkedTask?.(task.id, task.sourceQuote);
-          }
-        }}
-        onBlur={(event) => {
-          if (
-            isLinkedToCurrentNote &&
-            !event.currentTarget.contains(event.relatedTarget as Node | null)
-          ) {
-            onHoverSourceQuote?.(null);
-            onHoverLinkedTask?.(null, null);
-          }
-        }}
-      >
-        <div
-          className={cn(
-            'cedar-task-row cedar-flow-in',
-            isDone && 'cedar-task-row--done',
-            isJustSettling && 'cedar-task-settling',
-            isQuoteLit && 'cedar-task-row--quote-lit',
-          )}
-        >
-          <div className="cedar-task-row__main">
-            <div className="cedar-task-card__lead">
-              <Checkbox
-                checked={isDone}
-                strikethroughOnChecked
-                onCheckedChange={() => handleToggleTaskDoneWithMotion(task)}
-                aria-label={task.title}
-                className="cedar-task-card__checkbox-only"
-              />
-              <button
-                type="button"
-                className={cn(
-                  'cedar-task-card__title-btn',
-                  isDone && 'cedar-task-card__title-btn--done',
-                )}
-                onClick={() => openTaskInspector(task.id)}
-              >
-                {task.title}
-              </button>
-            </div>
-
-            <div className="cedar-task-row__end-controls">
-              <div className="cedar-task-card__tools">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${copy.addSubtaskAction}: ${task.title}`}
-                  icon={<Plus size={14} strokeWidth={1.5} />}
-                  className="cedar-task-card__tool-btn"
-                  onClick={() => {
-                    setAddingSubtaskForId((current) => (current === task.id ? null : task.id));
-                    setInlineSubtaskText('');
-                  }}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${copy.deleteTask}: ${task.title}`}
-                  icon={<Trash2 size={14} strokeWidth={1.5} />}
-                  className="cedar-task-card__tool-btn"
-                  onClick={() => deleteTask(task.id)}
-                />
-              </div>
-
-              {hasSubtasks ? (
-                <button
-                  type="button"
-                  className="cedar-task-row__chevron-btn cedar-pressable"
-                  aria-expanded={isSubtasksExpanded}
-                  data-expanded={isSubtasksExpanded ? 'true' : undefined}
-                  aria-label={`${copy.toggleSubtasks} (${completedSubtasks}/${task.subtasks.length})`}
-                  onClick={() => toggleSubtasksVisibility(task.id)}
-                >
-                  <span className="cedar-task-row__chevron-count cedar-tabular">
-                    {completedSubtasks}/{task.subtasks.length}
-                  </span>
-                  <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {task.description ? <p className="cedar-task-card__desc">{task.description}</p> : null}
-
-          {hasMeta ? (
-            <div className="cedar-task-row__meta">
-              {task.status === 'in_progress' ? (
-                <button
-                  type="button"
-                  className="cedar-task-meta-item cedar-task-meta-item--accent"
-                  aria-label={`${copy.cycleStatus}: ${statusMeta.label}`}
-                  onClick={() => handleCycleStatus(task)}
-                >
-                  <span className="cedar-task-meta-dot" aria-hidden="true" />
-                  <span>{statusMeta.label}</span>
-                </button>
-              ) : null}
-
-              {priorityMeta ? (
-                <span className="cedar-task-meta-item" data-priority={task.priority}>
-                  <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{priorityMeta.label}</span>
-                </span>
-              ) : null}
-
-              {task.tag ? (
-                <span className="cedar-task-meta-item">
-                  <Tag size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.tag}</span>
-                </span>
-              ) : null}
-
-              {task.dueLabel ? (
-                <span className="cedar-task-meta-item cedar-tabular">
-                  <Calendar size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.dueLabel}</span>
-                </span>
-              ) : null}
-
-              {task.dueTime ? (
-                <span className="cedar-task-meta-item cedar-tabular">
-                  <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{task.dueTime}</span>
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-
-          {addingSubtaskForId === task.id ? (
-            <form
-              className="cedar-task-card__inline-subtask"
-              onSubmit={(event) => handleInlineSubtaskSubmit(event, task.id)}
-            >
-              <Input
-                size="sm"
-                autoFocus
-                autoComplete="off"
-                aria-label={copy.subtaskPlaceholder}
-                placeholder={copy.subtaskPlaceholder}
-                value={inlineSubtaskText}
-                onChange={(event) => setInlineSubtaskText(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.stopPropagation();
-                    setAddingSubtaskForId(null);
-                  }
-                }}
-              />
-              <Button
-                type="submit"
-                variant="secondary"
-                size="sm"
-                disabled={!inlineSubtaskText.trim()}
-              >
-                {t('common.save')}
-              </Button>
-            </form>
-          ) : null}
-        </div>
-
-        {hasSubtasks ? (
-          <TaskSubtasksDisclosure
-            open={isSubtasksExpanded}
-            isReducedMotion={isReducedMotion}
-            ariaLabel={copy.toggleSubtasks}
-          >
-            {task.subtasks.map((subtask) => (
-              <li key={subtask.id} className="cedar-task-subtasks__item">
-                <Checkbox
-                  checked={subtask.completed}
-                  strikethroughOnChecked
-                  onCheckedChange={() => toggleSubtask(task.id, subtask.id)}
-                  label={subtask.title}
-                  className="cedar-task-subtasks__checkbox"
-                />
-              </li>
-            ))}
-          </TaskSubtasksDisclosure>
-        ) : null}
-      </m.li>
+    const container = panelRef.current;
+    if (!container) {
+      return;
+    }
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.cedar-task-card__title-btn'),
     );
-  };
+    const currentIndex = buttons.indexOf(event.currentTarget);
+    if (currentIndex === -1 || buttons.length <= 1) {
+      return;
+    }
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    buttons[currentIndex + delta]?.focus();
+  }, []);
+
+  const handleProposalHoverSourceQuote = useCallback(
+    (quote: string | null) => {
+      quoteHoverStore?.setQuote(quote);
+      onHoverSourceQuote?.(quote);
+    },
+    [onHoverSourceQuote, quoteHoverStore],
+  );
+
+  const taskRowCopy = useMemo<TaskRowCopy>(
+    () => ({
+      subtaskPlaceholder: copy.subtaskPlaceholder,
+      addSubtaskAction: copy.addSubtaskAction,
+      deleteTask: copy.deleteTask,
+      toggleSubtasks: copy.toggleSubtasks,
+      cycleStatus: copy.cycleStatus,
+    }),
+    [
+      copy.addSubtaskAction,
+      copy.cycleStatus,
+      copy.deleteTask,
+      copy.subtaskPlaceholder,
+      copy.toggleSubtasks,
+    ],
+  );
+
+  const activeNoteId = activeNote?.id ?? null;
+  const saveLabel = t('common.save');
 
   const hasNoopTasksInTray = Boolean(
     !trayResolvedAll && extraction?.tasks.some((item) => item.reconciliationAction === 'noop'),
@@ -972,6 +1198,7 @@ function TasksSidePanelView({
               ref={archivedBtnRef}
               type="button"
               aria-label={copy.archivedLabel}
+              title={copy.archivedLabel}
               aria-expanded={activeDock === 'archived'}
               data-active={activeDock === 'archived' ? 'true' : undefined}
               className="cedar-tasks-panel__icon-action cedar-pressable"
@@ -985,6 +1212,7 @@ function TasksSidePanelView({
               ref={filtersBtnRef}
               type="button"
               aria-label={copy.filterTasks}
+              title={copy.filterTasks}
               aria-expanded={activeDock === 'filters'}
               data-active={activeDock === 'filters' || hasCustomFilters ? 'true' : undefined}
               className="cedar-tasks-panel__icon-action cedar-pressable"
@@ -1001,6 +1229,7 @@ function TasksSidePanelView({
               ref={aiBtnRef}
               type="button"
               aria-label={t('ai.activityTitle')}
+              title={t('ai.activityTitle')}
               aria-expanded={activeDock === 'ai-activity'}
               data-active={activeDock === 'ai-activity' ? 'true' : undefined}
               className={cn(
@@ -1039,6 +1268,7 @@ function TasksSidePanelView({
               ref={createBtnRef}
               type="button"
               aria-label={copy.newTask}
+              title={copy.newTask}
               aria-expanded={activeDock === 'create'}
               className="cedar-tasks-panel__add-btn cedar-pressable"
               onPointerEnter={() => void loadTaskSideDock()}
@@ -1088,7 +1318,7 @@ function TasksSidePanelView({
                       onDismissProposal={handleDismissProposal}
                       onDismissAll={handleDismissAllProposals}
                       onReanalyze={handleReanalyze}
-                      onHoverSourceQuote={onHoverSourceQuote}
+                      onHoverSourceQuote={handleProposalHoverSourceQuote}
                     />
                   </Suspense>
 
@@ -1162,7 +1392,42 @@ function TasksSidePanelView({
                       }
                     >
                       <AnimatePresence initial={false}>
-                        {group.items.map((task, idx) => renderTaskRow(task, idx))}
+                        {group.items.map((task, idx) => (
+                          <TaskRowItem
+                            key={task.id}
+                            task={task}
+                            index={idx}
+                            activeNoteId={activeNoteId}
+                            locale={locale}
+                            isSubtasksExpanded={!collapsedTaskIds.has(task.id)}
+                            isAddingSubtask={addingSubtaskForId === task.id}
+                            inlineSubtaskText={
+                              addingSubtaskForId === task.id ? inlineSubtaskText : ''
+                            }
+                            isJustSettling={settlingTaskIds.has(task.id)}
+                            isReducedMotion={isReducedMotion}
+                            isPropQuoteLit={
+                              hoveredLinkedTaskId !== null && hoveredLinkedTaskId === task.id
+                            }
+                            quoteHoverStore={quoteHoverStore}
+                            lastTouchAtRef={lastTouchAtRef}
+                            copy={taskRowCopy}
+                            saveLabel={saveLabel}
+                            onToggleTaskDone={handleToggleTaskDoneWithMotion}
+                            onInspectTask={openTaskInspector}
+                            onTitleKeyDown={handleTaskTitleKeyDown}
+                            onToggleInlineSubtask={handleToggleInlineSubtask}
+                            onCancelInlineSubtask={handleCancelInlineSubtask}
+                            onInlineSubtaskTextChange={setInlineSubtaskText}
+                            onInlineSubtaskSubmit={handleInlineSubtaskSubmit}
+                            onDeleteTask={deleteTask}
+                            onToggleSubtasksVisibility={toggleSubtasksVisibility}
+                            onCycleStatus={handleCycleStatus}
+                            onToggleSubtask={toggleSubtask}
+                            onHoverSourceQuote={onHoverSourceQuote}
+                            onHoverLinkedTask={onHoverLinkedTask}
+                          />
+                        ))}
                       </AnimatePresence>
                     </ul>
                   </div>

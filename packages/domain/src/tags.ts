@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { IdSchema, IsoDateTimeSchema } from './common';
+import { TAG_SLUG_MAX_LENGTH, normalizeTagSlug } from './constants';
 
-export const TAG_SLUG_MAX_LENGTH = 32;
+export { TAG_SLUG_MAX_LENGTH, normalizeTagSlug };
 
 export const TagSlugSchema = z
   .string()
@@ -23,15 +24,3 @@ export const TagSchema = z.object({
   updatedAt: IsoDateTimeSchema,
 });
 export type Tag = z.infer<typeof TagSchema>;
-
-export function normalizeTagSlug(raw: string): string {
-  return raw
-    .normalize('NFD')
-    .replace(/\p{Mn}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, TAG_SLUG_MAX_LENGTH)
-    .replace(/-+$/g, '');
-}

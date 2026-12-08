@@ -1,5 +1,6 @@
 import {
   ATTACHMENT_LIMITS,
+  ApiErrorResponseSchema,
   canonicalizeAllowedMimeType,
   isAllowedMimeType,
   isSafeWebPushEndpoint,
@@ -350,5 +351,260 @@ describe('API Security & Workers Production Hardening Regressions', () => {
 
     const listedTasks = await tasksService.listTasks('user-d1-chunk', { limit: 100 });
     expect(listedTasks.tasks).toHaveLength(100);
+  });
+
+  it('enforces per-user and IP-keyed 429 RATE_LIMITED + Retry-After on account export/delete, sync ws/pull, attachment upload, and search (including trailing slash)', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const db = createTestD1();
+    openDbs.push(db);
+
+    let nowMs = Date.parse('2026-12-08T12:00:00.000Z');
+    const app = createApp({
+      now: () => new Date(nowMs),
+      auth: {
+        turnstileFetch: async () =>
+          new Response(JSON.stringify({ success: true, hostname: 'tasks.devand.net' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      },
+    });
+    const mockHubFetch = vi.fn(async () => new Response('ws-ok', { status: 200 }));
+    const mockUserHub = {
+      getByName: vi.fn(() => ({
+        fetch: mockHubFetch,
+        notifySyncHint: vi.fn(async () => ({ delivered: 0, seq: 0 })),
+      })),
+    } as unknown as AppEnv['USER_HUB'];
+
+    const env = {
+      DB: db,
+      USER_HUB: mockUserHub,
+      APP_ENV: 'production',
+      API_URL: 'https://tasks.devand.net',
+      WEB_URL: 'https://tasks.devand.net',
+      BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
+      TOKEN_ENCRYPTION_KEY: TEST_SIGNING_SECRET,
+      TURNSTILE_SECRET_KEY: 'live-secret',
+    } as unknown as AppEnv;
+
+    const signUpRes = await app.fetch(
+      new Request('https://tasks.devand.net/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://tasks.devand.net',
+          'cf-connecting-ip': '203.0.113.10',
+          'x-turnstile-token': 'valid-turnstile-token',
+        },
+        body: JSON.stringify({
+          name: 'Rate Limit User',
+          email: 'ratelimit@cedar.local',
+          password: 'CedarRateLimitPassword123!',
+        }),
+      }),
+      env,
+    );
+    expect(signUpRes.status).toBe(200);
+    const rawSetCookie = signUpRes.headers.get('set-cookie') ?? '';
+    const cookie = rawSetCookie.split(';')[0]?.trim() ?? '';
+    expect(cookie).toContain('cedar.session_token=');
+
+    // 1. GET /v1/account/export: 5/5m per user -> 6th returns 429 + Retry-After
+    for (let i = 0; i < 5; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/account/export', {
+          method: 'GET',
+          headers: { cookie, origin: 'https://tasks.devand.net' },
+        }),
+        env,
+      );
+      expect(res.status, `account export #${i + 1}`).toBe(200);
+    }
+    const throttledExport = await app.fetch(
+      new Request('https://tasks.devand.net/v1/account/export', {
+        method: 'GET',
+        headers: { cookie, origin: 'https://tasks.devand.net' },
+      }),
+      env,
+    );
+    expect(throttledExport.status).toBe(429);
+    expect(Number(throttledExport.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledExport.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // 2. DELETE /v1/account: 5/15m per user -> 6th returns 429 + Retry-After
+    for (let i = 0; i < 5; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/account', {
+          method: 'DELETE',
+          headers: {
+            cookie,
+            origin: 'https://tasks.devand.net',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ confirm: false }),
+        }),
+        env,
+      );
+      expect(res.status, `account delete #${i + 1}`).toBe(400);
+    }
+    const throttledDelete = await app.fetch(
+      new Request('https://tasks.devand.net/v1/account', {
+        method: 'DELETE',
+        headers: {
+          cookie,
+          origin: 'https://tasks.devand.net',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ confirm: false }),
+      }),
+      env,
+    );
+    expect(throttledDelete.status).toBe(429);
+    expect(Number(throttledDelete.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledDelete.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // 3. GET /v1/sync/ws: 30/60s per user -> 31st returns 429 + Retry-After
+    for (let i = 0; i < 30; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/sync/ws', {
+          method: 'GET',
+          headers: {
+            cookie,
+            origin: 'https://tasks.devand.net',
+            upgrade: 'websocket',
+          },
+        }),
+        env,
+      );
+      expect(res.status, `sync ws #${i + 1}`).toBe(200);
+    }
+    const throttledWs = await app.fetch(
+      new Request('https://tasks.devand.net/v1/sync/ws', {
+        method: 'GET',
+        headers: {
+          cookie,
+          origin: 'https://tasks.devand.net',
+          upgrade: 'websocket',
+        },
+      }),
+      env,
+    );
+    expect(throttledWs.status).toBe(429);
+    expect(Number(throttledWs.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledWs.json()).error.code).toBe('RATE_LIMITED');
+
+    // 4. GET /v1/sync/pull: 180/60s per user -> 181st returns 429 + Retry-After
+    for (let i = 0; i < 180; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/sync/pull?cursor=0', {
+          method: 'GET',
+          headers: { cookie, origin: 'https://tasks.devand.net' },
+        }),
+        env,
+      );
+      expect(res.status, `sync pull #${i + 1}`).toBe(200);
+    }
+    const throttledPull = await app.fetch(
+      new Request('https://tasks.devand.net/v1/sync/pull?cursor=0', {
+        method: 'GET',
+        headers: { cookie, origin: 'https://tasks.devand.net' },
+      }),
+      env,
+    );
+    expect(throttledPull.status).toBe(429);
+    expect(Number(throttledPull.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledPull.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // 5. PUT /v1/attachments/:id/upload (no session cookie, IP-keyed 60/60s) -> 61st returns 429 + Retry-After
+    for (let i = 0; i < 60; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/attachments/att-rl/upload', {
+          method: 'PUT',
+          headers: { 'cf-connecting-ip': '198.51.100.77' },
+          body: 'bytes',
+        }),
+        env,
+      );
+      expect(res.status, `attachment upload #${i + 1}`).toBe(401);
+    }
+    const throttledUpload = await app.fetch(
+      new Request('https://tasks.devand.net/v1/attachments/att-rl/upload', {
+        method: 'PUT',
+        headers: { 'cf-connecting-ip': '198.51.100.77' },
+        body: 'bytes',
+      }),
+      env,
+    );
+    expect(throttledUpload.status).toBe(429);
+    expect(Number(throttledUpload.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledUpload.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // Different client IP is isolated and not throttled
+    const otherIpUpload = await app.fetch(
+      new Request('https://tasks.devand.net/v1/attachments/att-rl/upload', {
+        method: 'PUT',
+        headers: { 'cf-connecting-ip': '198.51.100.88' },
+        body: 'bytes',
+      }),
+      env,
+    );
+    expect(otherIpUpload.status).toBe(401);
+
+    // 6. GET /v1/search and trailing-slash GET /v1/search/ share one 120/60s bucket (no bypass, no double-count)
+    for (let i = 0; i < 119; i += 1) {
+      const res = await app.fetch(
+        new Request('https://tasks.devand.net/v1/search?q=cedar', {
+          method: 'GET',
+          headers: { cookie, origin: 'https://tasks.devand.net' },
+        }),
+        env,
+      );
+      expect(res.status, `search #${i + 1}`).toBe(200);
+    }
+    // 120th request via trailing slash still consumes from the exact same bucket
+    const trailingSlash120 = await app.fetch(
+      new Request('https://tasks.devand.net/v1/search/?q=cedar', {
+        method: 'GET',
+        headers: { cookie, origin: 'https://tasks.devand.net' },
+      }),
+      env,
+    );
+    expect(trailingSlash120.status).not.toBe(429);
+
+    // 121st request via trailing slash is blocked with 429 + Retry-After
+    const throttledTrailingSearch = await app.fetch(
+      new Request('https://tasks.devand.net/v1/search/?q=cedar', {
+        method: 'GET',
+        headers: { cookie, origin: 'https://tasks.devand.net' },
+      }),
+      env,
+    );
+    expect(throttledTrailingSearch.status).toBe(429);
+    expect(Number(throttledTrailingSearch.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(ApiErrorResponseSchema.parse(await throttledTrailingSearch.json()).error.code).toBe(
+      'RATE_LIMITED',
+    );
+
+    // Deterministic clock advance resets 60s limiters
+    nowMs += 61_000;
+    const recoveredSearch = await app.fetch(
+      new Request('https://tasks.devand.net/v1/search?q=cedar', {
+        method: 'GET',
+        headers: { cookie, origin: 'https://tasks.devand.net' },
+      }),
+      env,
+    );
+    expect(recoveredSearch.status).toBe(200);
   });
 });

@@ -3,8 +3,9 @@ import {
   type CedarApiClientOptions,
   type CedarApiError,
   createCedarApiClient,
-} from '@cedar/api-client';
-import { type SyncHintEvent, SyncHintEventSchema } from '@cedar/domain';
+} from '@cedar/api-client/lite';
+import type { SyncEntityType, SyncHintEvent } from '@cedar/domain';
+import { SYNC_ENTITY_TYPES } from '@cedar/domain/constants';
 import {
   type CreateSyncEngineOptions,
   InMemorySyncStorage,
@@ -105,6 +106,64 @@ const WS_CLOSE_POLICY_VIOLATION = 1008;
 const WS_CLOSE_UNAUTHORIZED = 4401;
 const WS_CLOSE_TOO_MANY_CONNECTIONS = 4409;
 const MAX_CONSECUTIVE_ABNORMAL_CLOSES_BEFORE_AUTH_CHECK = 4;
+const SYNC_ENTITY_TYPE_SET: ReadonlySet<string> = new Set(SYNC_ENTITY_TYPES);
+const ISO_DATETIME_WITH_OFFSET_RE =
+  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+function parseSyncHintEvent(value: unknown): SyncHintEvent | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  if (
+    raw.type !== 'SYNC_HINT' ||
+    typeof raw.seq !== 'number' ||
+    !Number.isInteger(raw.seq) ||
+    raw.seq < 0
+  ) {
+    return null;
+  }
+
+  let entityType: SyncEntityType | undefined;
+  if (raw.entityType !== undefined) {
+    if (typeof raw.entityType !== 'string' || !SYNC_ENTITY_TYPE_SET.has(raw.entityType)) {
+      return null;
+    }
+    entityType = raw.entityType as SyncEntityType;
+  }
+
+  let entityId: string | undefined;
+  if (raw.entityId !== undefined) {
+    if (typeof raw.entityId !== 'string') {
+      return null;
+    }
+    const trimmed = raw.entityId.trim();
+    if (trimmed.length < 1 || trimmed.length > 128) {
+      return null;
+    }
+    entityId = trimmed;
+  }
+
+  let timestamp: string | undefined;
+  if (raw.timestamp !== undefined) {
+    if (
+      typeof raw.timestamp !== 'string' ||
+      !ISO_DATETIME_WITH_OFFSET_RE.test(raw.timestamp) ||
+      Number.isNaN(Date.parse(raw.timestamp))
+    ) {
+      return null;
+    }
+    timestamp = raw.timestamp;
+  }
+
+  return {
+    type: 'SYNC_HINT',
+    seq: raw.seq,
+    ...(entityType !== undefined ? { entityType } : {}),
+    ...(entityId !== undefined ? { entityId } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
+  };
+}
 
 function isBrowserOnline(): boolean {
   if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
@@ -223,7 +282,7 @@ export function buildSyncWebSocketUrl(apiUrl: string, clientId?: string): string
 }
 
 /**
- * Connects to `ws(s)://<apiHost>/v1/sync/ws`, validates incoming frames with `SyncHintEventSchema`,
+ * Connects to `ws(s)://<apiHost>/v1/sync/ws`, validates incoming frames with `parseSyncHintEvent`,
  * invokes `onHint`, and reconnects with exponential backoff until `.close()` is called.
  */
 export function connectSyncWebSocket(
@@ -395,11 +454,11 @@ export function connectSyncWebSocket(
         return;
       }
 
-      const validated = SyncHintEventSchema.safeParse(parsed);
-      if (validated.success) {
-        onHint(validated.data);
+      const validated = parseSyncHintEvent(parsed);
+      if (validated !== null) {
+        onHint(validated);
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-          window.dispatchEvent(new CustomEvent(LIVE_HINT_EVENT_NAME, { detail: validated.data }));
+          window.dispatchEvent(new CustomEvent(LIVE_HINT_EVENT_NAME, { detail: validated }));
         }
         return;
       }

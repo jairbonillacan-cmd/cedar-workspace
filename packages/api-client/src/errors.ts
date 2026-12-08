@@ -84,3 +84,7 @@ export function isUnauthorizedError(error: unknown): error is CedarApiError {
 export function isRateLimitedError(error: unknown): error is CedarApiError {
   return isCedarApiError(error) && error.code === 'RATE_LIMITED';
 }
+
+export function isConflictError(error: unknown): error is CedarApiError {
+  return isCedarApiError(error) && (error.code === 'CONFLICT' || error.status === 409);
+}

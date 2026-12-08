@@ -87,6 +87,7 @@ export type {
 } from './notifications';
 
 export {
+  API_ERROR_CODES,
   ApiErrorCodeSchema,
   ApiErrorResponseSchema,
   IdSchema,
@@ -137,11 +138,15 @@ export type {
 
 export {
   ALLOWED_MIME_TYPES,
+  ATTACHMENT_KINDS,
   ATTACHMENT_LIMITS,
+  ATTACHMENT_UPLOAD_STATUSES,
   AttachmentKindSchema,
   AttachmentUploadStatusSchema,
   ConfirmAttachmentInputSchema,
   CreateNoteInputSchema,
+  NOTE_AI_STATUSES,
+  NOTE_CAPTURE_TYPES,
   NoteAiStatusSchema,
   NoteAttachmentSchema,
   NoteCaptureTypeSchema,
@@ -168,6 +173,7 @@ export type {
 } from './notes';
 
 export {
+  SYNC_ENTITY_TYPES,
   SyncEntityTypeSchema,
   SyncHintEventSchema,
   SyncMutationSchema,

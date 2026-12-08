@@ -1,3 +1,4 @@
+import type { CreateCalendarEventInput } from '@cedar/api-client/lite';
 import type {
   AgentAction,
   AiExtractionOutput,
@@ -13,6 +14,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
+import {
+  enqueueOfflineEntityMutation,
+  hasPendingOfflineEntityCreate,
+  hasPendingOfflineEntityDelete,
+  isBrowserOffline,
+  isRetryableEntityError,
+} from '../../lib/offline-entity-queue';
 import {
   ALL_DAY_DURATION_THRESHOLD_MINUTES,
   type CreateWorkspaceEventInput,
@@ -33,19 +41,23 @@ import {
   type LocalAiActivityEntry,
   appendLocalAiActivity,
   buildAiActivityStorageKey,
-  extractProposalsForNote,
-  isAiAbortError,
-  isAiQuotaError,
-  isAiRemoteError,
   readLocalAiActivity,
-  runNoteFeedbackForNote,
-} from './aiLocalExtractor';
+} from './aiActivityStorage';
+import { isAiAbortError, isAiQuotaError, isAiRemoteError } from './aiErrors';
 import {
   AI_EXTRACT_MAX_WAIT_MS,
   type AiSyncMode,
   computeAutoReconciliationPlan,
   resolveSmartExtractionDelayMs,
 } from './aiNoteScheduler';
+
+let aiExtractionEnginePromise: Promise<typeof import('./aiExtractionEngine')> | null = null;
+function loadAiExtractionEngine(): Promise<typeof import('./aiExtractionEngine')> {
+  if (!aiExtractionEnginePromise) {
+    aiExtractionEnginePromise = import('./aiExtractionEngine');
+  }
+  return aiExtractionEnginePromise;
+}
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import { type WorkspaceInMindItem, useInMindItems } from './useInMindItems';
 import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
@@ -328,6 +340,15 @@ export function useNoteAiOrchestrator({
     deleteItem: deleteInMindItem,
   } = useInMindItems(userId);
 
+  const aiEventIdAliasRef = useRef<Map<string, string>>(new Map());
+  const deletedAiEventIdsRef = useRef<Set<string>>(new Set());
+  const lastAiEventUserIdRef = useRef(userId);
+  if (lastAiEventUserIdRef.current !== userId) {
+    lastAiEventUserIdRef.current = userId;
+    aiEventIdAliasRef.current.clear();
+    deletedAiEventIdsRef.current.clear();
+  }
+
   // Lightweight event helpers avoid eagerly mounting useWorkspaceEvents (and fetching /v1/calendar/events) on /notes boot.
   const addEvent = useCallback(
     (input: CreateWorkspaceEventInput): WorkspaceCalendarEvent | null => {
@@ -340,6 +361,7 @@ export function useNoteAiOrchestrator({
         return null;
       }
       const now = new Date().toISOString();
+      const targetUserId = userId;
       const clampedDuration = clampDurationMinutes(input.durationMinutes ?? 60);
       const allDay = Boolean(input.allDay) || clampedDuration >= ALL_DAY_DURATION_THRESHOLD_MINUTES;
       const startHour = allDay ? 0 : clampHour(input.startHour);
@@ -359,10 +381,10 @@ export function useNoteAiOrchestrator({
         createdAt: now,
         updatedAt: now,
       };
-      const existing = readStoredWorkspaceEvents(userId);
-      writeStoredWorkspaceEvents(userId, sortEventsChronologically([...existing, nextEvent]));
+      const existing = readStoredWorkspaceEvents(targetUserId);
+      writeStoredWorkspaceEvents(targetUserId, sortEventsChronologically([...existing, nextEvent]));
 
-      if (isAuthenticated && user?.id === userId && apiClient) {
+      if (isAuthenticated && user?.id === targetUserId && apiClient) {
         const start = new Date(
           validDate.getFullYear(),
           validDate.getMonth(),
@@ -383,19 +405,72 @@ export function useNoteAiOrchestrator({
               0,
             )
           : new Date(start.getTime() + durationMinutes * 60_000);
-        void apiClient.calendar
-          .createEvent({
-            id: nextEvent.id,
-            title: nextEvent.title,
-            description: nextEvent.notes ?? null,
-            startAt: start.toISOString(),
-            endAt: end.toISOString(),
-            allDay,
-            timezone: resolveLocalTimezone(),
-            location: nextEvent.location ?? null,
-            status: 'confirmed',
-          })
-          .catch(() => undefined);
+        const payload: CreateCalendarEventInput = {
+          id: nextEvent.id,
+          title: nextEvent.title,
+          description: nextEvent.notes ?? null,
+          startAt: start.toISOString(),
+          endAt: end.toISOString(),
+          allDay,
+          timezone: resolveLocalTimezone(),
+          location: nextEvent.location ?? null,
+          status: 'confirmed',
+        };
+        if (
+          isBrowserOffline() ||
+          hasPendingOfflineEntityDelete(targetUserId, 'event', nextEvent.id)
+        ) {
+          enqueueOfflineEntityMutation(targetUserId, {
+            domain: 'event',
+            op: 'create',
+            entityId: nextEvent.id,
+            payload,
+            clientUpdatedAt: nextEvent.updatedAt,
+          });
+        } else {
+          void apiClient.calendar
+            .createEvent(payload)
+            .then((created) => {
+              if (deletedAiEventIdsRef.current.has(nextEvent.id)) {
+                void apiClient.calendar.deleteEvent(created.id).catch((error) => {
+                  if (isRetryableEntityError(error)) {
+                    enqueueOfflineEntityMutation(targetUserId, {
+                      domain: 'event',
+                      op: 'delete',
+                      entityId: created.id,
+                    });
+                  }
+                });
+                return;
+              }
+              if (created.id !== nextEvent.id) {
+                aiEventIdAliasRef.current.set(nextEvent.id, created.id);
+                const latest = readStoredWorkspaceEvents(targetUserId);
+                if (latest.some((item) => item.id === nextEvent.id)) {
+                  writeStoredWorkspaceEvents(
+                    targetUserId,
+                    latest.map((item) =>
+                      item.id === nextEvent.id ? { ...item, id: created.id } : item,
+                    ),
+                  );
+                }
+              }
+            })
+            .catch((error) => {
+              if (
+                isRetryableEntityError(error) &&
+                !deletedAiEventIdsRef.current.has(nextEvent.id)
+              ) {
+                enqueueOfflineEntityMutation(targetUserId, {
+                  domain: 'event',
+                  op: 'create',
+                  entityId: nextEvent.id,
+                  payload,
+                  clientUpdatedAt: nextEvent.updatedAt,
+                });
+              }
+            });
+        }
       }
 
       return nextEvent;
@@ -405,13 +480,33 @@ export function useNoteAiOrchestrator({
 
   const deleteEvent = useCallback(
     (eventId: string) => {
-      const existing = readStoredWorkspaceEvents(userId);
+      const targetUserId = userId;
+      const remoteId = aiEventIdAliasRef.current.get(eventId) ?? eventId;
+      deletedAiEventIdsRef.current.add(eventId);
+      deletedAiEventIdsRef.current.add(remoteId);
+      const existing = readStoredWorkspaceEvents(targetUserId);
       writeStoredWorkspaceEvents(
-        userId,
-        existing.filter((item) => item.id !== eventId),
+        targetUserId,
+        existing.filter((item) => item.id !== eventId && item.id !== remoteId),
       );
-      if (isAuthenticated && user?.id === userId && apiClient) {
-        void apiClient.calendar.deleteEvent(eventId).catch(() => undefined);
+      if (isAuthenticated && user?.id === targetUserId && apiClient) {
+        if (isBrowserOffline() || hasPendingOfflineEntityCreate(targetUserId, 'event', remoteId)) {
+          enqueueOfflineEntityMutation(targetUserId, {
+            domain: 'event',
+            op: 'delete',
+            entityId: remoteId,
+          });
+          return;
+        }
+        void apiClient.calendar.deleteEvent(remoteId).catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueOfflineEntityMutation(targetUserId, {
+              domain: 'event',
+              op: 'delete',
+              entityId: remoteId,
+            });
+          }
+        });
       }
     },
     [apiClient, isAuthenticated, user?.id, userId],
@@ -601,6 +696,12 @@ export function useNoteAiOrchestrator({
           ) {
             return;
           }
+        }
+
+        const { extractProposalsForNote } = await loadAiExtractionEngine();
+
+        if (!mountedRef.current || extractionSeqRef.current !== seq || controller.signal.aborted) {
+          return;
         }
 
         const result = await extractProposalsForNote({
@@ -973,6 +1074,9 @@ export function useNoteAiOrchestrator({
       return undefined;
     }
 
+    if (enabled && activeNoteAiEnabled) {
+      void loadAiExtractionEngine();
+    }
     if (lastAnalyzedFingerprintByNoteRef.current.get(activeNoteId) === fingerprint) {
       return undefined;
     }
@@ -1044,6 +1148,10 @@ export function useNoteAiOrchestrator({
           if (controller.signal.aborted || !mountedRef.current) {
             return;
           }
+        }
+        const { runNoteFeedbackForNote } = await loadAiExtractionEngine();
+        if (controller.signal.aborted || !mountedRef.current) {
+          return;
         }
         const result = await runNoteFeedbackForNote({
           note: { id: activeNote.id, title: activeNote.title, body: activeNote.body },

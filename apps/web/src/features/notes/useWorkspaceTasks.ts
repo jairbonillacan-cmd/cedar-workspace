@@ -10,6 +10,21 @@ import type { BadgeTone } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  type OfflineEntityQueueEntry,
+  type PendingOfflineOpSets,
+  buildSubtaskCreateKey,
+  enqueueOfflineEntityMutation,
+  extractPendingOfflineOpSets,
+  getPendingEntitySets,
+  hasPendingOfflineEntityMutations,
+  isBrowserOffline,
+  isRetryableEntityError,
+  readOfflineEntityQueue,
+  replayOfflineEntityQueue,
+} from '../../lib/offline-entity-queue';
 
 export type WorkspaceTaskStatus = 'pending' | 'in_progress' | 'done';
 export type WorkspaceTaskPriority = 'high' | 'medium' | 'low';
@@ -625,6 +640,23 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   const subtaskIdAliasRef = useRef<Map<string, string>>(new Map());
   const deletedTaskIdsRef = useRef<Set<string>>(new Set());
   const taskVersionsRef = useRef<Map<string, number>>(new Map());
+  const pendingOfflineOpsRef = useRef<PendingOfflineOpSets | null>(null);
+  if (pendingOfflineOpsRef.current === null) {
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'task',
+    );
+  }
+
+  const enqueueTaskMutation = useCallback(
+    (targetUserId: string, input: Parameters<typeof enqueueOfflineEntityMutation>[1]): void => {
+      const nextEntries = enqueueOfflineEntityMutation(targetUserId, input);
+      if (activeUserIdRef.current === targetUserId) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(nextEntries, 'task');
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -642,6 +674,10 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     subtaskIdAliasRef.current.clear();
     deletedTaskIdsRef.current.clear();
     taskVersionsRef.current.clear();
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'task',
+    );
     const hydrated = readStoredWorkspaceTasks(userId);
     tasksCacheRef.current.set(userId, hydrated);
     setAllTasks(hydrated);
@@ -651,11 +687,32 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     if (typeof window === 'undefined') {
       return;
     }
+    const queueStorageKey = `${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${userId}`;
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
         const next = readStoredWorkspaceTasks(userId);
         tasksCacheRef.current.set(userId, next);
         setAllTasks(next);
+      }
+      if (event.key === null || event.key === queueStorageKey) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+          readOfflineEntityQueue(userId),
+          'task',
+        );
+      }
+    };
+    const handleQueueSync = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly entries?: readonly OfflineEntityQueueEntry[];
+        }>
+      ).detail;
+      if (!detail?.key || detail.key === queueStorageKey) {
+        const entries = Array.isArray(detail?.entries)
+          ? detail.entries
+          : readOfflineEntityQueue(userId);
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(entries, 'task');
       }
     };
     const handleInternalSync = (event: Event) => {
@@ -680,9 +737,11 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
 
     window.addEventListener('storage', handleStorage);
     window.addEventListener(TASKS_SYNC_EVENT, handleInternalSync);
+    window.addEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     return () => {
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener(TASKS_SYNC_EVENT, handleInternalSync);
+      window.removeEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     };
   }, [storageKey, userId]);
 
@@ -718,6 +777,113 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       const requestEpoch = mutationEpochRef.current;
 
       try {
+        if (!isBrowserOffline() && hasPendingOfflineEntityMutations(targetUserId, 'task')) {
+          await replayOfflineEntityQueue({
+            userId: targetUserId,
+            domain: 'task',
+            apiClient,
+            idAliasMap: taskIdAliasRef.current,
+            subtaskIdAliasMap: subtaskIdAliasRef.current,
+            onEntityIdRemapped: (localId, remoteId) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              taskIdAliasRef.current.set(localId, remoteId);
+              if (deletedTaskIdsRef.current.has(localId)) {
+                deletedTaskIdsRef.current.add(remoteId);
+              }
+              commitTasksForUser(targetUserId, (previous) =>
+                previous.map((item) => (item.id === localId ? { ...item, id: remoteId } : item)),
+              );
+            },
+            onSubtaskIdRemapped: (taskId, localSubtaskId, remoteSubtaskId) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              subtaskIdAliasRef.current.set(localSubtaskId, remoteSubtaskId);
+              commitTasksForUser(targetUserId, (previous) =>
+                previous.map((task) => {
+                  if (task.id !== taskId && taskIdAliasRef.current.get(task.id) !== taskId) {
+                    return task;
+                  }
+                  return {
+                    ...task,
+                    subtasks: task.subtasks.map((sub) =>
+                      sub.id === localSubtaskId ? { ...sub, id: remoteSubtaskId } : sub,
+                    ),
+                  };
+                }),
+              );
+            },
+            onTaskReconciled: (localId, serverTask, meta) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              taskVersionsRef.current.set(serverTask.id, serverTask.version);
+              if (serverTask.id !== localId) {
+                taskIdAliasRef.current.set(localId, serverTask.id);
+              }
+              commitTasksForUser(targetUserId, (previous) =>
+                previous.map((item) => {
+                  if (item.id !== localId && item.id !== serverTask.id) {
+                    return item;
+                  }
+                  if (meta.clientUpdatedAt && item.updatedAt !== meta.clientUpdatedAt) {
+                    const reconciledSubtasks = item.subtasks.map((sub) => {
+                      const aliasedId = subtaskIdAliasRef.current.get(sub.id);
+                      return aliasedId ? { ...sub, id: aliasedId } : sub;
+                    });
+                    return { ...item, id: serverTask.id, subtasks: reconciledSubtasks };
+                  }
+                  const mapped = mapApiTaskToWorkspace(serverTask, item);
+                  return {
+                    ...mapped,
+                    dueLabel:
+                      mapped.dueLabel === null && item.dueLabel ? item.dueLabel : mapped.dueLabel,
+                    dueTime:
+                      mapped.dueTime === null && item.dueTime ? item.dueTime : mapped.dueTime,
+                  };
+                }),
+              );
+            },
+            onSubtaskReconciled: (taskId, localSubtaskId, serverSubtask) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              if (serverSubtask.id !== localSubtaskId) {
+                subtaskIdAliasRef.current.set(localSubtaskId, serverSubtask.id);
+              }
+              commitTasksForUser(targetUserId, (previous) =>
+                previous.map((task) => {
+                  if (task.id !== taskId && taskIdAliasRef.current.get(task.id) !== taskId) {
+                    return task;
+                  }
+                  return {
+                    ...task,
+                    subtasks: task.subtasks.map((sub) =>
+                      sub.id === localSubtaskId
+                        ? { ...sub, id: serverSubtask.id, title: serverSubtask.title }
+                        : sub,
+                    ),
+                  };
+                }),
+              );
+            },
+          });
+
+          if (
+            isCancelled?.() ||
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          if (mutationEpochRef.current !== requestEpoch) {
+            return;
+          }
+        }
+
         const collectedTasks: ApiTask[] = [];
         const seenCursors = new Set<string>();
         let cursor: string | undefined;
@@ -753,16 +919,38 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           cursor = nextCursor;
         }
 
-        const localById = new Map(
-          readStoredWorkspaceTasks(targetUserId).map((item) => [item.id, item] as const),
+        const localTasks =
+          tasksCacheRef.current.get(targetUserId) ?? readStoredWorkspaceTasks(targetUserId);
+        const localById = new Map(localTasks.map((item) => [item.id, item] as const));
+        const { dirtyIds, deletedIds } = getPendingEntitySets(targetUserId, 'task');
+
+        const seenServerIds = new Set<string>();
+        const mapped: WorkspaceTaskItem[] = [];
+        for (const task of collectedTasks) {
+          if (task.deletedAt !== null || deletedIds.has(task.id)) {
+            continue;
+          }
+          taskVersionsRef.current.set(task.id, task.version);
+          seenServerIds.add(task.id);
+          const existingLocal = localById.get(task.id);
+          if (
+            existingLocal &&
+            (dirtyIds.has(task.id) || pendingPatchTimersRef.current.has(task.id))
+          ) {
+            mapped.push(existingLocal);
+          } else {
+            mapped.push(mapApiTaskToWorkspace(task, existingLocal));
+          }
+        }
+
+        const unsyncedLocalCreates = localTasks.filter(
+          (localTask) =>
+            !seenServerIds.has(localTask.id) &&
+            !deletedIds.has(localTask.id) &&
+            (dirtyIds.has(localTask.id) || pendingPatchTimersRef.current.has(localTask.id)),
         );
-        const mapped = collectedTasks
-          .filter((task) => task.deletedAt === null)
-          .map((task) => {
-            taskVersionsRef.current.set(task.id, task.version);
-            return mapApiTaskToWorkspace(task, localById.get(task.id));
-          });
-        const deduped = dedupeTasks(mapped);
+
+        const deduped = dedupeTasks([...unsyncedLocalCreates, ...mapped]);
         tasksCacheRef.current.set(targetUserId, deduped);
         setAllTasks(deduped);
         writeStoredWorkspaceTasks(targetUserId, deduped, instanceIdRef.current);
@@ -770,7 +958,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         // Keep optimistic/cached local tasks intact when offline or unreachable.
       }
     },
-    [apiClient, userId],
+    [apiClient, commitTasksForUser, userId],
   );
 
   useEffect(() => {
@@ -808,6 +996,35 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
     };
   }, [apiClient, hydrateFromServer]);
 
+  useEffect(() => {
+    if (!apiClient || typeof window === 'undefined') {
+      return;
+    }
+    const handleOnline = () => {
+      void hydrateFromServer();
+    };
+    const handleVisibilityChange = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        hasPendingOfflineEntityMutations(userId, 'task')
+      ) {
+        void hydrateFromServer();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [apiClient, hydrateFromServer, userId]);
+
   const tasks = useMemo(() => allTasks.filter((task) => !task.archived), [allTasks]);
   const archivedTasks = useMemo(
     () => allTasks.filter((task) => Boolean(task.archived)),
@@ -820,6 +1037,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         return;
       }
       const payload = buildCreateTaskPayload(optimisticTask);
+      const localSubtaskIds = optimisticTask.subtasks.map((sub) => sub.id);
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.deleteIds.has(optimisticTask.id)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'create',
+          entityId: optimisticTask.id,
+          payload,
+          ...(localSubtaskIds.length > 0 ? { localSubtaskIds } : {}),
+          clientUpdatedAt: optimisticTask.updatedAt,
+        });
+        return;
+      }
       void apiClient.tasks
         .create(payload)
         .then((created) => {
@@ -833,7 +1062,15 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           taskVersionsRef.current.set(created.id, created.version);
 
           if (deletedTaskIdsRef.current.has(optimisticTask.id)) {
-            void apiClient.tasks.delete(created.id).catch(() => undefined);
+            void apiClient.tasks.delete(created.id).catch((error) => {
+              if (isRetryableEntityError(error)) {
+                enqueueTaskMutation(targetUserId, {
+                  domain: 'task',
+                  op: 'delete',
+                  entityId: created.id,
+                });
+              }
+            });
             return;
           }
 
@@ -888,11 +1125,20 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             return previous.map((item) => (item.id === existing.id ? reconciled : item));
           });
         })
-        .catch(() => {
-          // Retain optimistic local task when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error) && !deletedTaskIdsRef.current.has(optimisticTask.id)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'create',
+              entityId: optimisticTask.id,
+              payload,
+              ...(localSubtaskIds.length > 0 ? { localSubtaskIds } : {}),
+              clientUpdatedAt: optimisticTask.updatedAt,
+            });
+          }
         });
     },
-    [apiClient, commitTasksForUser],
+    [apiClient, commitTasksForUser, enqueueTaskMutation],
   );
 
   const addTask = useCallback(
@@ -999,6 +1245,15 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
       const { targetUserId, apiPatch, clientUpdatedAt } = pending;
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'update',
+          entityId: remoteId,
+          patch: apiPatch,
+        });
+        return;
+      }
       void apiClient.tasks
         .update(remoteId, apiPatch)
         .then((serverTask) => {
@@ -1022,11 +1277,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             }),
           );
         })
-        .catch(() => {
-          // Keep optimistic local update when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'update',
+              entityId: remoteId,
+              patch: apiPatch,
+            });
+          }
         });
     },
-    [apiClient, commitTasksForUser],
+    [apiClient, commitTasksForUser, enqueueTaskMutation],
   );
 
   useEffect(() => {
@@ -1145,6 +1407,15 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
 
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'update',
+          entityId: remoteId,
+          patch: mergedPatch,
+        });
+        return;
+      }
       void apiClient.tasks
         .update(remoteId, mergedPatch)
         .then((serverTask) => {
@@ -1169,11 +1440,25 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             }),
           );
         })
-        .catch(() => {
-          // Keep optimistic local update when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'update',
+              entityId: remoteId,
+              patch: mergedPatch,
+            });
+          }
         });
     },
-    [apiClient, commitTasks, commitTasksForUser, flushPendingTaskPatch, userId],
+    [
+      apiClient,
+      commitTasks,
+      commitTasksForUser,
+      enqueueTaskMutation,
+      flushPendingTaskPatch,
+      userId,
+    ],
   );
 
   const toggleTaskDone = useCallback(
@@ -1204,12 +1489,22 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
 
       const resolvedStatus: WorkspaceTaskStatus = nextStatus;
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      const apiPatch: UpdateTaskPatch = {
+        status: mapWorkspaceStatusToApi(resolvedStatus),
+        completedAt: resolvedStatus === 'done' ? now : null,
+        clientUpdatedAt: now,
+      };
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'update',
+          entityId: remoteId,
+          patch: apiPatch,
+        });
+        return;
+      }
       void apiClient.tasks
-        .update(remoteId, {
-          status: mapWorkspaceStatusToApi(resolvedStatus),
-          completedAt: resolvedStatus === 'done' ? now : null,
-          clientUpdatedAt: now,
-        })
+        .update(remoteId, apiPatch)
         .then((serverTask) => {
           if (
             !mountedRef.current ||
@@ -1220,11 +1515,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           }
           taskVersionsRef.current.set(serverTask.id, serverTask.version);
         })
-        .catch(() => {
-          // Keep optimistic local toggle when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'update',
+              entityId: remoteId,
+              patch: apiPatch,
+            });
+          }
         });
     },
-    [apiClient, commitTasks, userId],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   const updateTaskStatus = useCallback(
@@ -1249,12 +1551,22 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
 
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      const apiPatch: UpdateTaskPatch = {
+        status: mapWorkspaceStatusToApi(status),
+        completedAt: status === 'done' ? now : null,
+        clientUpdatedAt: now,
+      };
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'update',
+          entityId: remoteId,
+          patch: apiPatch,
+        });
+        return;
+      }
       void apiClient.tasks
-        .update(remoteId, {
-          status: mapWorkspaceStatusToApi(status),
-          completedAt: status === 'done' ? now : null,
-          clientUpdatedAt: now,
-        })
+        .update(remoteId, apiPatch)
         .then((serverTask) => {
           if (
             !mountedRef.current ||
@@ -1265,11 +1577,18 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
           }
           taskVersionsRef.current.set(serverTask.id, serverTask.version);
         })
-        .catch(() => {
-          // Keep optimistic local status when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'update',
+              entityId: remoteId,
+              patch: apiPatch,
+            });
+          }
         });
     },
-    [apiClient, commitTasks, userId],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   const archiveTask = useCallback(
@@ -1289,6 +1608,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
   const toggleSubtask = useCallback(
     (taskId: string, subtaskId: string) => {
       const now = new Date().toISOString();
+      const targetUserId = userId;
       let nextCompleted: boolean | null = null;
 
       mutationEpochRef.current += 1;
@@ -1316,15 +1636,39 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         return;
       }
 
+      const resolvedCompleted: boolean = nextCompleted;
       const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
       const remoteSubtaskId = subtaskIdAliasRef.current.get(subtaskId) ?? subtaskId;
-      void apiClient.tasks
-        .updateSubtask(remoteTaskId, remoteSubtaskId, { completed: nextCompleted })
-        .catch(() => {
-          // Keep optimistic local subtask toggle when offline.
+      const patch = { completed: resolvedCompleted };
+      if (
+        isBrowserOffline() ||
+        pendingOfflineOpsRef.current?.createIds.has(remoteTaskId) ||
+        pendingOfflineOpsRef.current?.subtaskCreateKeys.has(
+          buildSubtaskCreateKey(remoteTaskId, remoteSubtaskId),
+        )
+      ) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'updateSubtask',
+          entityId: remoteTaskId,
+          subtaskId: remoteSubtaskId,
+          patch,
         });
+        return;
+      }
+      void apiClient.tasks.updateSubtask(remoteTaskId, remoteSubtaskId, patch).catch((error) => {
+        if (isRetryableEntityError(error)) {
+          enqueueTaskMutation(targetUserId, {
+            domain: 'task',
+            op: 'updateSubtask',
+            entityId: remoteTaskId,
+            subtaskId: remoteSubtaskId,
+            patch,
+          });
+        }
+      });
     },
-    [apiClient, commitTasks],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   const addSubtask = useCallback(
@@ -1361,8 +1705,19 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
 
       const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
+      const payload = { title: cleanTitle, completed: false };
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteTaskId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'addSubtask',
+          entityId: remoteTaskId,
+          subtaskId: optimisticSubId,
+          payload,
+        });
+        return;
+      }
       void apiClient.tasks
-        .addSubtask(remoteTaskId, { title: cleanTitle, completed: false })
+        .addSubtask(remoteTaskId, payload)
         .then((createdSub) => {
           if (
             !mountedRef.current ||
@@ -1390,11 +1745,19 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             }),
           );
         })
-        .catch(() => {
-          // Keep optimistic local subtask when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'addSubtask',
+              entityId: remoteTaskId,
+              subtaskId: optimisticSubId,
+              payload,
+            });
+          }
         });
     },
-    [apiClient, commitTasks, commitTasksForUser, userId],
+    [apiClient, commitTasks, commitTasksForUser, enqueueTaskMutation, userId],
   );
 
   const updateSubtask = useCallback(
@@ -1404,6 +1767,7 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         return;
       }
       const now = new Date().toISOString();
+      const targetUserId = userId;
       let matched = false;
 
       mutationEpochRef.current += 1;
@@ -1428,18 +1792,42 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       }
       const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
       const remoteSubtaskId = subtaskIdAliasRef.current.get(subtaskId) ?? subtaskId;
-      void apiClient.tasks
-        .updateSubtask(remoteTaskId, remoteSubtaskId, { title: cleanTitle })
-        .catch(() => {
-          // Keep optimistic local rename when offline.
+      const patch = { title: cleanTitle };
+      if (
+        isBrowserOffline() ||
+        pendingOfflineOpsRef.current?.createIds.has(remoteTaskId) ||
+        pendingOfflineOpsRef.current?.subtaskCreateKeys.has(
+          buildSubtaskCreateKey(remoteTaskId, remoteSubtaskId),
+        )
+      ) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'updateSubtask',
+          entityId: remoteTaskId,
+          subtaskId: remoteSubtaskId,
+          patch,
         });
+        return;
+      }
+      void apiClient.tasks.updateSubtask(remoteTaskId, remoteSubtaskId, patch).catch((error) => {
+        if (isRetryableEntityError(error)) {
+          enqueueTaskMutation(targetUserId, {
+            domain: 'task',
+            op: 'updateSubtask',
+            entityId: remoteTaskId,
+            subtaskId: remoteSubtaskId,
+            patch,
+          });
+        }
+      });
     },
-    [apiClient, commitTasks],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   const deleteSubtask = useCallback(
     (taskId: string, subtaskId: string) => {
       const now = new Date().toISOString();
+      const targetUserId = userId;
       let matched = false;
 
       mutationEpochRef.current += 1;
@@ -1462,7 +1850,24 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
       if (!apiClient || !matched) {
         return;
       }
+      const remoteTaskId = taskIdAliasRef.current.get(taskId) ?? taskId;
       const remoteSubtaskId = subtaskIdAliasRef.current.get(subtaskId) ?? subtaskId;
+      if (
+        isBrowserOffline() ||
+        pendingOfflineOpsRef.current?.createIds.has(remoteTaskId) ||
+        pendingOfflineOpsRef.current?.subtaskCreateKeys.has(
+          buildSubtaskCreateKey(remoteTaskId, remoteSubtaskId),
+        )
+      ) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'deleteSubtask',
+          entityId: remoteTaskId,
+          subtaskId: remoteSubtaskId,
+          clientUpdatedAt: now,
+        });
+        return;
+      }
       void apiClient.sync
         .push({
           mutations: [
@@ -1475,15 +1880,29 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
             },
           ],
         })
-        .catch(() => {
-          // Keep optimistic local deletion when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueTaskMutation(targetUserId, {
+              domain: 'task',
+              op: 'deleteSubtask',
+              entityId: remoteTaskId,
+              subtaskId: remoteSubtaskId,
+              clientUpdatedAt: now,
+            });
+          }
         });
     },
-    [apiClient, commitTasks],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   const deleteTask = useCallback(
     (taskId: string) => {
+      const targetUserId = userId;
+      const pendingTimer = pendingPatchTimersRef.current.get(taskId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer.timer);
+        pendingPatchTimersRef.current.delete(taskId);
+      }
       const remoteId = taskIdAliasRef.current.get(taskId) ?? taskId;
       deletedTaskIdsRef.current.add(taskId);
       deletedTaskIdsRef.current.add(remoteId);
@@ -1494,17 +1913,36 @@ export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
         return;
       }
 
-      void apiClient.tasks.delete(remoteId).catch(() => {
-        // Keep optimistic local deletion when offline.
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueTaskMutation(targetUserId, {
+          domain: 'task',
+          op: 'delete',
+          entityId: remoteId,
+        });
+        return;
+      }
+
+      void apiClient.tasks.delete(remoteId).catch((error) => {
+        if (isRetryableEntityError(error)) {
+          enqueueTaskMutation(targetUserId, {
+            domain: 'task',
+            op: 'delete',
+            entityId: remoteId,
+          });
+        }
       });
     },
-    [apiClient, commitTasks],
+    [apiClient, commitTasks, enqueueTaskMutation, userId],
   );
 
   /** Undo for deleteTask: puts the exact snapshot back (no-op if it already exists). */
   const reinsertTask = useCallback(
     (snapshot: WorkspaceTaskItem) => {
+      const remoteId = taskIdAliasRef.current.get(snapshot.id);
       deletedTaskIdsRef.current.delete(snapshot.id);
+      if (remoteId) {
+        deletedTaskIdsRef.current.delete(remoteId);
+      }
       let inserted = false;
 
       mutationEpochRef.current += 1;

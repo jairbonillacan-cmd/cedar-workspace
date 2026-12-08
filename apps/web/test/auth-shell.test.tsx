@@ -953,6 +953,116 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
       document.removeEventListener('keydown', onParentEscape);
     }
   });
+
+  it('toggles KeyboardShortcutsModal via ? while ignoring editable fields and other open dialogs', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      children: (
+        <AppShell>
+          <input aria-label="Campo de texto" type="text" />
+          <textarea aria-label="Área de texto" />
+          <div role="textbox" tabIndex={0} aria-label="Editor rico" contentEditable />
+        </AppShell>
+      ),
+    });
+
+    // Editable inputs ignore '?'
+    const textInput = screen.getByLabelText('Campo de texto');
+    textInput.focus();
+    fireEvent.keyDown(textInput, { key: '?', shiftKey: true });
+    expect(screen.queryByTestId('keyboard-shortcuts-modal')).not.toBeInTheDocument();
+
+    const textarea = screen.getByLabelText('Área de texto');
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: '?', shiftKey: true });
+    expect(screen.queryByTestId('keyboard-shortcuts-modal')).not.toBeInTheDocument();
+
+    const richEditor = screen.getByLabelText('Editor rico');
+    richEditor.focus();
+    fireEvent.keyDown(richEditor, { key: '?', shiftKey: true });
+    expect(screen.queryByTestId('keyboard-shortcuts-modal')).not.toBeInTheDocument();
+
+    // Blur editable field and press '?' -> opens modal
+    richEditor.blur();
+    fireEvent.keyDown(window, { key: '?', shiftKey: true });
+
+    const shortcutsDialog = await screen.findByRole('dialog', { name: 'Atajos de teclado' });
+    expect(within(shortcutsDialog).getByRole('heading', { name: 'Global' })).toBeInTheDocument();
+    expect(within(shortcutsDialog).getByRole('heading', { name: 'Notas' })).toBeInTheDocument();
+    expect(
+      within(shortcutsDialog).getByRole('heading', { name: 'Calendario' }),
+    ).toBeInTheDocument();
+    expect(within(shortcutsDialog).getByText('Buscar / Paleta de comandos')).toBeInTheDocument();
+    expect(within(shortcutsDialog).getByText('Nueva nota')).toBeInTheDocument();
+    expect(within(shortcutsDialog).getByText('Día / Semana / Agenda')).toBeInTheDocument();
+
+    // Pressing '?' again toggles the shortcuts modal closed
+    fireEvent.keyDown(window, { key: '?', shiftKey: true });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Atajos de teclado' })).not.toBeInTheDocument();
+    });
+
+    // When another dialog (CommandPalette) is open, '?' does not open shortcuts modal
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByRole('dialog', { name: 'Paleta de comandos y búsqueda rápida' });
+    fireEvent.keyDown(window, { key: '?', shiftKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Atajos de teclado' })).not.toBeInTheDocument();
+  });
+
+  it('opens KeyboardShortcutsModal from OptionsMenu and CommandPalette quick actions', async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(null);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      children: (
+        <AppShell>
+          <div>Contenido</div>
+        </AppShell>
+      ),
+    });
+
+    // 1. Open via OptionsMenu -> Atajos de teclado
+    const optionsButtons = screen.getAllByRole('button', { name: 'Opciones' });
+    fireEvent.click(optionsButtons[0] as HTMLElement);
+    const shortcutsMenuItem = await screen.findByRole('menuitem', { name: 'Atajos de teclado' });
+    fireEvent.click(shortcutsMenuItem);
+
+    const modalFromMenu = await screen.findByRole('dialog', { name: 'Atajos de teclado' });
+    expect(modalFromMenu).toBeInTheDocument();
+
+    // Close modal via close button
+    fireEvent.click(within(modalFromMenu).getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Atajos de teclado' })).not.toBeInTheDocument();
+    });
+
+    // 2. Open via CommandPalette -> Atajos de teclado
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const combobox = await screen.findByRole('combobox');
+    fireEvent.change(combobox, { target: { value: 'atajos' } });
+    const shortcutsOption = await screen.findByRole('option', { name: 'Atajos de teclado' });
+    fireEvent.click(shortcutsOption);
+
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Atajos de teclado' })).toBeInTheDocument();
+    });
+  });
 });
 
 describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and Preferences & AI', () => {

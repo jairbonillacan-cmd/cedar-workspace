@@ -7,9 +7,10 @@ import { createGoogleCalendarAdapter, decryptSecretToken } from '../../integrati
 import { requireAuth } from '../auth';
 import {
   AccountError,
+  type ExportAccountDataLimits,
   type RevokeCalendarTokenFn,
   deleteAccountCascade,
-  exportAccountData,
+  exportAccountDataWithMeta,
 } from './service';
 
 const DeleteAccountConfirmSchema = z.object({
@@ -19,6 +20,7 @@ const DeleteAccountConfirmSchema = z.object({
 export interface CreateAccountRoutesOptions {
   now?: () => Date;
   revokeCalendarToken?: RevokeCalendarTokenFn;
+  exportLimits?: ExportAccountDataLimits;
 }
 
 function errorResponse(
@@ -90,11 +92,15 @@ export function createAccountRoutes(options: CreateAccountRoutesOptions = {}): H
     }
 
     try {
-      const bundle = await exportAccountData(c.env, userId, {
+      const { bundle, truncated } = await exportAccountDataWithMeta(c.env, userId, {
         now: options.now,
+        limits: options.exportLimits,
       });
       c.header('Cache-Control', 'no-store');
       c.header('Content-Disposition', 'attachment; filename="cedar-export.json"');
+      if (truncated) {
+        c.header('X-Cedar-Export-Truncated', 'true');
+      }
       return c.json(bundle, 200);
     } catch (error) {
       return handleAccountError(c, error);

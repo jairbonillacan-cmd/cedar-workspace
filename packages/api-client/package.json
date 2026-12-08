@@ -2,8 +2,10 @@
   "name": "@cedar/api-client",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./lite": "./src/lite.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

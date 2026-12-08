@@ -1,18 +1,26 @@
-import {
-  ATTACHMENT_LIMITS,
-  ApiErrorCodeSchema,
-  type ConfirmAttachmentInput,
-  type Note,
-  NoteAiStatusSchema,
-  type NoteAttachment,
-  NoteAttachmentSchema,
-  NoteCaptureTypeSchema,
-  type PresignAttachmentInput,
-  type SyncHintEvent,
-  type SyncMutation,
-  type SyncPullChange,
-  type SyncPushRequest,
+import type {
+  ApiErrorCode,
+  AttachmentKind,
+  AttachmentUploadStatus,
+  ConfirmAttachmentInput,
+  Note,
+  NoteAiStatus,
+  NoteAttachment,
+  NoteCaptureType,
+  PresignAttachmentInput,
+  SyncHintEvent,
+  SyncMutation,
+  SyncPullChange,
+  SyncPushRequest,
 } from '@cedar/domain';
+import {
+  API_ERROR_CODES,
+  ATTACHMENT_KINDS,
+  ATTACHMENT_LIMITS,
+  ATTACHMENT_UPLOAD_STATUSES,
+  NOTE_AI_STATUSES,
+  NOTE_CAPTURE_TYPES,
+} from '@cedar/domain/constants';
 import { type ExtractedSyncError, OfflineAttachmentLimitError, extractSyncError } from './errors';
 import type {
   CreateSyncEngineOptions,
@@ -215,6 +223,144 @@ function readTagSlugs(
   return tags;
 }
 
+const NOTE_CAPTURE_TYPE_SET: ReadonlySet<string> = new Set(NOTE_CAPTURE_TYPES);
+const NOTE_AI_STATUS_SET: ReadonlySet<string> = new Set(NOTE_AI_STATUSES);
+const API_ERROR_CODE_SET: ReadonlySet<string> = new Set(API_ERROR_CODES);
+const ATTACHMENT_KIND_SET: ReadonlySet<string> = new Set(ATTACHMENT_KINDS);
+const ATTACHMENT_UPLOAD_STATUS_SET: ReadonlySet<string> = new Set(ATTACHMENT_UPLOAD_STATUSES);
+
+const ISO_DATETIME_WITH_OFFSET_REGEX =
+  /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d|[+-](?:[01]\d|2[0-3]))$/;
+
+function isNoteCaptureType(value: unknown): value is NoteCaptureType {
+  return typeof value === 'string' && NOTE_CAPTURE_TYPE_SET.has(value);
+}
+
+function isNoteAiStatus(value: unknown): value is NoteAiStatus {
+  return typeof value === 'string' && NOTE_AI_STATUS_SET.has(value);
+}
+
+function isApiErrorCode(value: unknown): value is ApiErrorCode {
+  return typeof value === 'string' && API_ERROR_CODE_SET.has(value);
+}
+
+function isAttachmentKind(value: unknown): value is AttachmentKind {
+  return typeof value === 'string' && ATTACHMENT_KIND_SET.has(value);
+}
+
+function isAttachmentUploadStatus(value: unknown): value is AttachmentUploadStatus {
+  return typeof value === 'string' && ATTACHMENT_UPLOAD_STATUS_SET.has(value);
+}
+
+function isIsoDateTimeWithOffset(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const match = ISO_DATETIME_WITH_OFFSET_REGEX.exec(value);
+  if (match === null) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+function parseTrimmedString(value: unknown, min: number, max: number): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < min || trimmed.length > max) {
+    return null;
+  }
+  return trimmed;
+}
+
+function isNullablePositiveInt(value: unknown, max?: number): value is number | null {
+  if (value === null) {
+    return true;
+  }
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    (max === undefined || value <= max)
+  );
+}
+
+function isNullableNonNegativeInt(value: unknown, max?: number): value is number | null {
+  if (value === null) {
+    return true;
+  }
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    (max === undefined || value <= max)
+  );
+}
+
+function parseNoteAttachment(value: unknown): NoteAttachment | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const id = parseTrimmedString(record.id, 1, 128);
+  const noteId = parseTrimmedString(record.noteId, 1, 128);
+  const userId = parseTrimmedString(record.userId, 1, 128);
+  const mimeType = parseTrimmedString(record.mimeType, 1, 128);
+  const fileName = parseTrimmedString(record.fileName, 1, 255);
+
+  if (
+    id === null ||
+    noteId === null ||
+    userId === null ||
+    mimeType === null ||
+    fileName === null ||
+    !isAttachmentKind(record.kind) ||
+    typeof record.sizeBytes !== 'number' ||
+    !Number.isInteger(record.sizeBytes) ||
+    record.sizeBytes <= 0 ||
+    typeof record.r2Key !== 'string' ||
+    record.r2Key.length < 1 ||
+    !isAttachmentUploadStatus(record.uploadStatus) ||
+    !isNullableNonNegativeInt(record.durationSeconds, ATTACHMENT_LIMITS.MAX_VOICE_SECONDS) ||
+    !isNullablePositiveInt(record.widthPx) ||
+    !isNullablePositiveInt(record.heightPx) ||
+    !isNullablePositiveInt(record.pageCount, ATTACHMENT_LIMITS.MAX_PDF_PAGES) ||
+    (record.extractedText !== null && typeof record.extractedText !== 'string') ||
+    !isIsoDateTimeWithOffset(record.createdAt) ||
+    !isIsoDateTimeWithOffset(record.updatedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    noteId,
+    userId,
+    kind: record.kind,
+    mimeType,
+    fileName,
+    sizeBytes: record.sizeBytes,
+    r2Key: record.r2Key,
+    uploadStatus: record.uploadStatus,
+    durationSeconds: record.durationSeconds,
+    widthPx: record.widthPx,
+    heightPx: record.heightPx,
+    pageCount: record.pageCount,
+    extractedText: record.extractedText,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
 function readAttachments(
   data: Record<string, unknown> | null,
   fallback: NoteAttachment[] | undefined,
@@ -228,9 +374,9 @@ function readAttachments(
   }
   const parsed: NoteAttachment[] = [];
   for (const item of raw) {
-    const result = NoteAttachmentSchema.safeParse(item);
-    if (result.success) {
-      parsed.push(result.data);
+    const attachment = parseNoteAttachment(item);
+    if (attachment !== null) {
+      parsed.push(attachment);
     }
   }
   return parsed;
@@ -280,27 +426,22 @@ function sanitizePullChangeForPendingAttachmentDeletes(
 function materializeNoteFromPullChange(change: SyncPullChange, localNote: Note | null): Note {
   const data = change.data;
 
-  const parsedCaptureType =
-    data !== null && 'captureType' in data
-      ? NoteCaptureTypeSchema.safeParse(data.captureType)
-      : null;
-  const captureType = parsedCaptureType?.success
-    ? parsedCaptureType.data
-    : (localNote?.captureType ?? 'text');
+  const captureType =
+    data !== null && 'captureType' in data && isNoteCaptureType(data.captureType)
+      ? data.captureType
+      : (localNote?.captureType ?? 'text');
 
-  const parsedAiStatus =
-    data !== null && 'aiStatus' in data ? NoteAiStatusSchema.safeParse(data.aiStatus) : null;
-  const aiStatus = parsedAiStatus?.success ? parsedAiStatus.data : (localNote?.aiStatus ?? 'none');
+  const aiStatus =
+    data !== null && 'aiStatus' in data && isNoteAiStatus(data.aiStatus)
+      ? data.aiStatus
+      : (localNote?.aiStatus ?? 'none');
 
   let aiErrorCode = localNote?.aiErrorCode ?? null;
   if (data !== null && 'aiErrorCode' in data) {
     if (data.aiErrorCode === null) {
       aiErrorCode = null;
-    } else {
-      const parsedErrorCode = ApiErrorCodeSchema.safeParse(data.aiErrorCode);
-      if (parsedErrorCode.success) {
-        aiErrorCode = parsedErrorCode.data;
-      }
+    } else if (isApiErrorCode(data.aiErrorCode)) {
+      aiErrorCode = data.aiErrorCode;
     }
   }
 

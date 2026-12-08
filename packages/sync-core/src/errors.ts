@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS } from '@cedar/domain';
+import { ATTACHMENT_LIMITS } from '@cedar/domain/constants';
 
 export const OFFLINE_ATTACHMENT_LIMIT_ERROR_CODE = 'OFFLINE_ATTACHMENT_LIMIT_EXCEEDED' as const;
 

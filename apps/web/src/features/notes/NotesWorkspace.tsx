@@ -28,6 +28,7 @@ import type { TaskDetailModalProps } from './TaskDetailModal';
 import { TasksSidePanel } from './TasksSidePanel';
 import { type AiSyncMode, writeAiSyncMode } from './aiNoteScheduler';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
+import { createNoteQuoteHoverStore } from './noteQuoteHoverStore';
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
 import { useNoteAiOrchestrator } from './useNoteAiOrchestrator';
 import {
@@ -181,8 +182,7 @@ export function NotesWorkspace({
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [taskModalMounted, setTaskModalMounted] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
-  const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
-  const [hoveredLinkedTaskId, setHoveredLinkedTaskId] = useState<string | null>(null);
+  const [quoteHoverStore] = useState(createNoteQuoteHoverStore);
   const [aiSyncMode, setAiSyncMode] = useState<AiSyncMode>(defaultAiSyncMode);
   const [blurFlushSignal, setBlurFlushSignal] = useState(0);
   const restoreTasksSheetOnDetailCloseRef = useRef(false);
@@ -224,16 +224,6 @@ export function NotesWorkspace({
     writeAiSyncMode(nextMode);
   }, []);
 
-  const handleHoverLinkedItemFromEditor = useCallback((item: LinkedSourceQuoteItem | null) => {
-    if (!item) {
-      setHoveredLinkedTaskId(null);
-      setHighlightedQuote(null);
-      return;
-    }
-    setHoveredLinkedTaskId(item.kind === 'task' ? item.id : null);
-    setHighlightedQuote(item.sourceQuote);
-  }, []);
-
   const handleClickLinkedItemFromEditor = useCallback(
     (item: LinkedSourceQuoteItem) => {
       if (item.kind === 'task') {
@@ -273,14 +263,6 @@ export function NotesWorkspace({
     }
     restoreTasksSheetOnDetailCloseRef.current = false;
   }, [isCompactWorkspace]);
-
-  const handleHoverLinkedTaskFromPanel = useCallback(
-    (taskId: string | null, quote: string | null) => {
-      setHoveredLinkedTaskId(taskId);
-      setHighlightedQuote(quote);
-    },
-    [],
-  );
 
   const handleEditorBlur = useCallback(() => {
     setBlurFlushSignal((count) => count + 1);
@@ -357,10 +339,9 @@ export function NotesWorkspace({
   // Clear hovered quote highlight when switching notes
   useEffect(() => {
     if (activeNoteId === null || activeNoteId.length >= 0) {
-      setHighlightedQuote(null);
-      setHoveredLinkedTaskId(null);
+      quoteHoverStore.clear();
     }
-  }, [activeNoteId]);
+  }, [activeNoteId, quoteHoverStore]);
 
   const handleCreateNote = useCallback(
     (options?: CreateNoteOptions) => {
@@ -796,9 +777,7 @@ export function NotesWorkspace({
       hideHeading={isCompactWorkspace}
       aiSyncMode={aiSyncMode}
       onAiSyncModeChange={handleAiSyncModeChange}
-      hoveredLinkedTaskId={hoveredLinkedTaskId}
-      onHoverSourceQuote={setHighlightedQuote}
-      onHoverLinkedTask={handleHoverLinkedTaskFromPanel}
+      quoteHoverStore={quoteHoverStore}
       onInspectTask={handleInspectTaskFromPanel}
       onNotify={handleWorkspaceNotice}
     />
@@ -821,8 +800,7 @@ export function NotesWorkspace({
             isAiAnalyzing={noteAi.isAnalyzing}
             isInitialLoading={workspace.isInitialLoading}
             focusSignal={focusSignal}
-            highlightedQuote={highlightedQuote}
-            highlightedTaskId={hoveredLinkedTaskId}
+            quoteHoverStore={quoteHoverStore}
             linkedQuoteItems={noteAi.linkedQuoteItems}
             isSubmittingCaretFeedback={noteAi.isSubmittingCaretFeedback}
             notesSwitcher={notesSwitcher}
@@ -833,7 +811,6 @@ export function NotesWorkspace({
             onFlushNoteSave={workspace.flushNoteSave}
             onSyncNow={workspace.syncNow}
             onEditorBlur={handleEditorBlur}
-            onHoverLinkedItem={handleHoverLinkedItemFromEditor}
             onClickLinkedItem={handleClickLinkedItemFromEditor}
             onSubmitCaretFeedback={noteAi.handleNoteFeedbackInstruction}
             onTogglePinNote={handleTogglePinNote}

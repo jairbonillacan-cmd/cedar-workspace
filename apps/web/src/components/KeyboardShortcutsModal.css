@@ -1,0 +1,132 @@
+@layer components {
+  .cedar-shortcuts-modal {
+    --cedar-shortcuts-row-gap: var(--space-3);
+  }
+
+  .cedar-shortcuts-modal__sections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .cedar-shortcuts-modal__section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .cedar-shortcuts-modal__section-title {
+    margin: 0;
+    padding-inline: var(--space-1);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    letter-spacing: var(--tracking-normal);
+    color: var(--text-muted);
+  }
+
+  .cedar-shortcuts-modal__list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-radius: var(--radius-input, 1rem);
+    background-color: var(--bg-surface-low);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .cedar-shortcuts-modal__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--cedar-shortcuts-row-gap);
+    min-block-size: 2.625rem;
+    padding: var(--space-2) var(--space-4);
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+
+  .cedar-shortcuts-modal__row + .cedar-shortcuts-modal__row {
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .cedar-shortcuts-modal__label {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--font-weight-regular);
+    color: var(--text-primary);
+  }
+
+  .cedar-shortcuts-modal__keys {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cedar-shortcuts-modal__kbd {
+    color: var(--text-primary);
+  }
+
+  .cedar-shortcuts-modal .cedar-modal-footer {
+    justify-content: flex-start;
+    padding-block: var(--space-3);
+    background-color: var(--bg-surface-low);
+  }
+
+  .cedar-shortcuts-modal__footer-hint {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-muted);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .cedar-shortcuts-modal__row:hover {
+      background-color: color-mix(in srgb, var(--bg-surface-hover) 52%, transparent);
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .cedar-shortcuts-modal__row {
+      padding: var(--space-2) var(--space-3);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .cedar-shortcuts-modal__list {
+      border-color: CanvasText;
+    }
+
+    .cedar-shortcuts-modal__row + .cedar-shortcuts-modal__row {
+      border-block-start-color: CanvasText;
+    }
+
+    .cedar-shortcuts-modal .cedar-kbd {
+      border-color: CanvasText;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cedar-shortcuts-modal__row {
+    transition: none;
+  }
+}
+
+[data-reduce-motion="true"] .cedar-shortcuts-modal__row {
+  transition: none;
+}

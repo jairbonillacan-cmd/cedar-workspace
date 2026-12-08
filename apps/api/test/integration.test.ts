@@ -466,7 +466,7 @@ describe('Cedar API end-to-end integration', () => {
       'Content-Type, Authorization, X-Turnstile-Token, X-Request-Id',
     );
     expect(allowedPreflight.headers.get('access-control-expose-headers')).toBe(
-      'X-Request-Id, Retry-After, Content-Range, Accept-Ranges',
+      'X-Request-Id, Retry-After, Content-Range, Accept-Ranges, X-Cedar-Export-Truncated',
     );
     expect(allowedPreflight.headers.get('access-control-max-age')).toBe('600');
     expect(allowedPreflight.headers.get('x-request-id')).toBeTruthy();

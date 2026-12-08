@@ -8,9 +8,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
+  AccountError,
+  type ExportAccountDataLimits,
+  MAX_EXPORT_ATTACHMENTS,
+  MAX_EXPORT_BYTES,
+  MAX_EXPORT_CALENDAR_EVENTS,
+  MAX_EXPORT_IN_MIND_ITEMS,
+  MAX_EXPORT_NOTES,
+  MAX_EXPORT_NOTE_TAGS,
+  MAX_EXPORT_SUBTASKS,
+  MAX_EXPORT_TAGS,
+  MAX_EXPORT_TASKS,
   type RevokeCalendarTokenFn,
   createAccountRoutes,
   deleteAccountCascade,
+  exportAccountDataWithMeta,
 } from '../src/modules/account';
 
 const TEST_AUTH_SECRET = 'cedar-account-privacy-test-secret-key-32-chars';
@@ -638,6 +650,7 @@ function createHarness(
   options?: {
     fixedNow?: Date;
     revokeCalendarToken?: RevokeCalendarTokenFn;
+    exportLimits?: ExportAccountDataLimits;
     listPageSize?: number;
     exposeCancelAllAlarms?: boolean;
     cancelError?: Error;
@@ -669,6 +682,7 @@ function createHarness(
     createAccountRoutes({
       now: getNow,
       revokeCalendarToken: options?.revokeCalendarToken,
+      exportLimits: options?.exportLimits,
     }),
   );
 
@@ -1222,5 +1236,153 @@ describe('Account Data Export & Cascade Account Deletion (ADR-005)', () => {
     expect(hFail.r2.deleteCalls).toHaveLength(0);
     expect(hFail.r2.store.has(seededFail.attachmentR2Key)).toBe(true);
     expect(await countUserRows(hFail.d1, 'user', 'user-d1-fail')).toBe(1);
+  });
+
+  it('bounds export rows & bytes (X-Cedar-Export-Truncated, 413 on maxBytes) and excludes subtasks of soft-deleted tasks', async () => {
+    expect(MAX_EXPORT_NOTES).toBe(5_000);
+    expect(MAX_EXPORT_ATTACHMENTS).toBe(10_000);
+    expect(MAX_EXPORT_NOTE_TAGS).toBe(25_000);
+    expect(MAX_EXPORT_TASKS).toBe(10_000);
+    expect(MAX_EXPORT_SUBTASKS).toBe(25_000);
+    expect(MAX_EXPORT_CALENDAR_EVENTS).toBe(10_000);
+    expect(MAX_EXPORT_IN_MIND_ITEMS).toBe(5_000);
+    expect(MAX_EXPORT_TAGS).toBe(2_000);
+    expect(MAX_EXPORT_BYTES).toBe(20 * 1024 * 1024);
+
+    // 1. Custom limits: { notes: 2 } triggers truncation + X-Cedar-Export-Truncated: true
+    const hTruncated = createHarness(openDbs, {
+      fixedNow: new Date('2026-12-08T10:00:00.000Z'),
+      exportLimits: { notes: 2 },
+    });
+    const seeded = await seedFullUserData(hTruncated.d1, {
+      userId: 'user-bounds',
+      email: 'bounds@cedar.local',
+      name: 'Bounds User',
+    });
+
+    // Add a 3rd active note (seedFullUserData creates 2 active notes + 1 deleted note)
+    const iso = '2026-12-06T14:00:00.000Z';
+    await hTruncated.d1
+      .prepare(
+        `INSERT INTO notes (
+           id, user_id, title, body, capture_type, ai_enabled, ai_status,
+           pinned, archived, version, sync_seq, created_at, updated_at, deleted_at
+         ) VALUES ('note-extra-3', 'user-bounds', 'Third active note', 'Third note body', 'text', 0, 'none', 0, 0, 1, 21, ?, ?, NULL)`,
+      )
+      .bind(iso, iso)
+      .run();
+
+    // Seed an active (deleted_at IS NULL) subtask belonging to the soft-deleted task `task-deleted-user-bounds`
+    await hTruncated.d1
+      .prepare(
+        `INSERT INTO subtasks (
+           id, task_id, user_id, title, completed, sort_order, version, sync_seq,
+           created_at, updated_at, deleted_at
+         ) VALUES ('subtask-orphan-deleted-parent', 'task-deleted-user-bounds', 'user-bounds', 'Orphan subtask from deleted task', 0, 0, 1, 22, ?, ?, NULL)`,
+      )
+      .bind(iso, iso)
+      .run();
+
+    const truncatedRes = await hTruncated.request('/v1/account/export', {
+      method: 'GET',
+      userId: 'user-bounds',
+    });
+    expect(truncatedRes.status).toBe(200);
+    expect(truncatedRes.headers.get('x-cedar-export-truncated')).toBe('true');
+
+    const truncatedText = await truncatedRes.text();
+    const truncatedBundle = AccountExportBundleSchema.parse(JSON.parse(truncatedText));
+    expect(truncatedBundle.schemaVersion).toBe(1);
+    expect(truncatedBundle.notes).toHaveLength(2);
+    expect(truncatedBundle.notes.map((n) => n.id)).toEqual([seeded.noteId, seeded.archivedNoteId]);
+
+    // Subtask whose parent task is soft-deleted MUST be excluded from export
+    expect(truncatedBundle.tasks).toHaveLength(1);
+    expect(truncatedBundle.tasks[0]?.subtasks?.map((s) => s.id)).toEqual([seeded.subtaskId]);
+    expect(truncatedText).not.toContain('subtask-orphan-deleted-parent');
+    expect(truncatedText).not.toContain('Orphan subtask from deleted task');
+
+    // Without exceeding limits, X-Cedar-Export-Truncated is NOT set and all 3 active notes export cleanly
+    const fullMeta = await exportAccountDataWithMeta(hTruncated.env, 'user-bounds', {
+      now: () => new Date('2026-12-08T10:00:00.000Z'),
+    });
+    expect(fullMeta.truncated).toBe(false);
+    expect(fullMeta.bundle.notes).toHaveLength(3);
+
+    const hUntruncated = createHarness(openDbs, {
+      fixedNow: new Date('2026-12-08T10:00:00.000Z'),
+    });
+    await seedFullUserData(hUntruncated.d1, {
+      userId: 'user-clean',
+      email: 'clean@cedar.local',
+      name: 'Clean User',
+    });
+    const untruncatedRes = await hUntruncated.request('/v1/account/export', {
+      method: 'GET',
+      userId: 'user-clean',
+    });
+    expect(untruncatedRes.status).toBe(200);
+    expect(untruncatedRes.headers.get('x-cedar-export-truncated')).toBeNull();
+
+    // 2. Exceeding maxBytes throws 413 VALIDATION_ERROR in service and returns 413 on HTTP route
+    const tooLargePromise = exportAccountDataWithMeta(hTruncated.env, 'user-bounds', {
+      limits: { maxBytes: 512 },
+    });
+    await expect(tooLargePromise).rejects.toBeInstanceOf(AccountError);
+    await expect(tooLargePromise).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      status: 413,
+      message: 'Account export exceeds maximum single-request size',
+    });
+
+    const hTooLarge = createHarness(openDbs, {
+      fixedNow: new Date('2026-12-08T10:00:00.000Z'),
+      exportLimits: { maxBytes: 512 },
+    });
+    await seedFullUserData(hTooLarge.d1, {
+      userId: 'user-large',
+      email: 'large@cedar.local',
+      name: 'Large User',
+    });
+    await hTooLarge.d1
+      .prepare('UPDATE notes SET body = ? WHERE id = ?')
+      .bind('x'.repeat(2_048), 'note-active-user-large')
+      .run();
+
+    const tooLargeRes = await hTooLarge.request('/v1/account/export', {
+      method: 'GET',
+      userId: 'user-large',
+    });
+    expect(tooLargeRes.status).toBe(413);
+    const tooLargeErr = (await tooLargeRes.json()) as ApiErrorResponse;
+    expect(tooLargeErr.error.code).toBe('VALIDATION_ERROR');
+    expect(tooLargeErr.error.message).toBe('Account export exceeds maximum single-request size');
+
+    // Also verify orphan subtask of soft-deleted task does not inflate byte budget into a false 413
+    const hOrphanBudget = createHarness(openDbs, {
+      fixedNow: new Date('2026-12-08T10:00:00.000Z'),
+    });
+    await seedFullUserData(hOrphanBudget.d1, {
+      userId: 'user-orphan-budget',
+      email: 'orphan-budget@cedar.local',
+      name: 'Orphan Budget User',
+    });
+    await hOrphanBudget.d1
+      .prepare(
+        `INSERT INTO subtasks (
+           id, task_id, user_id, title, completed, sort_order, version, sync_seq,
+           created_at, updated_at, deleted_at
+         ) VALUES ('subtask-huge-orphan', 'task-deleted-user-orphan-budget', 'user-orphan-budget', ?, 0, 0, 1, 25, ?, ?, NULL)`,
+      )
+      .bind('z'.repeat(10_000), iso, iso)
+      .run();
+
+    const orphanBudgetResult = await exportAccountDataWithMeta(
+      hOrphanBudget.env,
+      'user-orphan-budget',
+      { limits: { maxBytes: 4_096 } },
+    );
+    expect(orphanBudgetResult.truncated).toBe(false);
+    expect(JSON.stringify(orphanBudgetResult.bundle)).not.toContain('subtask-huge-orphan');
   });
 });

@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS, isAllowedMimeType } from '@cedar/domain';
+import { ATTACHMENT_LIMITS, isAllowedMimeType } from '@cedar/domain/constants';
 
 export type ImageCompressionErrorCode =
   | 'UNSUPPORTED_MIME'

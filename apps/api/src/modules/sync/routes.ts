@@ -145,6 +145,11 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
       );
     }
 
+    const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      return jsonError(c, 403, 'FORBIDDEN', 'Cross-site WebSocket blocked');
+    }
+
     const origin = c.req.header('origin');
     if (origin !== undefined) {
       if (resolveAllowedOrigin(origin, c.env.WEB_URL, c.env.APP_ENV, c.req.url) === null) {

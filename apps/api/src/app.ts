@@ -51,6 +51,8 @@ const MAX_AUTH_BODY_BYTES = 64 * 1024;
 const MAX_CALENDAR_PUBLIC_BODY_BYTES = 64 * 1024;
 const MAX_API_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const ACCOUNT_EXPORT_RATE_LIMIT_WINDOW_MS = 5 * 60_000;
+const ACCOUNT_DELETE_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 
 export interface CreateAppOptions {
   auth?: AuthRoutesOptions;
@@ -144,6 +146,8 @@ export function createApp(options: CreateAppOptions = {}) {
     onError: (c) => buildErrorResponse(c, 413, 'VALIDATION_ERROR', 'Request payload too large'),
   });
 
+  // Per-isolate sliding-window rate limiters (deterministic via `options.now` in tests).
+  // Cloudflare WAF Rate Limiting rules serve as the global multi-PoP backstop in production.
   const nowMs = () => getNow().getTime();
   const userRateKey = (prefix: string) => (c: Context<AppContextEnv>) =>
     `${prefix}:${c.get('userId') ?? getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`;
@@ -165,11 +169,41 @@ export function createApp(options: CreateAppOptions = {}) {
     now: nowMs,
     keyGenerator: userRateKey('sync-push'),
   });
+  const syncPullRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 180,
+    now: nowMs,
+    keyGenerator: userRateKey('sync-pull'),
+  });
+  const syncWsRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 30,
+    now: nowMs,
+    keyGenerator: userRateKey('sync-ws'),
+  });
   const presignRateLimiter = createInMemoryRateLimiter({
     windowMs: RATE_LIMIT_WINDOW_MS,
     maxRequests: 60,
     now: nowMs,
     keyGenerator: userRateKey('presign'),
+  });
+  const attachmentUploadRateLimiter = createInMemoryRateLimiter({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    maxRequests: 60,
+    now: nowMs,
+    keyGenerator: (c) => `att-upload:${getClientIp(c.req.raw.headers, c.env?.APP_ENV)}`,
+  });
+  const accountExportRateLimiter = createInMemoryRateLimiter({
+    windowMs: ACCOUNT_EXPORT_RATE_LIMIT_WINDOW_MS,
+    maxRequests: 5,
+    now: nowMs,
+    keyGenerator: userRateKey('account-export'),
+  });
+  const accountDeleteRateLimiter = createInMemoryRateLimiter({
+    windowMs: ACCOUNT_DELETE_RATE_LIMIT_WINDOW_MS,
+    maxRequests: 5,
+    now: nowMs,
+    keyGenerator: userRateKey('account-delete'),
   });
   const calendarWebhookRateLimiter = createInMemoryRateLimiter({
     windowMs: RATE_LIMIT_WINDOW_MS,
@@ -220,9 +254,17 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use('/v1/ai/*', aiRateLimiter);
-  app.use('/v1/search', searchRateLimiter);
-  app.use('/v1/sync/push', syncPushRateLimiter);
-  app.use('/v1/attachments/presign', presignRateLimiter);
+  // In Hono, `/v1/search/*` matches `/v1/search`, `/v1/search/`, and any subpath once (no double-counting).
+  app.use('/v1/search/*', searchRateLimiter);
+  app.use('/v1/sync/push/*', syncPushRateLimiter);
+  app.use('/v1/sync/pull/*', syncPullRateLimiter);
+  app.use('/v1/sync/ws/*', syncWsRateLimiter);
+  app.use('/v1/attachments/presign/*', presignRateLimiter);
+  // Mounted before `app.route('/v1/attachments', ...)`: PUT /upload uses HMAC token auth, so limit by IP.
+  app.put('/v1/attachments/:id/upload', attachmentUploadRateLimiter);
+  app.use('/v1/account/export/*', accountExportRateLimiter);
+  app.delete('/v1/account', accountDeleteRateLimiter);
+  app.delete('/v1/account/', accountDeleteRateLimiter);
 
   const aiDeps: AiServiceDeps | undefined =
     options.ai || options.now

@@ -10,7 +10,7 @@ import { Activity, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useMemo } from 'react';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import './AiFeatures.css';
-import type { SelectionQuickActionType } from './aiLocalExtractor';
+import type { SelectionQuickActionType } from './aiErrors';
 import type { AiSyncMode } from './aiNoteScheduler';
 
 export interface AiActivityDisplayEntry extends AiActivityEntry {

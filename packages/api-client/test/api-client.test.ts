@@ -25,6 +25,7 @@ import {
   createHttpClient,
   isAttachmentLimitExceededError,
   isCedarApiError,
+  isConflictError,
   isInsufficientCreditsError,
   isRateLimitedError,
   isStorageQuotaExceededError,
@@ -42,6 +43,12 @@ import type {
   UpdateSubtaskInput,
   UpdateTaskPatch,
 } from '../src/index';
+import {
+  createCedarApiClient as createLiteCedarApiClient,
+  isConflictError as isLiteConflictError,
+  isInsufficientCreditsError as isLiteInsufficientCreditsError,
+  isUnauthorizedError as isLiteUnauthorizedError,
+} from '../src/lite';
 
 const BASE_URL = 'https://api.cedar.local';
 const NOW = '2026-12-06T12:00:00.000Z';
@@ -1862,5 +1869,126 @@ describe('Notes list normalization, sync conflict fields, and AI timeouts/signal
     await vi.advanceTimersByTimeAsync(2_500);
     const overrideErr = await overridePromise;
     expect(isCedarApiError(overrideErr) && overrideErr.isTimeout).toBe(true);
+  });
+});
+
+describe('@cedar/api-client/lite zero-Zod client', () => {
+  it('normalizes { notes } -> { items } without Zod and preserves optional pagination fields', async () => {
+    const note = makeNoteFixture();
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ notes: [note], nextCursor: 'cur-2', hasMore: true }))
+      .mockResolvedValueOnce(jsonResponse({ notes: [note] }))
+      .mockResolvedValueOnce(jsonResponse({ items: [note], nextCursor: null, hasMore: false }));
+
+    const client = createLiteCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    const fromNotesWithPagination = await client.notes.list({ limit: 10 });
+    expect(fromNotesWithPagination).toEqual({
+      items: [note],
+      nextCursor: 'cur-2',
+      hasMore: true,
+    });
+
+    const fromNotesMinimal = await client.notes.list();
+    expect(fromNotesMinimal).toEqual({ items: [note] });
+    expect('nextCursor' in fromNotesMinimal).toBe(false);
+    expect('hasMore' in fromNotesMinimal).toBe(false);
+
+    const fromItems = await client.notes.list();
+    expect(fromItems).toEqual({
+      items: [note],
+      nextCursor: null,
+      hasMore: false,
+    });
+  });
+
+  it('handles structured API error envelopes and error guards cleanly in lite mode', async () => {
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'CONFLICT',
+              message: 'Version conflict',
+              details: { serverVersion: 5 },
+              requestId: 'req-409',
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'RATE_LIMITED',
+              message: 'Too many requests',
+              details: { retryAfterSeconds: 30 },
+            },
+          },
+          429,
+          { 'x-request-id': 'req-429' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'INSUFFICIENT_CREDITS',
+              message: 'Out of credits',
+              details: { required: 1, remaining: 0 },
+            },
+          },
+          402,
+        ),
+      );
+
+    const client = createLiteCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fetchMock });
+
+    let conflictErr: unknown;
+    try {
+      await client.notes.update('note-1', { body: 'Edited', expectedVersion: 1 });
+    } catch (error) {
+      conflictErr = error;
+    }
+    expect(isCedarApiError(conflictErr)).toBe(true);
+    expect(isLiteConflictError(conflictErr)).toBe(true);
+    expect(isConflictError(conflictErr)).toBe(true);
+    expect(isLiteUnauthorizedError(conflictErr)).toBe(false);
+    if (isCedarApiError(conflictErr)) {
+      expect(conflictErr.code).toBe('CONFLICT');
+      expect(conflictErr.status).toBe(409);
+      expect(conflictErr.message).toBe('Version conflict');
+      expect(conflictErr.requestId).toBe('req-409');
+      expect(conflictErr.details).toEqual({ serverVersion: 5 });
+    }
+
+    let rateLimitErr: unknown;
+    try {
+      await client.notes.list();
+    } catch (error) {
+      rateLimitErr = error;
+    }
+    expect(isRateLimitedError(rateLimitErr)).toBe(true);
+    if (isCedarApiError(rateLimitErr)) {
+      expect(rateLimitErr.code).toBe('RATE_LIMITED');
+      expect(rateLimitErr.status).toBe(429);
+      expect(rateLimitErr.requestId).toBe('req-429');
+      expect(rateLimitErr.details).toEqual({ retryAfterSeconds: 30 });
+    }
+
+    let creditsErr: unknown;
+    try {
+      await client.ai.extractNote({ noteId: 'note-1' });
+    } catch (error) {
+      creditsErr = error;
+    }
+    expect(isLiteInsufficientCreditsError(creditsErr)).toBe(true);
+    if (isCedarApiError(creditsErr)) {
+      expect(creditsErr.code).toBe('INSUFFICIENT_CREDITS');
+      expect(creditsErr.details).toEqual({ required: 1, remaining: 0 });
+    }
   });
 });

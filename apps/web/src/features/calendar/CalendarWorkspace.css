@@ -695,6 +695,112 @@
     z-index: 5;
   }
 
+  .cedar-cal-block--event[data-short="true"] {
+    min-block-size: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0 0.375rem;
+    border-radius: 0.375rem;
+  }
+
+  .cedar-cal-block--event[data-short="true"] .cedar-cal-block__time {
+    font-size: 0.625rem;
+    line-height: 1;
+  }
+
+  .cedar-cal-block--event[data-short="true"] .cedar-cal-block__title {
+    flex: 1 1 0%;
+    inline-size: auto;
+    font-size: 0.6875rem;
+    line-height: 1;
+  }
+
+  .cedar-cal-block--event[data-dragging="true"] {
+    opacity: 0.38;
+    border-style: dashed;
+    transform: none;
+    pointer-events: none;
+  }
+
+  /* Bottom-edge resize handle: hidden by default; revealed only on fine pointers */
+  .cedar-cal-block__resize-handle {
+    display: none;
+  }
+
+  /* Live snapped drag / resize preview + floating time badge */
+  .cedar-cal-block--drag-preview {
+    z-index: 8;
+    overflow: visible;
+    pointer-events: none;
+    border-color: var(--accent);
+    box-shadow: var(--shadow-floating);
+    transform: none;
+    transition: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .cedar-cal-block--drag-preview[data-tone="neutral"] {
+    border-color: var(--text-secondary);
+  }
+
+  .cedar-cal-block--drag-preview[data-tone="success"] {
+    border-color: var(--status-success);
+  }
+
+  .cedar-cal-block--drag-preview[data-tone="warning"] {
+    border-color: var(--status-warning);
+  }
+
+  .cedar-cal-block--drag-preview[data-tone="danger"] {
+    border-color: var(--status-danger);
+  }
+
+  .cedar-cal-block__preview-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.0625rem;
+    inline-size: 100%;
+    block-size: 100%;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+
+  .cedar-cal-block--drag-preview[data-short="true"] .cedar-cal-block__preview-inner {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .cedar-cal-drag-badge {
+    position: absolute;
+    inset-block-end: calc(100% + 0.25rem);
+    inset-inline-start: 0;
+    z-index: 9;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.4375rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+    box-shadow: var(--shadow-pill);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.25;
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .cedar-cal-drag-badge[data-edge="top"] {
+    inset-block-end: auto;
+    inset-block-start: calc(100% + 0.25rem);
+  }
+
   /* Scheduled Task Block (distinct single-line dashed pill + matte card + check icon) */
   .cedar-cal-block--task {
     flex-direction: row;
@@ -1808,6 +1914,63 @@
     font-size: var(--text-xs);
   }
 
+  /* ── Fine Pointer Drag & Bottom-Edge Resize Affordances ──────── */
+  @media (pointer: fine) {
+    .cedar-cal-block--event {
+      cursor: grab;
+    }
+
+    .cedar-cal-block--event[data-dragging="true"] {
+      cursor: grabbing;
+    }
+
+    .cedar-cal-block__resize-handle {
+      position: absolute;
+      inset-inline: 0.25rem;
+      inset-block-end: 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      block-size: 0.5rem;
+      padding-block-end: 0.125rem;
+      cursor: ns-resize;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    .cedar-cal-block--event[data-short="true"] .cedar-cal-block__resize-handle {
+      block-size: 0.3125rem;
+      padding-block-end: 0.0625rem;
+    }
+
+    .cedar-cal-block__resize-handle::after {
+      content: "";
+      inline-size: 1.5rem;
+      block-size: 0.125rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--text-muted);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out), background-color var(--dur-micro)
+        var(--ease-out);
+    }
+  }
+
+  /* Active drag cursor & Safari-safe text selection lock */
+  .cedar-cal-layout[data-dragging-mode="move"],
+  .cedar-cal-layout[data-dragging-mode="move"] * {
+    cursor: grabbing;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .cedar-cal-layout[data-dragging-mode="resize"],
+  .cedar-cal-layout[data-dragging-mode="resize"] * {
+    cursor: ns-resize;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
   /* ── Pointer-Scoped Hover States (Zero Sticky Touch Hover) ───── */
   @media (hover: hover) and (pointer: fine) {
     .cedar-cal-topbar__period:hover,
@@ -1850,6 +2013,16 @@
     .cedar-cal-block--event:hover,
     .cedar-cal-allday-chip--event:hover {
       border-color: color-mix(in srgb, var(--accent) 44%, var(--border-subtle));
+    }
+
+    .cedar-cal-block--event:hover .cedar-cal-block__resize-handle::after,
+    .cedar-cal-block--event:focus-visible .cedar-cal-block__resize-handle::after {
+      opacity: 0.55;
+    }
+
+    .cedar-cal-block__resize-handle:hover::after {
+      opacity: 0.95;
+      background-color: var(--text-primary);
     }
 
     .cedar-cal-block--task:hover,
@@ -1921,6 +2094,9 @@
     .cedar-cal-slot,
     .cedar-cal-slot__hint,
     .cedar-cal-block,
+    .cedar-cal-block--drag-preview,
+    .cedar-cal-block__resize-handle::after,
+    .cedar-cal-drag-badge,
     .cedar-cal-allday-chip,
     .cedar-cal-agenda__row,
     .cedar-cal-agenda__task-toggle,
@@ -1960,6 +2136,9 @@
   [data-reduce-motion="true"] .cedar-cal-slot,
   [data-reduce-motion="true"] .cedar-cal-slot__hint,
   [data-reduce-motion="true"] .cedar-cal-block,
+  [data-reduce-motion="true"] .cedar-cal-block--drag-preview,
+  [data-reduce-motion="true"] .cedar-cal-block__resize-handle::after,
+  [data-reduce-motion="true"] .cedar-cal-drag-badge,
   [data-reduce-motion="true"] .cedar-cal-allday-chip,
   [data-reduce-motion="true"] .cedar-cal-agenda__row,
   [data-reduce-motion="true"] .cedar-cal-agenda__task-toggle,
@@ -1985,6 +2164,9 @@
     .cedar-cal-surface,
     .cedar-cal-dock,
     .cedar-cal-block,
+    .cedar-cal-block--drag-preview,
+    .cedar-cal-block__resize-handle::after,
+    .cedar-cal-drag-badge,
     .cedar-cal-allday-chip,
     .cedar-cal-stepper,
     .cedar-cal-sync-btn,
@@ -1998,6 +2180,21 @@
 
     .cedar-cal-now-line {
       background-color: Highlight;
+    }
+
+    .cedar-cal-block--drag-preview {
+      border: 2px solid Highlight;
+    }
+
+    .cedar-cal-drag-badge {
+      border: 1px solid CanvasText;
+      background-color: Highlight;
+      color: HighlightText;
+    }
+
+    .cedar-cal-block__resize-handle::after {
+      background-color: CanvasText;
+      opacity: 0.85;
     }
   }
 }

@@ -7,7 +7,7 @@ import { ClientsProvider } from './lib/clients';
 import { readDefaultAiPreference } from './lib/default-ai';
 import { I18nProvider, useI18n } from './lib/i18n';
 import { RouterProvider, useRouter } from './lib/router';
-import { ThemeProvider, useTheme } from './lib/theme';
+import { ThemeProvider, useReduceMotion } from './lib/theme';
 import { useVisualViewportCssVars } from './lib/visual-viewport';
 
 const loadMotionFeatures = () => import('./lib/motion-features').then((mod) => mod.domMax);
@@ -27,7 +27,7 @@ function readStoredAiSyncMode(): 'auto' | 'review' {
  * "Reducir animaciones" toggle forces it on regardless of the OS.
  */
 function MotionPreferences({ children }: { readonly children: ReactNode }): ReactNode {
-  const { reduceMotion } = useTheme();
+  const reduceMotion = useReduceMotion();
   return (
     <LazyMotion features={loadMotionFeatures} strict>
       <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>{children}</MotionConfig>

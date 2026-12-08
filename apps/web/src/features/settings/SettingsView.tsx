@@ -2,7 +2,7 @@ import {
   type CalendarConnectionSummary,
   type PushSubscriptionSummary,
   isCedarApiError,
-} from '@cedar/api-client';
+} from '@cedar/api-client/lite';
 import type {
   CreditActionType,
   CreditLedgerEntry,
@@ -78,7 +78,7 @@ import {
   unsubscribeBrowserWebPush,
 } from '../../lib/push-notifications';
 import { Link, useRouter } from '../../lib/router';
-import { useTheme } from '../../lib/theme';
+import { useThemeActions, useThemeMode } from '../../lib/theme';
 import { TimePickerPopover } from '../notes/DateTimePickers';
 import {
   AI_SYNC_MODE_STORAGE_KEY,
@@ -714,7 +714,8 @@ export function SettingsView({
   onSignOut,
   navigateToExternalUrl,
 }: SettingsViewProps): ReactNode {
-  const { mode, setMode } = useTheme();
+  const mode = useThemeMode();
+  const { setMode } = useThemeActions();
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { user, status, isLoading: isAuthLoading, refreshCredits, signOut } = useAuthState();
   const credits = useCredits();

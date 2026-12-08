@@ -1,11 +1,5 @@
-import {
-  ATTACHMENT_LIMITS,
-  type AttachmentKind,
-  type Note,
-  type NoteAttachment,
-  type NoteCaptureType,
-  isAllowedMimeType,
-} from '@cedar/domain';
+import type { AttachmentKind, Note, NoteAttachment, NoteCaptureType } from '@cedar/domain';
+import { ATTACHMENT_LIMITS, isAllowedMimeType } from '@cedar/domain/constants';
 import type { SupportedLocale } from '@cedar/i18n';
 import {
   OfflineAttachmentLimitError,

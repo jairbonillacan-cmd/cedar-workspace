@@ -35,6 +35,10 @@ export interface NoteListProps {
   readonly onDeleteNote?: (noteId: string) => void;
 }
 
+function normalizeNoteSearch(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
 function getDisplayTitle(note: Note, untitledFallback: string): string {
   const trimmedTitle = note.title?.trim() ?? '';
   if (trimmedTitle.length > 0) {
@@ -154,7 +158,6 @@ export const NoteList = memo(function NoteList({
   const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
 
   const untitledFallback = locale === 'en' ? 'Untitled' : 'Sin título';
-  const noMatchesTitle = locale === 'en' ? 'No matching notes' : 'Sin coincidencias';
   const clearFilterLabel = locale === 'en' ? 'Clear search' : 'Limpiar búsqueda';
   const emptySnippetFallback = locale === 'en' ? 'No additional text' : 'Sin texto adicional';
   const activeScopeLabel = locale === 'en' ? 'Active' : 'Activas';
@@ -185,30 +188,68 @@ export const NoteList = memo(function NoteList({
   const effectiveScope: 'active' | 'archived' = hasArchivedNotes ? listScope : 'active';
   const scopedNotes = effectiveScope === 'archived' ? archivedNotes : activeNotes;
 
-  const normalizedQuery = filterQuery.trim().toLowerCase();
+  const trimmedQuery = filterQuery.trim();
+  const normalizedQuery = normalizeNoteSearch(trimmedQuery);
+  const isFiltering = normalizedQuery.length > 0;
+  const noMatchesTitle =
+    locale === 'en'
+      ? `No matches for “${trimmedQuery}”`
+      : `Sin coincidencias para «${trimmedQuery}»`;
 
   const filteredNotes = useMemo(() => {
     if (normalizedQuery.length === 0) {
       return scopedNotes;
     }
     return scopedNotes.filter((note) => {
-      const titleMatch = (note.title ?? '').toLowerCase().includes(normalizedQuery);
-      const bodyMatch = note.body.toLowerCase().includes(normalizedQuery);
-      const transcriptMatch = (note.transcript ?? '').toLowerCase().includes(normalizedQuery);
+      const titleMatch = normalizeNoteSearch(note.title ?? '').includes(normalizedQuery);
+      const bodyMatch = normalizeNoteSearch(note.body).includes(normalizedQuery);
+      const summaryMatch = normalizeNoteSearch(note.summary ?? '').includes(normalizedQuery);
+      const transcriptMatch = normalizeNoteSearch(note.transcript ?? '').includes(normalizedQuery);
       const tagMatch = (note.tagSlugs ?? []).some((tag) =>
-        tag.toLowerCase().includes(normalizedQuery),
+        normalizeNoteSearch(tag).includes(normalizedQuery),
       );
-      return titleMatch || bodyMatch || transcriptMatch || tagMatch;
+      return titleMatch || bodyMatch || summaryMatch || transcriptMatch || tagMatch;
     });
   }, [normalizedQuery, scopedNotes]);
 
+  const handleFilterKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing) {
+      return;
+    }
+    const firstNote = filteredNotes[0];
+    if (!firstNote) {
+      return;
+    }
+    const firstButton = itemButtonRefs.current.get(firstNote.id);
+    if (firstButton) {
+      event.preventDefault();
+      firstButton.focus();
+    }
+  };
+
   const handleListKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    if (filteredNotes.length === 0) {
       return;
     }
     event.preventDefault();
-    const delta = event.key === 'ArrowDown' ? 1 : -1;
-    const nextIndex = currentIndex + delta;
+    let nextIndex = currentIndex;
+    if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = filteredNotes.length - 1;
+    } else if (event.key === 'ArrowDown') {
+      nextIndex = currentIndex + 1;
+    } else {
+      nextIndex = currentIndex - 1;
+    }
     const targetNote = filteredNotes[nextIndex];
     if (!targetNote) {
       return;
@@ -217,6 +258,15 @@ export const NoteList = memo(function NoteList({
   };
 
   const visibleScopeCount = scopedNotes.length;
+  const filteredAnnouncement = isFiltering
+    ? locale === 'en'
+      ? filteredNotes.length === 1
+        ? `1 of ${visibleScopeCount} notes matching`
+        : `${filteredNotes.length} of ${visibleScopeCount} notes matching`
+      : filteredNotes.length === 1
+        ? `1 de ${visibleScopeCount} notas coincide`
+        : `${filteredNotes.length} de ${visibleScopeCount} notas coinciden`
+    : '';
 
   return (
     <section
@@ -228,20 +278,23 @@ export const NoteList = memo(function NoteList({
         <div className="cedar-notes-list__title-row">
           {hideHeading ? (
             <span className="cedar-notes-list__count-caption cedar-tabular">
-              {visibleScopeCount}{' '}
-              {visibleScopeCount === 1
-                ? locale === 'en'
-                  ? 'note'
-                  : 'nota'
-                : locale === 'en'
-                  ? 'notes'
-                  : 'notas'}
+              {isFiltering
+                ? `${filteredNotes.length}/${visibleScopeCount}`
+                : `${visibleScopeCount} ${
+                    visibleScopeCount === 1
+                      ? locale === 'en'
+                        ? 'note'
+                        : 'nota'
+                      : locale === 'en'
+                        ? 'notes'
+                        : 'notas'
+                  }`}
             </span>
           ) : (
             <div className="cedar-notes-list__heading-wrap">
               <h2 className="cedar-notes-list__title">{t('nav.notes')}</h2>
               <span className="cedar-notes-list__header-count cedar-tabular">
-                {visibleScopeCount}
+                {isFiltering ? `${filteredNotes.length}/${visibleScopeCount}` : visibleScopeCount}
               </span>
             </div>
           )}
@@ -273,8 +326,13 @@ export const NoteList = memo(function NoteList({
           leftElement={<Search size={16} strokeWidth={1.5} aria-hidden="true" />}
           value={filterQuery}
           onChange={(event) => onFilterChange(event.currentTarget.value)}
+          onKeyDown={handleFilterKeyDown}
           onClear={() => onFilterChange('')}
         />
+
+        <output className="sr-only" aria-live="polite" aria-atomic="true">
+          {filteredAnnouncement}
+        </output>
 
         {hasArchivedNotes ? (
           <fieldset
@@ -337,6 +395,9 @@ export const NoteList = memo(function NoteList({
           </div>
         ) : scopedNotes.length === 0 ? (
           <div className="cedar-notes-list__empty">
+            <span className="cedar-notes-list__empty-icon" aria-hidden="true">
+              <Archive size={18} strokeWidth={1.5} />
+            </span>
             <p className="cedar-notes-list__empty-title">
               {effectiveScope === 'archived' ? emptyArchivedTitle : emptyActiveTitle}
             </p>
@@ -348,6 +409,9 @@ export const NoteList = memo(function NoteList({
           </div>
         ) : filteredNotes.length === 0 ? (
           <div className="cedar-notes-list__empty">
+            <span className="cedar-notes-list__empty-icon" aria-hidden="true">
+              <Search size={18} strokeWidth={1.5} />
+            </span>
             <p className="cedar-notes-list__empty-title">{noMatchesTitle}</p>
             <Button variant="ghost" size="sm" onClick={() => onFilterChange('')}>
               {clearFilterLabel}

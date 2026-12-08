@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { IdSchema, IsoDateTimeSchema } from './common';
+import { CREDIT_WEIGHTS, PLAN_DEFAULTS } from './constants';
+
+export { CREDIT_WEIGHTS, PLAN_DEFAULTS };
 
 export const PeriodYmSchema = z
   .string()
@@ -17,23 +20,6 @@ export const PlanDefinitionSchema = z.object({
   maxVoiceSecondsPerNote: z.number().int().positive(),
 });
 export type PlanDefinition = z.infer<typeof PlanDefinitionSchema>;
-
-export const PLAN_DEFAULTS: Readonly<Record<PlanCode, PlanDefinition>> = {
-  beta_free: {
-    code: 'beta_free',
-    monthlyCredits: 100,
-    maxStorageMb: 150,
-    maxCalendars: 1,
-    maxVoiceSecondsPerNote: 300,
-  },
-  pro: {
-    code: 'pro',
-    monthlyCredits: 2000,
-    maxStorageMb: 5120,
-    maxCalendars: 5,
-    maxVoiceSecondsPerNote: 300,
-  },
-};
 
 export const CreditActionTypeSchema = z.enum([
   'text_extract',
@@ -93,21 +79,6 @@ export const CreditSummarySchema = z.object({
   resetAt: IsoDateTimeSchema,
 });
 export type CreditSummary = z.infer<typeof CreditSummarySchema>;
-
-export const CREDIT_WEIGHTS = {
-  TEXT_EXTRACT: 1,
-  RECONCILE: 1,
-  VOICE_PER_MINUTE: 1,
-  IMAGE_VISION: 2,
-  PDF_DIGITAL: 1,
-  PDF_SCANNED_PER_5_PAGES: 2,
-  PDF_SCANNED_PAGE_CHUNK: 5,
-  MAX_VOICE_SECONDS: 300,
-  MIN_VOICE_CREDITS: 1,
-  MAX_VOICE_CREDITS: 5,
-  MAX_IMAGES_PER_NOTE: 3,
-  MAX_PDF_PAGES: 15,
-} as const;
 
 export const CreditCalculationInputSchema = z.discriminatedUnion('actionType', [
   z.object({

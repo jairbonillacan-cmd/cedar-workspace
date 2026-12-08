@@ -28,7 +28,12 @@ import {
   readStoredTaskDensity,
   readStoredTextScale,
   readStoredThemeMode,
+  useNavStyle,
+  useReduceMotion,
+  useResolvedTheme,
   useTheme,
+  useThemeActions,
+  useThemeMode,
 } from '../src/lib/theme';
 
 interface MockMatchMediaController {
@@ -425,6 +430,140 @@ describe('ThemeProvider and useTheme', () => {
     expect(readStoredEditorWidth(brokenStorage)).toBe('full');
     expect(readStoredTaskDensity(brokenStorage)).toBe('comfortable');
     expect(readStoredReduceMotion(brokenStorage)).toBe(false);
+  });
+
+  it('isolates narrow theme selector subscribers so palette and textScale updates trigger 0 re-renders', () => {
+    installMatchMediaMock(false);
+
+    const renders = {
+      navStyle: 0,
+      reduceMotion: 0,
+      resolvedTheme: 0,
+      mode: 0,
+      actions: 0,
+    };
+
+    function NavStyleProbe() {
+      renders.navStyle += 1;
+      const navStyle = useNavStyle();
+      return createElement('span', { 'data-testid': 'probe-nav-style' }, navStyle);
+    }
+
+    function ReduceMotionProbe() {
+      renders.reduceMotion += 1;
+      const reduceMotion = useReduceMotion();
+      return createElement('span', { 'data-testid': 'probe-reduce-motion' }, String(reduceMotion));
+    }
+
+    function ResolvedThemeProbe() {
+      renders.resolvedTheme += 1;
+      const resolvedTheme = useResolvedTheme();
+      return createElement('span', { 'data-testid': 'probe-resolved-theme' }, resolvedTheme);
+    }
+
+    function ThemeModeProbe() {
+      renders.mode += 1;
+      const mode = useThemeMode();
+      return createElement('span', { 'data-testid': 'probe-theme-mode' }, mode);
+    }
+
+    function ActionsProbe() {
+      renders.actions += 1;
+      const actions = useThemeActions();
+      return createElement(
+        'div',
+        null,
+        createElement(
+          'button',
+          { type: 'button', onClick: () => actions.setPalette('emerald') },
+          'narrow-palette-emerald',
+        ),
+        createElement(
+          'button',
+          { type: 'button', onClick: () => actions.setTextScale('large') },
+          'narrow-text-large',
+        ),
+        createElement(
+          'button',
+          { type: 'button', onClick: () => actions.setNavStyle('editorial') },
+          'narrow-nav-editorial',
+        ),
+        createElement(
+          'button',
+          { type: 'button', onClick: () => actions.setReduceMotion(true) },
+          'narrow-reduce-motion',
+        ),
+        createElement(
+          'button',
+          { type: 'button', onClick: () => actions.setMode('dark') },
+          'narrow-mode-dark',
+        ),
+      );
+    }
+
+    render(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(NavStyleProbe),
+        createElement(ReduceMotionProbe),
+        createElement(ResolvedThemeProbe),
+        createElement(ThemeModeProbe),
+        createElement(ActionsProbe),
+      ),
+    );
+
+    expect(renders).toEqual({
+      navStyle: 1,
+      reduceMotion: 1,
+      resolvedTheme: 1,
+      mode: 1,
+      actions: 1,
+    });
+
+    fireEvent.click(screen.getByText('narrow-palette-emerald'));
+    fireEvent.click(screen.getByText('narrow-text-large'));
+
+    expect(document.documentElement.dataset.palette).toBe('emerald');
+    expect(document.documentElement.dataset.textScale).toBe('large');
+    expect(renders).toEqual({
+      navStyle: 1,
+      reduceMotion: 1,
+      resolvedTheme: 1,
+      mode: 1,
+      actions: 1,
+    });
+
+    fireEvent.click(screen.getByText('narrow-nav-editorial'));
+    expect(screen.getByTestId('probe-nav-style')).toHaveTextContent('editorial');
+    expect(renders).toEqual({
+      navStyle: 2,
+      reduceMotion: 1,
+      resolvedTheme: 1,
+      mode: 1,
+      actions: 1,
+    });
+
+    fireEvent.click(screen.getByText('narrow-reduce-motion'));
+    expect(screen.getByTestId('probe-reduce-motion')).toHaveTextContent('true');
+    expect(renders).toEqual({
+      navStyle: 2,
+      reduceMotion: 2,
+      resolvedTheme: 1,
+      mode: 1,
+      actions: 1,
+    });
+
+    fireEvent.click(screen.getByText('narrow-mode-dark'));
+    expect(screen.getByTestId('probe-resolved-theme')).toHaveTextContent('dark');
+    expect(screen.getByTestId('probe-theme-mode')).toHaveTextContent('dark');
+    expect(renders).toEqual({
+      navStyle: 2,
+      reduceMotion: 2,
+      resolvedTheme: 2,
+      mode: 2,
+      actions: 1,
+    });
   });
 });
 

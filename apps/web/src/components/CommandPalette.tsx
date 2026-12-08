@@ -9,6 +9,7 @@ import {
   Clock,
   FileText,
   Image as ImageIcon,
+  Keyboard,
   Layers,
   ListChecks,
   Loader2,
@@ -51,7 +52,7 @@ import { useAuth } from '../lib/auth-context';
 import { useApiClient, useSyncEngine } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
-import { useTheme } from '../lib/theme';
+import { useResolvedTheme, useThemeActions } from '../lib/theme';
 import './CommandPalette.css';
 
 const MAX_IDLE_NOTES = 6;
@@ -89,6 +90,7 @@ interface CommandPaletteCopy {
   readonly actionGoSettings: string;
   readonly actionSwitchDark: string;
   readonly actionSwitchLight: string;
+  readonly actionKeyboardShortcuts: string;
   readonly allDayLabel: string;
   readonly searchingRemote: string;
   readonly untitledNote: string;
@@ -122,6 +124,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     actionGoSettings: 'Ir a Ajustes',
     actionSwitchDark: 'Cambiar a modo oscuro',
     actionSwitchLight: 'Cambiar a modo claro',
+    actionKeyboardShortcuts: 'Atajos de teclado',
     allDayLabel: 'Todo el día',
     searchingRemote: 'Buscando…',
     untitledNote: 'Nota sin título',
@@ -154,6 +157,7 @@ const COMMAND_PALETTE_COPY: Readonly<Record<SupportedLocale, CommandPaletteCopy>
     actionGoSettings: 'Go to Settings',
     actionSwitchDark: 'Switch to dark mode',
     actionSwitchLight: 'Switch to light mode',
+    actionKeyboardShortcuts: 'Keyboard shortcuts',
     allDayLabel: 'All day',
     searchingRemote: 'Searching…',
     untitledNote: 'Untitled note',
@@ -174,6 +178,7 @@ interface CommandPaletteEntry {
   readonly label: string;
   readonly subtitle?: string;
   readonly meta?: string;
+  readonly shortcutHint?: string;
   readonly statusDot?: WorkspaceTaskItem['status'];
   readonly isCompleted?: boolean;
   readonly icon: ReactNode;
@@ -197,6 +202,7 @@ interface QuickActionDefinition {
   readonly label: string;
   readonly keywords: readonly string[];
   readonly icon: ReactNode;
+  readonly shortcutHint?: string;
   readonly onSelect: () => void;
 }
 
@@ -433,6 +439,8 @@ export interface CommandPaletteProps {
   readonly onQuickNewNote?: () => void;
   /** Optional callback when a task item is chosen (defaults to navigating to `/tasks?task=<id>`). */
   readonly onSelectTask?: (taskId: string, task: WorkspaceTaskItem) => void;
+  /** Optional callback when the "Keyboard shortcuts" quick action is chosen. */
+  readonly onOpenShortcuts?: () => void;
   /** Explicit user ID for stored workspace tasks (defaults to active auth user or `'local'`). */
   readonly userId?: string;
   /** Optional portal mount target (defaults to `document.body`). */
@@ -446,12 +454,14 @@ export function CommandPalette({
   onSelectNote,
   onQuickNewNote,
   onSelectTask,
+  onOpenShortcuts,
   userId,
   container,
   className,
 }: CommandPaletteProps): ReactNode {
   const { locale } = useI18n();
-  const { resolvedTheme, setMode } = useTheme();
+  const resolvedTheme = useResolvedTheme();
+  const { setMode } = useThemeActions();
   const { push } = useRouter();
   const { status, user } = useAuth();
   const apiClient = useApiClient();
@@ -818,8 +828,33 @@ export function CommandPalette({
           setMode(isDark ? 'light' : 'dark');
         },
       },
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'action-keyboard-shortcuts',
+              label: copy.actionKeyboardShortcuts,
+              keywords: [
+                'atajos',
+                'atajos de teclado',
+                'teclado',
+                'ayuda',
+                'keyboard shortcuts',
+                'shortcuts',
+                'hotkeys',
+                'help',
+                '?',
+              ],
+              icon: <Keyboard size={16} strokeWidth={1.5} aria-hidden="true" />,
+              shortcutHint: '?',
+              onSelect: () => {
+                closePalette();
+                onOpenShortcuts();
+              },
+            },
+          ]
+        : []),
     ];
-  }, [closePalette, copy, onQuickNewNote, push, resolvedTheme, setMode]);
+  }, [closePalette, copy, onOpenShortcuts, onQuickNewNote, push, resolvedTheme, setMode]);
 
   const groups = useMemo<readonly CommandPaletteGroup[]>(() => {
     const matchedActions: CommandPaletteEntry[] = [];
@@ -831,6 +866,7 @@ export function CommandPalette({
           kind: 'action',
           label: action.label,
           icon: action.icon,
+          shortcutHint: action.shortcutHint,
           score,
           onSelect: action.onSelect,
         });
@@ -1493,6 +1529,11 @@ export function CommandPalette({
                               ) : null}
                               <span>{item.meta}</span>
                             </span>
+                          ) : null}
+                          {item.shortcutHint ? (
+                            <Kbd size="sm" aria-hidden="true">
+                              {item.shortcutHint}
+                            </Kbd>
                           ) : null}
                           <Kbd size="sm" className="cedar-cmdk__enter-hint" aria-hidden="true">
                             ↵

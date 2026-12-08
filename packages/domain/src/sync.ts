@@ -1,13 +1,10 @@
 import { z } from 'zod';
 import { ApiErrorCodeSchema, IdSchema, IsoDateTimeSchema } from './common';
+import { SYNC_ENTITY_TYPES } from './constants';
 
-export const SyncEntityTypeSchema = z.enum([
-  'note',
-  'task',
-  'subtask',
-  'calendar_event',
-  'in_mind',
-]);
+export { SYNC_ENTITY_TYPES };
+
+export const SyncEntityTypeSchema = z.enum(SYNC_ENTITY_TYPES);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
 
 export const SyncOpSchema = z.enum(['upsert', 'delete']);

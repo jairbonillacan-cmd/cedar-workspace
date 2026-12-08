@@ -708,7 +708,9 @@ export const CalendarEventDock = memo(function CalendarEventDock({
     dock === null
       ? 'closed'
       : dock.mode === 'edit'
-        ? `edit-${dock.eventId}`
+        ? editingEvent
+          ? `edit-${dock.eventId}-${editingEvent.dateIso}-${editingEvent.startHour}-${editingEvent.startMinute}-${editingEvent.durationMinutes}`
+          : `edit-${dock.eventId}`
         : dock.mode === 'create'
           ? `create-${dock.dateIso}-${dock.startHour}-${dock.startMinute}`
           : `task-${dock.taskId}`;

@@ -62,12 +62,15 @@ import {
   buildWeekDays,
   formatAgendaDayHeading,
   formatCompactDateLabel,
+  formatMinutesTime24,
+  formatMinutesTimeRange,
   formatMonthYearHeading,
   formatTimeRange,
   layoutDayItems,
   parseTaskTime,
   resolveTaskDueDateIso,
 } from './calendar-format';
+import { type CalendarDragCommitPayload, useCalendarEventDrag } from './useCalendarEventDrag';
 import {
   type CalendarEventMinute,
   type WorkspaceCalendarEvent,
@@ -224,6 +227,48 @@ function useOptionalRouter(): RouterContextValue | null {
   }
 }
 
+function buildTimedBlockPositionStyle(
+  startMinutes: number,
+  durationMinutes: number,
+  colIndex: number,
+  colCount: number,
+  kind: 'event' | 'task',
+): { readonly style: CSSProperties; readonly isShort: boolean } {
+  const gridStartMinutes = GRID_START_HOUR * 60;
+  const gridEndMinutes = (GRID_END_HOUR + 1) * 60;
+  const minSlotMinutes = kind === 'event' ? 15 : 30;
+  const clampedStart = Math.max(
+    gridStartMinutes,
+    Math.min(gridEndMinutes - minSlotMinutes, startMinutes),
+  );
+  const clampedEnd = Math.min(
+    gridEndMinutes,
+    Math.max(clampedStart + minSlotMinutes, startMinutes + durationMinutes),
+  );
+  const effectiveDuration = clampedEnd - clampedStart;
+  const offsetHours = (clampedStart - gridStartMinutes) / 60;
+  const heightHours = effectiveDuration / 60;
+  const isQuarterHourEvent = kind === 'event' && effectiveDuration <= 15;
+  const isShort = kind === 'event' && effectiveDuration <= 30;
+
+  return {
+    isShort,
+    style: {
+      insetBlockStart: isQuarterHourEvent
+        ? `calc(${offsetHours} * var(--cedar-cal-hour-height) + 1px)`
+        : `calc(${offsetHours} * var(--cedar-cal-hour-height) + 2px)`,
+      blockSize:
+        kind === 'event'
+          ? isQuarterHourEvent
+            ? `calc(${heightHours} * var(--cedar-cal-hour-height) - 2px)`
+            : `max(1.5rem, calc(${heightHours} * var(--cedar-cal-hour-height) - 4px))`
+          : `max(1.75rem, calc(${heightHours} * var(--cedar-cal-hour-height) - 4px))`,
+      insetInlineStart: `calc(${(colIndex / colCount) * 100}% + 3px)`,
+      inlineSize: `calc(${100 / colCount}% - 6px)`,
+    },
+  };
+}
+
 export function CalendarWorkspace({
   now: controlledNow,
   initialView,
@@ -370,12 +415,23 @@ export function CalendarWorkspace({
   const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
   const [dock, setDock] = useState<DockState>(null);
   const [dockMounted, setDockMounted] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const prevWasGridRef = useRef(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const liveAnnouncementTimerRef = useRef<number | undefined>(undefined);
   const dockRef = useRef<DockState>(dock);
   dockRef.current = dock;
+
+  useEffect(() => {
+    return () => {
+      if (liveAnnouncementTimerRef.current !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(liveAnnouncementTimerRef.current);
+        liveAnnouncementTimerRef.current = undefined;
+      }
+    };
+  }, []);
 
   const copy = useMemo(
     () =>
@@ -405,6 +461,12 @@ export function CalendarWorkspace({
             googleSyncErrorBody: 'Check your connection and try again.',
             overdueLabel: (count: number) => `Overdue (${count})`,
             eventDeleted: 'Event deleted',
+            eventRescheduled: 'Event rescheduled',
+            durationUpdated: 'Duration updated',
+            announceEventRescheduled: (title: string, dateLabel: string, range: string) =>
+              `${title} rescheduled to ${dateLabel}, ${range}`,
+            announceDurationUpdated: (title: string, range: string) =>
+              `${title} duration updated to ${range}`,
             undoAction: 'Undo',
             notificationsLabel: 'Notifications',
             dismissNotification: 'Dismiss notification',
@@ -434,6 +496,12 @@ export function CalendarWorkspace({
             googleSyncErrorBody: 'Revisa tu conexión e inténtalo de nuevo.',
             overdueLabel: (count: number) => `Vencidas (${count})`,
             eventDeleted: 'Evento eliminado',
+            eventRescheduled: 'Evento reprogramado',
+            durationUpdated: 'Duración actualizada',
+            announceEventRescheduled: (title: string, dateLabel: string, range: string) =>
+              `${title} reprogramado a ${dateLabel}, ${range}`,
+            announceDurationUpdated: (title: string, range: string) =>
+              `${title} duración actualizada a ${range}`,
             undoAction: 'Deshacer',
             notificationsLabel: 'Notificaciones',
             dismissNotification: 'Cerrar notificación',
@@ -944,6 +1012,75 @@ export function CalendarWorkspace({
     [closeDock, copy.eventDeleted, copy.undoAction, deleteEvent, events, pushToast, reinsertEvent],
   );
 
+  const handleDragCommit = useCallback(
+    ({
+      event,
+      mode,
+      nextDateIso,
+      nextStartHour,
+      nextStartMinute,
+      nextDurationMinutes,
+    }: CalendarDragCommitPayload) => {
+      const previousSnapshot = {
+        dateIso: event.dateIso,
+        startHour: event.startHour,
+        startMinute: event.startMinute,
+        durationMinutes: event.durationMinutes,
+        allDay: false,
+      };
+
+      updateEvent(event.id, {
+        dateIso: nextDateIso,
+        startHour: nextStartHour,
+        startMinute: nextStartMinute,
+        durationMinutes: nextDurationMinutes,
+        allDay: false,
+      });
+
+      const nextRange = formatMinutesTimeRange(
+        nextStartHour * 60 + nextStartMinute,
+        nextDurationMinutes,
+      );
+      const nextDateLabel = formatCompactDateLabel(nextDateIso, todayIso, locale);
+      const announcement =
+        mode === 'resize'
+          ? copy.announceDurationUpdated(event.title, nextRange)
+          : copy.announceEventRescheduled(event.title, nextDateLabel, nextRange);
+
+      setLiveAnnouncement(announcement);
+      if (typeof window !== 'undefined') {
+        if (liveAnnouncementTimerRef.current !== undefined) {
+          window.clearTimeout(liveAnnouncementTimerRef.current);
+        }
+        liveAnnouncementTimerRef.current = window.setTimeout(() => {
+          setLiveAnnouncement('');
+          liveAnnouncementTimerRef.current = undefined;
+        }, 4000);
+      }
+
+      pushToast({
+        title: mode === 'resize' ? copy.durationUpdated : copy.eventRescheduled,
+        tone: 'neutral',
+        duration: UNDO_TOAST_DURATION_MS,
+        action: {
+          label: copy.undoAction,
+          onClick: () => {
+            updateEvent(event.id, previousSnapshot);
+          },
+        },
+      });
+    },
+    [copy, locale, pushToast, todayIso, updateEvent],
+  );
+
+  const { dragPreview, handleEventPointerDown, consumeClickSuppression, clearClickSuppression } =
+    useCalendarEventDrag({
+      surfaceRef,
+      visibleDays,
+      enabled: viewMode !== 'agenda',
+      onCommit: handleDragCommit,
+    });
+
   // Workspace keyboard shortcuts: T (Today), D (Day), W (Week), A (Agenda), C (Create), [ / ] (Prev / Next)
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1086,6 +1223,7 @@ export function CalendarWorkspace({
     <section
       className={cn('cedar-cal-layout', className)}
       data-dock-open={dock !== null ? 'true' : undefined}
+      data-dragging-mode={dragPreview ? dragPreview.mode : undefined}
       aria-label={t('nav.calendar')}
       data-testid="calendar-route"
     >
@@ -1610,29 +1748,18 @@ export function CalendarWorkspace({
 
                           {/* Positioned Calendar Events & Scheduled Tasks */}
                           {positionedItems.map((item) => {
-                            const gridStartMinutes = GRID_START_HOUR * 60;
-                            const gridEndMinutes = (GRID_END_HOUR + 1) * 60;
-                            const clampedStart = Math.max(
-                              gridStartMinutes,
-                              Math.min(gridEndMinutes - 30, item.startMinutes),
+                            const { style: positionStyle, isShort } = buildTimedBlockPositionStyle(
+                              item.startMinutes,
+                              item.durationMinutes,
+                              item.colIndex,
+                              item.colCount,
+                              item.kind,
                             );
-                            const clampedEnd = Math.min(
-                              gridEndMinutes,
-                              Math.max(clampedStart + 30, item.startMinutes + item.durationMinutes),
-                            );
-                            const offsetHours = (clampedStart - gridStartMinutes) / 60;
-                            const heightHours = (clampedEnd - clampedStart) / 60;
-
-                            const positionStyle: CSSProperties = {
-                              insetBlockStart: `calc(${offsetHours} * var(--cedar-cal-hour-height) + 2px)`,
-                              blockSize: `max(1.75rem, calc(${heightHours} * var(--cedar-cal-hour-height) - 4px))`,
-                              insetInlineStart: `calc(${(item.colIndex / item.colCount) * 100}% + 3px)`,
-                              inlineSize: `calc(${100 / item.colCount}% - 6px)`,
-                            };
 
                             if (item.kind === 'event' && item.event) {
                               const { event } = item;
                               const isSelected = dock?.mode === 'edit' && dock.eventId === event.id;
+                              const isDraggingThis = dragPreview?.eventId === event.id;
                               return (
                                 <button
                                   key={item.key}
@@ -1642,8 +1769,23 @@ export function CalendarWorkspace({
                                   data-event-id={event.id}
                                   data-tone={event.colorTone ?? 'accent'}
                                   data-selected={isSelected ? 'true' : undefined}
+                                  data-short={isShort ? 'true' : undefined}
+                                  data-dragging={isDraggingThis ? 'true' : undefined}
                                   className="cedar-cal-block cedar-cal-block--event cedar-pressable"
-                                  onClick={() => openEditDock(event)}
+                                  onPointerDown={(pointerEvent) =>
+                                    handleEventPointerDown(pointerEvent, event, 'move')
+                                  }
+                                  onKeyDown={(keyEvent) => {
+                                    if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
+                                      clearClickSuppression();
+                                    }
+                                  }}
+                                  onClick={() => {
+                                    if (consumeClickSuppression()) {
+                                      return;
+                                    }
+                                    openEditDock(event);
+                                  }}
                                 >
                                   <span className="cedar-cal-block__time cedar-tabular">
                                     {formatEventTime24(event.startHour, event.startMinute)}
@@ -1652,6 +1794,15 @@ export function CalendarWorkspace({
                                   {event.location && event.durationMinutes >= 60 ? (
                                     <span className="cedar-cal-block__sub">{event.location}</span>
                                   ) : null}
+                                  <span
+                                    className="cedar-cal-block__resize-handle"
+                                    data-resize-handle="true"
+                                    aria-hidden="true"
+                                    onPointerDown={(pointerEvent) => {
+                                      pointerEvent.stopPropagation();
+                                      handleEventPointerDown(pointerEvent, event, 'resize');
+                                    }}
+                                  />
                                 </button>
                               );
                             }
@@ -1710,6 +1861,50 @@ export function CalendarWorkspace({
 
                             return null;
                           })}
+
+                          {/* Snapped 15-Minute Drag / Resize Live Preview */}
+                          {dragPreview !== null && dragPreview.dateIso === day.dateIso
+                            ? (() => {
+                                const { style: previewStyle, isShort: previewShort } =
+                                  buildTimedBlockPositionStyle(
+                                    dragPreview.startMinutes,
+                                    dragPreview.durationMinutes,
+                                    0,
+                                    1,
+                                    'event',
+                                  );
+                                return (
+                                  <div
+                                    aria-hidden="true"
+                                    style={previewStyle}
+                                    data-testid="calendar-drag-preview"
+                                    data-drag-mode={dragPreview.mode}
+                                    data-tone={dragPreview.colorTone}
+                                    data-short={previewShort ? 'true' : undefined}
+                                    className="cedar-cal-block cedar-cal-block--event cedar-cal-block--drag-preview"
+                                  >
+                                    <span
+                                      className="cedar-cal-drag-badge cedar-tabular"
+                                      data-testid="calendar-drag-badge"
+                                      data-edge={dragPreview.startMinutes < 45 ? 'top' : undefined}
+                                    >
+                                      {formatMinutesTimeRange(
+                                        dragPreview.startMinutes,
+                                        dragPreview.durationMinutes,
+                                      )}
+                                    </span>
+                                    <div className="cedar-cal-block__preview-inner">
+                                      <span className="cedar-cal-block__time cedar-tabular">
+                                        {formatMinutesTime24(dragPreview.startMinutes)}
+                                      </span>
+                                      <span className="cedar-cal-block__title">
+                                        {dragPreview.title}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })()
+                            : null}
                         </div>
                       );
                     })}
@@ -1751,6 +1946,15 @@ export function CalendarWorkspace({
           />
         </Suspense>
       ) : null}
+
+      <output
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="calendar-drag-live-region"
+      >
+        {liveAnnouncement}
+      </output>
 
       <ToastStack
         toasts={toasts}

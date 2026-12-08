@@ -361,6 +361,11 @@
     font-family: var(--font-sans);
   }
 
+  .cedar-task-meta-item--accent:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+
   .cedar-task-meta-item[data-priority="high"] {
     background-color: var(--status-danger-soft);
     color: var(--status-danger);

@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS } from '@cedar/domain';
+import { ATTACHMENT_LIMITS } from '@cedar/domain/constants';
 import type { SupportedLocale } from '@cedar/i18n';
 import {
   VoiceCapsule,

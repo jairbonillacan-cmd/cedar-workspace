@@ -127,6 +127,7 @@ export {
   CedarApiError,
   isAttachmentLimitExceededError,
   isCedarApiError,
+  isConflictError,
   isInsufficientCreditsError,
   isRateLimitedError,
   isStorageQuotaExceededError,
@@ -144,5 +145,6 @@ export type {
   HttpMethod,
   QueryParamValue,
   RequestOptions,
+  ResponseSchema,
   UploadRequestOptions,
 } from './http';

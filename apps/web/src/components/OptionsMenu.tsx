@@ -1,13 +1,13 @@
 import type { SupportedLocale } from '@cedar/i18n';
 import { cn } from '@cedar/ui';
-import { Gauge, LogIn, LogOut, Moon, Palette, Search, Settings, Sun } from 'lucide-react';
+import { Gauge, Keyboard, LogIn, LogOut, Moon, Palette, Search, Settings, Sun } from 'lucide-react';
 import { AnimatePresence, LayoutGroup } from 'motion/react';
 import * as m from 'motion/react-m';
 import { type ReactNode, type RefObject, useCallback, useId, useRef, useState } from 'react';
 import { useAuthState, useCredits } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
 import { useRouter } from '../lib/router';
-import { useTheme } from '../lib/theme';
+import { useResolvedTheme, useThemeActions } from '../lib/theme';
 import { HoverHighlight, MorphLayer } from './morph';
 import {
   MORPH_SURFACE_TRANSITION,
@@ -26,6 +26,7 @@ interface OptionsMenuCopy {
   readonly appearance: string;
   readonly usageAndCredits: string;
   readonly toggleTheme: string;
+  readonly keyboardShortcuts: string;
   readonly lightShort: string;
   readonly darkShort: string;
   readonly switchToLightAria: string;
@@ -40,6 +41,7 @@ const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
     appearance: 'Apariencia',
     usageAndCredits: 'Uso y Créditos',
     toggleTheme: 'Cambiar tema',
+    keyboardShortcuts: 'Atajos de teclado',
     lightShort: 'Claro',
     darkShort: 'Oscuro',
     switchToLightAria: 'Cambiar a tema claro',
@@ -52,6 +54,7 @@ const OPTIONS_MENU_COPY: Readonly<Record<SupportedLocale, OptionsMenuCopy>> = {
     appearance: 'Appearance',
     usageAndCredits: 'Usage & Credits',
     toggleTheme: 'Switch theme',
+    keyboardShortcuts: 'Keyboard shortcuts',
     lightShort: 'Light',
     darkShort: 'Dark',
     switchToLightAria: 'Switch to light theme',
@@ -87,6 +90,7 @@ export interface OptionsMenuProps {
   readonly overlapTrigger?: boolean;
   readonly onOpenAppearance: () => void;
   readonly onOpenSearch?: () => void;
+  readonly onOpenShortcuts?: () => void;
   /** Shared layoutId with the trigger's <MorphGhost>, so the menu grows out of it. */
   readonly morphId?: string;
   /**
@@ -108,12 +112,14 @@ export function OptionsMenu({
   overlapTrigger = false,
   onOpenAppearance,
   onOpenSearch,
+  onOpenShortcuts,
   morphId,
   titleMorphId,
   className,
 }: OptionsMenuProps): ReactNode {
   const { locale, t } = useI18n();
-  const { resolvedTheme, setMode } = useTheme();
+  const resolvedTheme = useResolvedTheme();
+  const { setMode } = useThemeActions();
   const { push, replace } = useRouter();
   const { user, isAuthenticated, signOut } = useAuthState();
   const credits = useCredits();
@@ -126,6 +132,11 @@ export function OptionsMenu({
     onOpenChange(false);
     onOpenSearch?.();
   }, [onOpenChange, onOpenSearch]);
+
+  const handleOpenShortcuts = useCallback(() => {
+    onOpenChange(false);
+    onOpenShortcuts?.();
+  }, [onOpenChange, onOpenShortcuts]);
 
   const handleOpenSettings = useCallback(() => {
     onOpenChange(false);
@@ -233,6 +244,7 @@ export function OptionsMenu({
               onOpenSettings={handleOpenSettings}
               onOpenAppearance={handleOpenAppearance}
               onOpenSearch={onOpenSearch ? handleOpenSearch : undefined}
+              onOpenShortcuts={onOpenShortcuts ? handleOpenShortcuts : undefined}
               onOpenCredits={handleOpenCredits}
               onToggleTheme={handleToggleTheme}
               onSignOut={handleSignOut}
@@ -257,6 +269,7 @@ interface OptionsMenuItemsProps {
   readonly onOpenSettings: () => void;
   readonly onOpenAppearance: () => void;
   readonly onOpenSearch?: () => void;
+  readonly onOpenShortcuts?: () => void;
   readonly onOpenCredits: () => void;
   readonly onToggleTheme: () => void;
   readonly onSignOut: () => void;
@@ -275,6 +288,7 @@ function OptionsMenuItems({
   onOpenSettings,
   onOpenAppearance,
   onOpenSearch,
+  onOpenShortcuts,
   onOpenCredits,
   onToggleTheme,
   onSignOut,
@@ -372,6 +386,20 @@ function OptionsMenuItems({
           onSelect={onToggleTheme}
           trailing={<span className="cedar-options-menu__pill">{nextThemeLabel}</span>}
         />
+        {onOpenShortcuts ? (
+          <OptionsMenuRow
+            {...rowProps}
+            id="shortcuts"
+            icon={<Keyboard size={15} strokeWidth={1.5} />}
+            label={copy.keyboardShortcuts}
+            onSelect={onOpenShortcuts}
+            trailing={
+              <span className="cedar-options-menu__pill cedar-tabular" aria-hidden="true">
+                ?
+              </span>
+            }
+          />
+        ) : null}
 
         <m.hr variants={morphStaggerChild} className="cedar-options-menu__divider" />
 

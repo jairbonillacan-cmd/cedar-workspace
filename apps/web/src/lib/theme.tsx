@@ -1,13 +1,5 @@
 import type { ThemeMode } from '@cedar/domain';
-import {
-  type ReactNode,
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react';
 
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -366,25 +358,33 @@ export function applyWorkspacePrefsToDocument(
   }
 }
 
-export interface ThemeContextValue {
-  readonly mode: ThemeMode;
-  readonly resolvedTheme: ResolvedTheme;
+export interface ThemeActions {
   readonly setMode: (nextMode: ThemeMode) => void;
-  readonly palette: CedarPalette;
   readonly setPalette: (nextPalette: CedarPalette) => void;
-  readonly navStyle: NavStyle;
   readonly setNavStyle: (nextNavStyle: NavStyle) => void;
-  readonly textScale: TextScale;
   readonly setTextScale: (nextScale: TextScale) => void;
-  readonly editorWidth: EditorWidth;
   readonly setEditorWidth: (nextWidth: EditorWidth) => void;
-  readonly taskDensity: TaskDensity;
   readonly setTaskDensity: (nextDensity: TaskDensity) => void;
-  readonly reduceMotion: boolean;
   readonly setReduceMotion: (nextReduce: boolean) => void;
 }
 
+export interface ThemeContextValue extends ThemeActions {
+  readonly mode: ThemeMode;
+  readonly resolvedTheme: ResolvedTheme;
+  readonly palette: CedarPalette;
+  readonly navStyle: NavStyle;
+  readonly textScale: TextScale;
+  readonly editorWidth: EditorWidth;
+  readonly taskDensity: TaskDensity;
+  readonly reduceMotion: boolean;
+}
+
 const ThemeContext = createContext<ThemeContextValue | null>(null);
+const ResolvedThemeContext = createContext<ResolvedTheme | null>(null);
+const ThemeModeContext = createContext<ThemeMode | null>(null);
+const NavStyleContext = createContext<NavStyle | null>(null);
+const ReduceMotionContext = createContext<boolean | null>(null);
+const ThemeActionsContext = createContext<ThemeActions | null>(null);
 
 export interface ThemeProviderProps {
   readonly initialMode?: ThemeMode;
@@ -430,40 +430,39 @@ export function ThemeProvider({
 
   const resolvedTheme = resolveTheme(mode, systemTheme);
 
-  const setMode = useCallback((nextMode: ThemeMode) => {
-    setModeState(nextMode);
-    writeStoredThemeMode(nextMode);
-  }, []);
-
-  const setPalette = useCallback((nextPalette: CedarPalette) => {
-    setPaletteState(nextPalette);
-    writeStoredPalette(nextPalette);
-  }, []);
-
-  const setNavStyle = useCallback((nextNavStyle: NavStyle) => {
-    setNavStyleState(nextNavStyle);
-    writeStoredNavStyle(nextNavStyle);
-  }, []);
-
-  const setTextScale = useCallback((nextScale: TextScale) => {
-    setTextScaleState(nextScale);
-    writeStoredTextScale(nextScale);
-  }, []);
-
-  const setEditorWidth = useCallback((nextWidth: EditorWidth) => {
-    setEditorWidthState(nextWidth);
-    writeStoredEditorWidth(nextWidth);
-  }, []);
-
-  const setTaskDensity = useCallback((nextDensity: TaskDensity) => {
-    setTaskDensityState(nextDensity);
-    writeStoredTaskDensity(nextDensity);
-  }, []);
-
-  const setReduceMotion = useCallback((nextReduce: boolean) => {
-    setReduceMotionState(nextReduce);
-    writeStoredReduceMotion(nextReduce);
-  }, []);
+  const actions = useMemo<ThemeActions>(
+    () => ({
+      setMode: (nextMode: ThemeMode) => {
+        setModeState(nextMode);
+        writeStoredThemeMode(nextMode);
+      },
+      setPalette: (nextPalette: CedarPalette) => {
+        setPaletteState(nextPalette);
+        writeStoredPalette(nextPalette);
+      },
+      setNavStyle: (nextNavStyle: NavStyle) => {
+        setNavStyleState(nextNavStyle);
+        writeStoredNavStyle(nextNavStyle);
+      },
+      setTextScale: (nextScale: TextScale) => {
+        setTextScaleState(nextScale);
+        writeStoredTextScale(nextScale);
+      },
+      setEditorWidth: (nextWidth: EditorWidth) => {
+        setEditorWidthState(nextWidth);
+        writeStoredEditorWidth(nextWidth);
+      },
+      setTaskDensity: (nextDensity: TaskDensity) => {
+        setTaskDensityState(nextDensity);
+        writeStoredTaskDensity(nextDensity);
+      },
+      setReduceMotion: (nextReduce: boolean) => {
+        setReduceMotionState(nextReduce);
+        writeStoredReduceMotion(nextReduce);
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     applyThemeToDocument(mode, resolvedTheme);
@@ -537,46 +536,86 @@ export function ThemeProvider({
     () => ({
       mode,
       resolvedTheme,
-      setMode,
       palette,
-      setPalette,
       navStyle,
-      setNavStyle,
       textScale,
-      setTextScale,
       editorWidth,
-      setEditorWidth,
       taskDensity,
-      setTaskDensity,
       reduceMotion,
-      setReduceMotion,
+      ...actions,
     }),
     [
       mode,
       resolvedTheme,
-      setMode,
       palette,
-      setPalette,
       navStyle,
-      setNavStyle,
       textScale,
-      setTextScale,
       editorWidth,
-      setEditorWidth,
       taskDensity,
-      setTaskDensity,
       reduceMotion,
-      setReduceMotion,
+      actions,
     ],
   );
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return (
+    <ThemeActionsContext.Provider value={actions}>
+      <ThemeModeContext.Provider value={mode}>
+        <ResolvedThemeContext.Provider value={resolvedTheme}>
+          <NavStyleContext.Provider value={navStyle}>
+            <ReduceMotionContext.Provider value={reduceMotion}>
+              <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+            </ReduceMotionContext.Provider>
+          </NavStyleContext.Provider>
+        </ResolvedThemeContext.Provider>
+      </ThemeModeContext.Provider>
+    </ThemeActionsContext.Provider>
+  );
 }
 
 export function useTheme(): ThemeContextValue {
   const context = useContext(ThemeContext);
   if (!context) {
     throw new Error('useTheme must be used within a ThemeProvider');
+  }
+  return context;
+}
+
+export function useResolvedTheme(): ResolvedTheme {
+  const context = useContext(ResolvedThemeContext);
+  if (context === null) {
+    throw new Error('useResolvedTheme must be used within a ThemeProvider');
+  }
+  return context;
+}
+
+export function useThemeMode(): ThemeMode {
+  const context = useContext(ThemeModeContext);
+  if (context === null) {
+    throw new Error('useThemeMode must be used within a ThemeProvider');
+  }
+  return context;
+}
+
+export function useNavStyle(): NavStyle {
+  const context = useContext(NavStyleContext);
+  if (context === null) {
+    throw new Error('useNavStyle must be used within a ThemeProvider');
+  }
+  return context;
+}
+
+export function useReduceMotion(): boolean {
+  const context = useContext(ReduceMotionContext);
+  if (context === null) {
+    throw new Error('useReduceMotion must be used within a ThemeProvider');
+  }
+  return context;
+}
+
+export function useThemeActions(): ThemeActions {
+  const context = useContext(ThemeActionsContext);
+  if (context === null) {
+    throw new Error('useThemeActions must be used within a ThemeProvider');
   }
   return context;
 }

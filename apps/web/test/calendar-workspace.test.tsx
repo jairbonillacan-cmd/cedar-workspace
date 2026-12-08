@@ -1201,4 +1201,429 @@ describe('CalendarWorkspace', () => {
     await new Promise((resolve) => window.setTimeout(resolve, 40));
     expect(document.activeElement).not.toBe(within(dock).getByLabelText('Título'));
   });
+
+  describe('15-minute drag-to-reschedule and bottom-edge drag-to-resize', () => {
+    function dispatchPointer(
+      target: Element | Node | Document | Window,
+      type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+      init: {
+        readonly button?: number;
+        readonly clientX?: number;
+        readonly clientY?: number;
+        readonly pointerId?: number;
+        readonly pointerType?: 'mouse' | 'pen' | 'touch';
+      } = {},
+    ): void {
+      const eventInit: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        button: init.button ?? 0,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+      };
+      const event = new MouseEvent(type, eventInit);
+      Object.defineProperty(event, 'pointerId', {
+        configurable: true,
+        value: init.pointerId ?? 1,
+      });
+      Object.defineProperty(event, 'pointerType', {
+        configurable: true,
+        value: init.pointerType ?? 'mouse',
+      });
+      fireEvent(target, event);
+    }
+
+    function mockWeekGridGeometry(container: HTMLElement): void {
+      const gutterCell = container.querySelector<HTMLElement>('.cedar-cal-gutter__cell');
+      if (gutterCell) {
+        vi.spyOn(gutterCell, 'getBoundingClientRect').mockReturnValue({
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          bottom: 56,
+          right: 56,
+          width: 56,
+          height: 56,
+          toJSON: () => ({}),
+        } as DOMRect);
+      }
+      const columnsEl = container.querySelector<HTMLElement>('.cedar-cal-columns');
+      if (columnsEl) {
+        vi.spyOn(columnsEl, 'getBoundingClientRect').mockReturnValue({
+          x: 56,
+          y: 0,
+          top: 0,
+          left: 56,
+          bottom: 1344,
+          right: 756,
+          width: 700,
+          height: 1344,
+          toJSON: () => ({}),
+        } as DOMRect);
+      }
+    }
+
+    it('opens Edit Dock on clicks under the 6px movement threshold without mutating the event', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-click-guard',
+          title: 'Revisión rápida',
+          dateIso: FIXED_TODAY_ISO,
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'accent',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      const eventBtn = screen.getByRole('button', { name: /Revisión rápida/ });
+
+      // Move 5px total (hypot(3, 4) = 5 <= 6px threshold): must NOT enter drag state
+      dispatchPointer(eventBtn, 'pointerdown', {
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 500,
+      });
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'mouse',
+        clientX: 303,
+        clientY: 504,
+      });
+
+      expect(screen.queryByTestId('calendar-drag-preview')).not.toBeInTheDocument();
+      expect(eventBtn).not.toHaveAttribute('data-dragging');
+
+      dispatchPointer(window, 'pointerup', {
+        pointerType: 'mouse',
+        clientX: 303,
+        clientY: 504,
+      });
+      fireEvent.click(eventBtn);
+
+      // Falls through cleanly to Edit Dock without modifying stored event
+      const dock = await screen.findByTestId('calendar-event-dock');
+      expect(within(dock).getByRole('heading', { name: 'Editar evento' })).toBeInTheDocument();
+      expect(within(dock).getByLabelText('Título')).toHaveValue('Revisión rápida');
+
+      const stored = readStoredWorkspaceEvents('local')[0];
+      expect(stored?.dateIso).toBe(FIXED_TODAY_ISO);
+      expect(stored?.startHour).toBe(10);
+      expect(stored?.startMinute).toBe(0);
+      expect(stored?.durationMinutes).toBe(60);
+      expect(stored?.updatedAt).toBe('2026-12-09T08:00:00.000Z');
+    });
+
+    it('snaps vertical and horizontal Week drag to 15-min increments across columns, syncs open Edit Dock, announces status, and restores via Undo', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-drag-move',
+          title: 'Diseño de producto',
+          dateIso: FIXED_TODAY_ISO, // Wed Dec 9 (column index 2 -> left 256..356)
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'accent',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      const eventBtn = screen.getByRole('button', { name: /Diseño de producto/ });
+
+      // Open Edit Dock first so we verify live schedule sync when the open event is dragged
+      fireEvent.click(eventBtn);
+      const editDock = await screen.findByTestId('calendar-event-dock');
+      expect(within(editDock).getByRole('button', { name: 'Hora: 10:00' })).toBeInTheDocument();
+
+      // Drag from Wed 10:00 down +70px (+5 quarter steps = +75m -> 11:15) and right to Thu column (clientX = 400)
+      dispatchPointer(eventBtn, 'pointerdown', {
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 500,
+      });
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'mouse',
+        clientX: 400,
+        clientY: 570,
+      });
+
+      expect(eventBtn).toHaveAttribute('data-dragging', 'true');
+      const preview = screen.getByTestId('calendar-drag-preview');
+      expect(preview.closest('.cedar-cal-day-col')).toHaveAttribute(
+        'data-date',
+        FIXED_TOMORROW_ISO,
+      );
+      expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('11:15 – 12:15');
+
+      // Moving to the end of the day formats 24:00 cleanly
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'mouse',
+        clientX: 400,
+        clientY: 500 + 13 * 56,
+      });
+      expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('23:00 – 24:00');
+
+      // Move back to Thu 11:15 – 12:15 and commit drop
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'mouse',
+        clientX: 400,
+        clientY: 570,
+      });
+      dispatchPointer(window, 'pointerup', {
+        pointerType: 'mouse',
+        clientX: 400,
+        clientY: 570,
+      });
+
+      // Trailing click right after drag is suppressed
+      fireEvent.click(eventBtn);
+
+      expect(screen.queryByTestId('calendar-drag-preview')).not.toBeInTheDocument();
+      const updated = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-drag-move');
+      expect(updated?.dateIso).toBe(FIXED_TOMORROW_ISO);
+      expect(updated?.startHour).toBe(11);
+      expect(updated?.startMinute).toBe(15);
+      expect(updated?.durationMinutes).toBe(60);
+
+      // Open Edit Dock immediately reflects the dragged date and time
+      const syncedDock = screen.getByTestId('calendar-event-dock');
+      expect(within(syncedDock).getByRole('button', { name: /Fecha: Mañana/ })).toHaveAttribute(
+        'data-date',
+        FIXED_TOMORROW_ISO,
+      );
+      expect(within(syncedDock).getByRole('button', { name: 'Hora: 11:15' })).toBeInTheDocument();
+
+      // Screen-reader status region announces committed reschedule
+      const liveRegion = screen.getByTestId('calendar-drag-live-region');
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+      expect(liveRegion).toHaveTextContent(/11:15 – 12:15/);
+
+      // Undo toast restores exact original day and time
+      expect(screen.getByText('Evento reprogramado')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Deshacer' }));
+
+      const restored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-drag-move');
+      expect(restored?.dateIso).toBe(FIXED_TODAY_ISO);
+      expect(restored?.startHour).toBe(10);
+      expect(restored?.startMinute).toBe(0);
+      expect(restored?.durationMinutes).toBe(60);
+    });
+
+    it('resizes via bottom-edge handle in 15-min steps, enforces min 15m and max <= 1365m all-day guard, and supports Undo', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-resize-midday',
+          title: 'Standup de equipo',
+          dateIso: FIXED_TODAY_ISO,
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'success',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+        {
+          id: 'evt-resize-midnight',
+          title: 'Ventana de mantenimiento',
+          dateIso: FIXED_TOMORROW_ISO,
+          startHour: 0,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'warning',
+          createdAt: '2026-12-09T08:05:00.000Z',
+          updatedAt: '2026-12-09T08:05:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      // 1. Drag bottom handle far UP -> clamps to minimum 15 minutes with compact 1/4-hour layout
+      const middayBtn = screen.getByRole('button', { name: /Standup de equipo/ });
+      const middayHandle = middayBtn.querySelector<HTMLElement>('[data-resize-handle="true"]');
+      expect(middayHandle).not.toBeNull();
+
+      if (middayHandle) {
+        dispatchPointer(middayHandle, 'pointerdown', {
+          button: 0,
+          pointerType: 'mouse',
+          clientX: 300,
+          clientY: 616,
+        });
+        dispatchPointer(window, 'pointermove', {
+          pointerType: 'mouse',
+          clientX: 300,
+          clientY: 400,
+        });
+        expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('10:00 – 10:15');
+
+        dispatchPointer(window, 'pointerup', {
+          pointerType: 'mouse',
+          clientX: 300,
+          clientY: 400,
+        });
+      }
+
+      const shrunk = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-resize-midday');
+      expect(shrunk?.durationMinutes).toBe(15);
+      expect(shrunk?.allDay).toBeFalsy();
+
+      const updatedMiddayBtn = screen.getByRole('button', { name: /Standup de equipo/ });
+      expect(updatedMiddayBtn).toHaveAttribute('data-short', 'true');
+      expect(updatedMiddayBtn.style.blockSize).toBe(
+        'calc(0.25 * var(--cedar-cal-hour-height) - 2px)',
+      );
+
+      // Undo toast restores 60-minute duration
+      expect(screen.getByText('Duración actualizada')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Deshacer' }));
+      expect(
+        readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-resize-midday')
+          ?.durationMinutes,
+      ).toBe(60);
+
+      // 2. Drag bottom handle of 00:00 event far DOWN -> clamps strictly to <= 1365m (never all-day!)
+      const midnightBtn = screen.getByRole('button', { name: /Ventana de mantenimiento/ });
+      const midnightHandle = midnightBtn.querySelector<HTMLElement>('[data-resize-handle="true"]');
+      expect(midnightHandle).not.toBeNull();
+
+      if (midnightHandle) {
+        dispatchPointer(midnightHandle, 'pointerdown', {
+          button: 0,
+          pointerType: 'mouse',
+          clientX: 400,
+          clientY: 56,
+        });
+        dispatchPointer(window, 'pointermove', {
+          pointerType: 'mouse',
+          clientX: 400,
+          clientY: 2056,
+        });
+        expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('00:00 – 22:45');
+
+        dispatchPointer(window, 'pointerup', {
+          pointerType: 'mouse',
+          clientX: 400,
+          clientY: 2056,
+        });
+      }
+
+      const stretched = readStoredWorkspaceEvents('local').find(
+        (e) => e.id === 'evt-resize-midnight',
+      );
+      expect(stretched?.durationMinutes).toBe(1365);
+      expect(stretched?.allDay).toBeFalsy();
+      expect(screen.queryByTestId('calendar-allday-strip')).not.toBeInTheDocument();
+    });
+
+    it('cancels an active drag on Escape without mutating the event or closing an open dock', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-escape-cancel',
+          title: 'Sesión protegida',
+          dateIso: FIXED_TODAY_ISO,
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'accent',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      const eventBtn = screen.getByRole('button', { name: /Sesión protegida/ });
+      fireEvent.click(eventBtn);
+      await screen.findByTestId('calendar-event-dock');
+      expect(screen.getByTestId('calendar-route')).toHaveAttribute('data-dock-open', 'true');
+
+      dispatchPointer(eventBtn, 'pointerdown', {
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 500,
+      });
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 556,
+      });
+      expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('11:00 – 12:00');
+
+      // Escape cancels drag cleanly and preserves the open Edit Dock
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(screen.queryByTestId('calendar-drag-preview')).not.toBeInTheDocument();
+      expect(eventBtn).not.toHaveAttribute('data-dragging');
+      expect(screen.getByTestId('calendar-route')).toHaveAttribute('data-dock-open', 'true');
+      expect(screen.queryByText('Evento reprogramado')).not.toBeInTheDocument();
+
+      const stored = readStoredWorkspaceEvents('local')[0];
+      expect(stored?.dateIso).toBe(FIXED_TODAY_ISO);
+      expect(stored?.startHour).toBe(10);
+      expect(stored?.startMinute).toBe(0);
+      expect(stored?.durationMinutes).toBe(60);
+    });
+
+    it('ignores touch pointer gestures so mobile touch scrolling stays native', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-touch-guard',
+          title: 'Evento táctil',
+          dateIso: FIXED_TODAY_ISO,
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'accent',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      const eventBtn = screen.getByRole('button', { name: /Evento táctil/ });
+
+      dispatchPointer(eventBtn, 'pointerdown', {
+        button: 0,
+        pointerType: 'touch',
+        clientX: 300,
+        clientY: 500,
+      });
+      dispatchPointer(window, 'pointermove', {
+        pointerType: 'touch',
+        clientX: 300,
+        clientY: 612,
+      });
+
+      expect(screen.queryByTestId('calendar-drag-preview')).not.toBeInTheDocument();
+      expect(eventBtn).not.toHaveAttribute('data-dragging');
+
+      dispatchPointer(window, 'pointerup', {
+        pointerType: 'touch',
+        clientX: 300,
+        clientY: 612,
+      });
+
+      const stored = readStoredWorkspaceEvents('local')[0];
+      expect(stored?.dateIso).toBe(FIXED_TODAY_ISO);
+      expect(stored?.startHour).toBe(10);
+      expect(stored?.startMinute).toBe(0);
+      expect(stored?.durationMinutes).toBe(60);
+    });
+  });
 });

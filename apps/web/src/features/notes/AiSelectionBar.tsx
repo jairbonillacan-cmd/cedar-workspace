@@ -13,7 +13,7 @@ import {
   useState,
 } from 'react';
 import './AiSelectionBar.css';
-import type { SelectionQuickActionType } from './aiLocalExtractor';
+import type { SelectionQuickActionType } from './aiErrors';
 
 export interface SelectionAnchorRect {
   readonly top: number;

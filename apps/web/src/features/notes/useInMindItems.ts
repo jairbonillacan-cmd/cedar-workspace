@@ -2,6 +2,20 @@ import type { CreateInMindInput, InMindItem, InMindStatus } from '@cedar/api-cli
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  type OfflineEntityQueueEntry,
+  type PendingOfflineOpSets,
+  enqueueOfflineEntityMutation,
+  extractPendingOfflineOpSets,
+  getPendingEntitySets,
+  hasPendingOfflineEntityMutations,
+  isBrowserOffline,
+  isRetryableEntityError,
+  readOfflineEntityQueue,
+  replayOfflineEntityQueue,
+} from '../../lib/offline-entity-queue';
 
 export interface WorkspaceInMindItem {
   readonly id: string;
@@ -236,6 +250,24 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
   const mutationEpochRef = useRef(0);
   const itemIdAliasRef = useRef<Map<string, string>>(new Map());
   const closedItemIdsRef = useRef<Set<string>>(new Set());
+  const deletedItemIdsRef = useRef<Set<string>>(new Set());
+  const pendingOfflineOpsRef = useRef<PendingOfflineOpSets | null>(null);
+  if (pendingOfflineOpsRef.current === null) {
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'in_mind',
+    );
+  }
+
+  const enqueueInMindMutation = useCallback(
+    (targetUserId: string, input: Parameters<typeof enqueueOfflineEntityMutation>[1]): void => {
+      const nextEntries = enqueueOfflineEntityMutation(targetUserId, input);
+      if (activeUserIdRef.current === targetUserId) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(nextEntries, 'in_mind');
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -251,6 +283,11 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     lastHydratedUserIdRef.current = userId;
     itemIdAliasRef.current.clear();
     closedItemIdsRef.current.clear();
+    deletedItemIdsRef.current.clear();
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'in_mind',
+    );
     const hydrated = readStoredInMindItems(userId);
     itemsCacheRef.current.set(userId, hydrated);
     setItems(hydrated);
@@ -260,11 +297,32 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
     if (typeof window === 'undefined') {
       return;
     }
+    const queueStorageKey = `${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${userId}`;
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
         const next = readStoredInMindItems(userId);
         itemsCacheRef.current.set(userId, next);
         setItems(next);
+      }
+      if (event.key === null || event.key === queueStorageKey) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+          readOfflineEntityQueue(userId),
+          'in_mind',
+        );
+      }
+    };
+    const handleQueueSync = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly entries?: readonly OfflineEntityQueueEntry[];
+        }>
+      ).detail;
+      if (!detail?.key || detail.key === queueStorageKey) {
+        const entries = Array.isArray(detail?.entries)
+          ? detail.entries
+          : readOfflineEntityQueue(userId);
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(entries, 'in_mind');
       }
     };
     const handleInternalSync = (event: Event) => {
@@ -289,9 +347,11 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
 
     window.addEventListener('storage', handleStorage);
     window.addEventListener(IN_MIND_SYNC_EVENT, handleInternalSync);
+    window.addEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     return () => {
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener(IN_MIND_SYNC_EVENT, handleInternalSync);
+      window.removeEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     };
   }, [storageKey, userId]);
 
@@ -335,6 +395,63 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       }
 
       try {
+        if (!isBrowserOffline() && hasPendingOfflineEntityMutations(targetUserId, 'in_mind')) {
+          await replayOfflineEntityQueue({
+            userId: targetUserId,
+            domain: 'in_mind',
+            apiClient,
+            idAliasMap: itemIdAliasRef.current,
+            onEntityIdRemapped: (localId, remoteId) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              itemIdAliasRef.current.set(localId, remoteId);
+              if (closedItemIdsRef.current.has(localId)) {
+                closedItemIdsRef.current.add(remoteId);
+              }
+              if (deletedItemIdsRef.current.has(localId)) {
+                deletedItemIdsRef.current.add(remoteId);
+              }
+              commitItemsForUser(targetUserId, (previous) =>
+                previous.map((entry) =>
+                  entry.id === localId ? { ...entry, id: remoteId } : entry,
+                ),
+              );
+            },
+            onInMindReconciled: (localId, serverItem, meta) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              if (serverItem.id !== localId) {
+                itemIdAliasRef.current.set(localId, serverItem.id);
+              }
+              commitItemsForUser(targetUserId, (previous) =>
+                previous.map((entry) => {
+                  if (entry.id !== localId && entry.id !== serverItem.id) {
+                    return entry;
+                  }
+                  if (meta.clientUpdatedAt && entry.updatedAt !== meta.clientUpdatedAt) {
+                    return { ...entry, id: serverItem.id };
+                  }
+                  return mapApiInMindToWorkspace(serverItem);
+                }),
+              );
+            },
+          });
+
+          if (
+            isCancelled?.() ||
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          if (mutationEpochRef.current !== requestEpoch) {
+            return;
+          }
+        }
+
         const response = await apiClient.inMind.list({ status: 'open' });
         if (
           isCancelled?.() ||
@@ -348,11 +465,39 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
           return;
         }
 
-        const mapped = dedupeInMindItems(
-          response.items
-            .filter((entry) => entry.deletedAt === null && isOpenInMindStatus(entry.status))
-            .map(mapApiInMindToWorkspace),
+        const localItems =
+          itemsCacheRef.current.get(targetUserId) ?? readStoredInMindItems(targetUserId);
+        const localById = new Map(localItems.map((entry) => [entry.id, entry] as const));
+        const { dirtyIds, deletedIds } = getPendingEntitySets(targetUserId, 'in_mind');
+
+        const seenServerIds = new Set<string>();
+        const serverMapped: WorkspaceInMindItem[] = [];
+        for (const entry of response.items) {
+          if (
+            entry.deletedAt !== null ||
+            !isOpenInMindStatus(entry.status) ||
+            deletedIds.has(entry.id)
+          ) {
+            continue;
+          }
+          seenServerIds.add(entry.id);
+          const existingLocal = localById.get(entry.id);
+          if (existingLocal && dirtyIds.has(entry.id)) {
+            serverMapped.push(existingLocal);
+          } else {
+            serverMapped.push(mapApiInMindToWorkspace(entry));
+          }
+        }
+
+        const unsyncedLocalCreates = localItems.filter(
+          (entry) =>
+            !seenServerIds.has(entry.id) &&
+            !deletedIds.has(entry.id) &&
+            dirtyIds.has(entry.id) &&
+            isOpenInMindStatus(entry.status),
         );
+
+        const mapped = dedupeInMindItems([...unsyncedLocalCreates, ...serverMapped]);
         itemsCacheRef.current.set(targetUserId, mapped);
         setItems(mapped);
         writeStoredInMindItems(targetUserId, mapped, instanceIdRef.current);
@@ -364,7 +509,7 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         }
       }
     },
-    [apiClient, userId],
+    [apiClient, commitItemsForUser, userId],
   );
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -402,6 +547,35 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       window.removeEventListener(LIVE_HINT_EVENT_NAME, handleLiveHint);
     };
   }, [apiClient, refreshInternal]);
+
+  useEffect(() => {
+    if (!apiClient || typeof window === 'undefined') {
+      return;
+    }
+    const handleOnline = () => {
+      void refreshInternal();
+    };
+    const handleVisibilityChange = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        hasPendingOfflineEntityMutations(userId, 'in_mind')
+      ) {
+        void refreshInternal();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [apiClient, refreshInternal, userId]);
 
   const addItem = useCallback(
     (input: CreateWorkspaceInMindInput): WorkspaceInMindItem | null => {
@@ -442,50 +616,81 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
           sourceQuote: nextItem.sourceQuote,
         };
 
-        void apiClient.inMind
-          .create(payload)
-          .then((created) => {
-            if (
-              !mountedRef.current ||
-              activeUserIdRef.current !== targetUserId ||
-              !isRemoteEnabledRef.current
-            ) {
-              return;
-            }
-            if (closedItemIdsRef.current.has(nextItem.id)) {
-              return;
-            }
-            if (created.id !== nextItem.id) {
-              itemIdAliasRef.current.set(nextItem.id, created.id);
-            }
-
-            commitItemsForUser(targetUserId, (previous) => {
-              const existing = previous.find(
-                (entry) => entry.id === nextItem.id || entry.id === created.id,
-              );
-              if (!existing) {
-                return [...previous];
-              }
-              if (existing.updatedAt !== nextItem.updatedAt) {
-                const merged: WorkspaceInMindItem = { ...existing, id: created.id };
-                return previous.map((entry) => (entry.id === existing.id ? merged : entry));
-              }
-              const mapped = mapApiInMindToWorkspace(created);
-              return previous.map((entry) => (entry.id === existing.id ? mapped : entry));
-            });
-          })
-          .catch(() => {
-            // Retain optimistic local item when offline.
+        if (isBrowserOffline() || pendingOfflineOpsRef.current?.deleteIds.has(nextItem.id)) {
+          enqueueInMindMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'create',
+            entityId: nextItem.id,
+            payload,
+            clientUpdatedAt: nextItem.updatedAt,
           });
+        } else {
+          void apiClient.inMind
+            .create(payload)
+            .then((created) => {
+              if (
+                !mountedRef.current ||
+                activeUserIdRef.current !== targetUserId ||
+                !isRemoteEnabledRef.current
+              ) {
+                return;
+              }
+              if (deletedItemIdsRef.current.has(nextItem.id)) {
+                void apiClient.inMind.delete(created.id).catch((error) => {
+                  if (isRetryableEntityError(error)) {
+                    enqueueInMindMutation(targetUserId, {
+                      domain: 'in_mind',
+                      op: 'delete',
+                      entityId: created.id,
+                    });
+                  }
+                });
+                return;
+              }
+              if (created.id !== nextItem.id) {
+                itemIdAliasRef.current.set(nextItem.id, created.id);
+              }
+              if (closedItemIdsRef.current.has(nextItem.id)) {
+                return;
+              }
+
+              commitItemsForUser(targetUserId, (previous) => {
+                const existing = previous.find(
+                  (entry) => entry.id === nextItem.id || entry.id === created.id,
+                );
+                if (!existing) {
+                  return [...previous];
+                }
+                if (existing.updatedAt !== nextItem.updatedAt) {
+                  const merged: WorkspaceInMindItem = { ...existing, id: created.id };
+                  return previous.map((entry) => (entry.id === existing.id ? merged : entry));
+                }
+                const mapped = mapApiInMindToWorkspace(created);
+                return previous.map((entry) => (entry.id === existing.id ? mapped : entry));
+              });
+            })
+            .catch((error) => {
+              if (isRetryableEntityError(error) && !deletedItemIdsRef.current.has(nextItem.id)) {
+                enqueueInMindMutation(targetUserId, {
+                  domain: 'in_mind',
+                  op: 'create',
+                  entityId: nextItem.id,
+                  payload,
+                  clientUpdatedAt: nextItem.updatedAt,
+                });
+              }
+            });
+        }
       }
 
       return nextItem;
     },
-    [apiClient, commitItems, commitItemsForUser, userId],
+    [apiClient, commitItems, commitItemsForUser, enqueueInMindMutation, userId],
   );
 
   const scheduleToday = useCallback(
     async (itemId: string, dueAt?: string): Promise<string | null> => {
+      const targetUserId = userId;
       const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
       closedItemIdsRef.current.add(itemId);
       closedItemIdsRef.current.add(remoteId);
@@ -496,11 +701,19 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         return null;
       }
 
+      const payload = dueAt !== undefined ? { dueAt } : undefined;
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueInMindMutation(targetUserId, {
+          domain: 'in_mind',
+          op: 'scheduleToday',
+          entityId: remoteId,
+          ...(payload ? { payload } : {}),
+        });
+        return null;
+      }
+
       try {
-        const response = await apiClient.inMind.scheduleToday(
-          remoteId,
-          dueAt !== undefined ? { dueAt } : undefined,
-        );
+        const response = await apiClient.inMind.scheduleToday(remoteId, payload);
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
           window.dispatchEvent(
             new CustomEvent(LIVE_HINT_EVENT_NAME, {
@@ -514,12 +727,19 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
           );
         }
         return response.task.id;
-      } catch {
-        // Keep optimistic local removal when offline.
+      } catch (error) {
+        if (isRetryableEntityError(error)) {
+          enqueueInMindMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'scheduleToday',
+            entityId: remoteId,
+            ...(payload ? { payload } : {}),
+          });
+        }
         return null;
       }
     },
-    [apiClient, commitItems],
+    [apiClient, commitItems, enqueueInMindMutation, userId],
   );
 
   const snoozeItem = useCallback(
@@ -553,11 +773,20 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       }
 
       const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
+      const payload = days !== undefined ? { days: effectiveDays } : undefined;
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueInMindMutation(targetUserId, {
+          domain: 'in_mind',
+          op: 'snooze',
+          entityId: remoteId,
+          ...(payload ? { payload } : {}),
+          clientUpdatedAt: now,
+        });
+        return;
+      }
+
       try {
-        const updated = await apiClient.inMind.snooze(
-          remoteId,
-          days !== undefined ? { days: effectiveDays } : undefined,
-        );
+        const updated = await apiClient.inMind.snooze(remoteId, payload);
         if (
           !mountedRef.current ||
           activeUserIdRef.current !== targetUserId ||
@@ -576,15 +805,24 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
             return mapApiInMindToWorkspace(updated);
           }),
         );
-      } catch {
-        // Keep optimistic snooze state when offline.
+      } catch (error) {
+        if (isRetryableEntityError(error)) {
+          enqueueInMindMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'snooze',
+            entityId: remoteId,
+            ...(payload ? { payload } : {}),
+            clientUpdatedAt: now,
+          });
+        }
       }
     },
-    [apiClient, commitItems, commitItemsForUser, userId],
+    [apiClient, commitItems, commitItemsForUser, enqueueInMindMutation, userId],
   );
 
   const completeItem = useCallback(
     async (itemId: string): Promise<void> => {
+      const targetUserId = userId;
       const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
       closedItemIdsRef.current.add(itemId);
       closedItemIdsRef.current.add(remoteId);
@@ -592,23 +830,41 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
       commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
 
       if (!apiClient) {
+        return;
+      }
+
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueInMindMutation(targetUserId, {
+          domain: 'in_mind',
+          op: 'complete',
+          entityId: remoteId,
+        });
         return;
       }
 
       try {
         await apiClient.inMind.complete(remoteId);
-      } catch {
-        // Keep optimistic completion when offline.
+      } catch (error) {
+        if (isRetryableEntityError(error)) {
+          enqueueInMindMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'complete',
+            entityId: remoteId,
+          });
+        }
       }
     },
-    [apiClient, commitItems],
+    [apiClient, commitItems, enqueueInMindMutation, userId],
   );
 
   const deleteItem = useCallback(
     async (itemId: string): Promise<void> => {
+      const targetUserId = userId;
       const remoteId = itemIdAliasRef.current.get(itemId) ?? itemId;
       closedItemIdsRef.current.add(itemId);
       closedItemIdsRef.current.add(remoteId);
+      deletedItemIdsRef.current.add(itemId);
+      deletedItemIdsRef.current.add(remoteId);
       mutationEpochRef.current += 1;
       commitItems((previous) => previous.filter((entry) => entry.id !== itemId));
 
@@ -616,13 +872,28 @@ export function useInMindItems(userId: string): UseInMindItemsResult {
         return;
       }
 
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueInMindMutation(targetUserId, {
+          domain: 'in_mind',
+          op: 'delete',
+          entityId: remoteId,
+        });
+        return;
+      }
+
       try {
         await apiClient.inMind.delete(remoteId);
-      } catch {
-        // Keep optimistic deletion when offline.
+      } catch (error) {
+        if (isRetryableEntityError(error)) {
+          enqueueInMindMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'delete',
+            entityId: remoteId,
+          });
+        }
       }
     },
-    [apiClient, commitItems],
+    [apiClient, commitItems, enqueueInMindMutation, userId],
   );
 
   return {

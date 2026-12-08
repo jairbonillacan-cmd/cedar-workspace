@@ -6,6 +6,20 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalAuth } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  type OfflineEntityQueueEntry,
+  type PendingOfflineOpSets,
+  enqueueOfflineEntityMutation,
+  extractPendingOfflineOpSets,
+  getPendingEntitySets,
+  hasPendingOfflineEntityMutations,
+  isBrowserOffline,
+  isRetryableEntityError,
+  readOfflineEntityQueue,
+  replayOfflineEntityQueue,
+} from '../../lib/offline-entity-queue';
 
 export type CalendarEventMinute = 0 | 15 | 30 | 45;
 export type CalendarEventTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
@@ -469,6 +483,23 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
   const eventIdAliasRef = useRef<Map<string, string>>(new Map());
   const deletedEventIdsRef = useRef<Set<string>>(new Set());
   const eventVersionsRef = useRef<Map<string, number>>(new Map());
+  const pendingOfflineOpsRef = useRef<PendingOfflineOpSets | null>(null);
+  if (pendingOfflineOpsRef.current === null) {
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'event',
+    );
+  }
+
+  const enqueueEventMutation = useCallback(
+    (targetUserId: string, input: Parameters<typeof enqueueOfflineEntityMutation>[1]): void => {
+      const nextEntries = enqueueOfflineEntityMutation(targetUserId, input);
+      if (activeUserIdRef.current === targetUserId) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(nextEntries, 'event');
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -485,6 +516,10 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
     eventIdAliasRef.current.clear();
     deletedEventIdsRef.current.clear();
     eventVersionsRef.current.clear();
+    pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+      readOfflineEntityQueue(userId),
+      'event',
+    );
     const nextStored = readStoredWorkspaceEvents(userId);
     eventsCacheRef.current = { userId, items: nextStored };
     setEvents(nextStored);
@@ -494,11 +529,32 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
     if (typeof window === 'undefined') {
       return;
     }
+    const queueStorageKey = `${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${userId}`;
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === storageKey) {
         const nextStored = readStoredWorkspaceEvents(userId);
         eventsCacheRef.current = { userId, items: nextStored };
         setEvents(nextStored);
+      }
+      if (event.key === null || event.key === queueStorageKey) {
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(
+          readOfflineEntityQueue(userId),
+          'event',
+        );
+      }
+    };
+    const handleQueueSync = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly entries?: readonly OfflineEntityQueueEntry[];
+        }>
+      ).detail;
+      if (!detail?.key || detail.key === queueStorageKey) {
+        const entries = Array.isArray(detail?.entries)
+          ? detail.entries
+          : readOfflineEntityQueue(userId);
+        pendingOfflineOpsRef.current = extractPendingOfflineOpSets(entries, 'event');
       }
     };
     const handleInternalSync = (event: Event) => {
@@ -523,9 +579,11 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
 
     window.addEventListener('storage', handleStorage);
     window.addEventListener(EVENTS_SYNC_EVENT, handleInternalSync);
+    window.addEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     return () => {
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener(EVENTS_SYNC_EVENT, handleInternalSync);
+      window.removeEventListener(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, handleQueueSync);
     };
   }, [storageKey, userId]);
 
@@ -567,6 +625,61 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       const requestEpoch = mutationEpochRef.current;
 
       try {
+        if (!isBrowserOffline() && hasPendingOfflineEntityMutations(targetUserId, 'event')) {
+          await replayOfflineEntityQueue({
+            userId: targetUserId,
+            domain: 'event',
+            apiClient,
+            idAliasMap: eventIdAliasRef.current,
+            onEntityIdRemapped: (localId, remoteId) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              eventIdAliasRef.current.set(localId, remoteId);
+              if (deletedEventIdsRef.current.has(localId)) {
+                deletedEventIdsRef.current.add(remoteId);
+              }
+              commitEventsForUser(targetUserId, (previous) =>
+                previous.map((item) => (item.id === localId ? { ...item, id: remoteId } : item)),
+              );
+            },
+            onEventReconciled: (localId, serverEvent, meta) => {
+              if (!mountedRef.current || activeUserIdRef.current !== targetUserId) {
+                return;
+              }
+              eventVersionsRef.current.set(serverEvent.id, serverEvent.version);
+              if (serverEvent.id !== localId) {
+                eventIdAliasRef.current.set(localId, serverEvent.id);
+              }
+              commitEventsForUser(targetUserId, (previous) =>
+                previous
+                  .map((item) => {
+                    if (item.id !== localId && item.id !== serverEvent.id) {
+                      return item;
+                    }
+                    if (meta.clientUpdatedAt && item.updatedAt !== meta.clientUpdatedAt) {
+                      return { ...item, id: serverEvent.id };
+                    }
+                    return mapApiEventToWorkspaceEvent(serverEvent, item);
+                  })
+                  .filter((item): item is WorkspaceCalendarEvent => item !== null),
+              );
+            },
+          });
+
+          if (
+            isCancelled?.() ||
+            !mountedRef.current ||
+            activeUserIdRef.current !== targetUserId ||
+            !isRemoteEnabledRef.current
+          ) {
+            return;
+          }
+          if (mutationEpochRef.current !== requestEpoch) {
+            return;
+          }
+        }
+
         const response = await apiClient.calendar.listEvents(buildHydrationWindow());
         if (
           isCancelled?.() ||
@@ -585,14 +698,37 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
             ? eventsCacheRef.current.items
             : readStoredWorkspaceEvents(targetUserId);
         const localById = new Map(cached.map((item) => [item.id, item] as const));
+        const { dirtyIds, deletedIds } = getPendingEntitySets(targetUserId, 'event');
+
+        const seenServerIds = new Set<string>();
         const mapped: WorkspaceCalendarEvent[] = [];
         for (const apiEvent of response.events) {
+          if (deletedIds.has(apiEvent.id)) {
+            continue;
+          }
           eventVersionsRef.current.set(apiEvent.id, apiEvent.version);
-          const converted = mapApiEventToWorkspaceEvent(apiEvent, localById.get(apiEvent.id));
-          if (converted !== null) {
-            mapped.push(converted);
+          seenServerIds.add(apiEvent.id);
+          const existingLocal = localById.get(apiEvent.id);
+          if (existingLocal && dirtyIds.has(apiEvent.id)) {
+            mapped.push(existingLocal);
+          } else {
+            const converted = mapApiEventToWorkspaceEvent(apiEvent, existingLocal);
+            if (converted !== null) {
+              mapped.push(converted);
+            }
           }
         }
+
+        for (const localEvent of cached) {
+          if (
+            dirtyIds.has(localEvent.id) &&
+            !deletedIds.has(localEvent.id) &&
+            !seenServerIds.has(localEvent.id)
+          ) {
+            mapped.push(localEvent);
+          }
+        }
+
         const sorted = dedupeAndSortEvents(mapped);
         eventsCacheRef.current = { userId: targetUserId, items: sorted };
         setEvents(sorted);
@@ -601,7 +737,7 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         // Keep optimistic/cached local events intact when offline or unreachable.
       }
     },
-    [apiClient, userId],
+    [apiClient, commitEventsForUser, userId],
   );
 
   useEffect(() => {
@@ -635,6 +771,35 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
     };
   }, [apiClient, hydrateFromServer]);
 
+  useEffect(() => {
+    if (!apiClient || typeof window === 'undefined') {
+      return;
+    }
+    const handleOnline = () => {
+      void hydrateFromServer();
+    };
+    const handleVisibilityChange = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        hasPendingOfflineEntityMutations(userId, 'event')
+      ) {
+        void hydrateFromServer();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [apiClient, hydrateFromServer, userId]);
+
   const persistCreatedEvent = useCallback(
     (targetUserId: string, optimisticEvent: WorkspaceCalendarEvent) => {
       if (!apiClient) {
@@ -664,6 +829,17 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         status: 'confirmed',
       };
 
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.deleteIds.has(optimisticEvent.id)) {
+        enqueueEventMutation(targetUserId, {
+          domain: 'event',
+          op: 'create',
+          entityId: optimisticEvent.id,
+          payload,
+          clientUpdatedAt: optimisticEvent.updatedAt,
+        });
+        return;
+      }
+
       void apiClient.calendar
         .createEvent(payload)
         .then((created) => {
@@ -677,7 +853,15 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
           eventVersionsRef.current.set(created.id, created.version);
 
           if (deletedEventIdsRef.current.has(optimisticEvent.id)) {
-            void apiClient.calendar.deleteEvent(created.id).catch(() => undefined);
+            void apiClient.calendar.deleteEvent(created.id).catch((error) => {
+              if (isRetryableEntityError(error)) {
+                enqueueEventMutation(targetUserId, {
+                  domain: 'event',
+                  op: 'delete',
+                  entityId: created.id,
+                });
+              }
+            });
             return;
           }
 
@@ -706,11 +890,22 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
             return previous.map((item) => (item.id === existing.id ? mapped : item));
           });
         })
-        .catch(() => {
-          // Keep optimistic local event when offline.
+        .catch((error) => {
+          if (
+            isRetryableEntityError(error) &&
+            !deletedEventIdsRef.current.has(optimisticEvent.id)
+          ) {
+            enqueueEventMutation(targetUserId, {
+              domain: 'event',
+              op: 'create',
+              entityId: optimisticEvent.id,
+              payload,
+              clientUpdatedAt: optimisticEvent.updatedAt,
+            });
+          }
         });
     },
-    [apiClient, commitEventsForUser],
+    [apiClient, commitEventsForUser, enqueueEventMutation],
   );
 
   const addEvent = useCallback(
@@ -881,6 +1076,15 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
       }
 
       const remoteId = eventIdAliasRef.current.get(eventId) ?? eventId;
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueEventMutation(targetUserId, {
+          domain: 'event',
+          op: 'update',
+          entityId: remoteId,
+          patch: apiPatch,
+        });
+        return;
+      }
       void apiClient.calendar
         .updateEvent(remoteId, apiPatch)
         .then((serverEvent) => {
@@ -906,15 +1110,23 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
               .filter((item): item is WorkspaceCalendarEvent => item !== null),
           );
         })
-        .catch(() => {
-          // Keep optimistic local update when offline.
+        .catch((error) => {
+          if (isRetryableEntityError(error)) {
+            enqueueEventMutation(targetUserId, {
+              domain: 'event',
+              op: 'update',
+              entityId: remoteId,
+              patch: apiPatch,
+            });
+          }
         });
     },
-    [apiClient, commitEvents, commitEventsForUser, userId],
+    [apiClient, commitEvents, commitEventsForUser, enqueueEventMutation, userId],
   );
 
   const deleteEvent = useCallback(
     (eventId: string) => {
+      const targetUserId = userId;
       const remoteId = eventIdAliasRef.current.get(eventId) ?? eventId;
       deletedEventIdsRef.current.add(eventId);
       deletedEventIdsRef.current.add(remoteId);
@@ -925,11 +1137,26 @@ export function useWorkspaceEvents(userId: string): UseWorkspaceEventsResult {
         return;
       }
 
-      void apiClient.calendar.deleteEvent(remoteId).catch(() => {
-        // Keep optimistic local deletion when offline.
+      if (isBrowserOffline() || pendingOfflineOpsRef.current?.createIds.has(remoteId)) {
+        enqueueEventMutation(targetUserId, {
+          domain: 'event',
+          op: 'delete',
+          entityId: remoteId,
+        });
+        return;
+      }
+
+      void apiClient.calendar.deleteEvent(remoteId).catch((error) => {
+        if (isRetryableEntityError(error)) {
+          enqueueEventMutation(targetUserId, {
+            domain: 'event',
+            op: 'delete',
+            entityId: remoteId,
+          });
+        }
       });
     },
-    [apiClient, commitEvents],
+    [apiClient, commitEvents, enqueueEventMutation, userId],
   );
 
   /** Undo for deleteEvent: restores the exact snapshot (no-op if it already exists). */

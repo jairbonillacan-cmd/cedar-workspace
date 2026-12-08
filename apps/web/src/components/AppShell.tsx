@@ -37,7 +37,7 @@ import {
 import { appEnv } from '../lib/env';
 import { useI18n } from '../lib/i18n';
 import { type AppRoute, Link } from '../lib/router';
-import { useTheme } from '../lib/theme';
+import { useNavStyle } from '../lib/theme';
 import { CedarMark } from './CedarMark';
 import type { NotificationsRemoteSnapshot } from './NotificationsPopover';
 import { MORPH_SURFACE_TRANSITION } from './morph-motion';
@@ -51,11 +51,16 @@ const loadAppearancePopover = () =>
   import('./AppearancePopover').then((module) => ({ default: module.AppearancePopover }));
 const loadNotificationsPopover = () =>
   import('./NotificationsPopover').then((module) => ({ default: module.NotificationsPopover }));
+const loadKeyboardShortcutsModal = () =>
+  import('./KeyboardShortcutsModal').then((module) => ({
+    default: module.KeyboardShortcutsModal,
+  }));
 
 const LazyCommandPalette = lazy(loadCommandPalette);
 const LazyOptionsMenu = lazy(loadOptionsMenu);
 const LazyAppearancePopover = lazy(loadAppearancePopover);
 const LazyNotificationsPopover = lazy(loadNotificationsPopover);
+const LazyKeyboardShortcutsModal = lazy(loadKeyboardShortcutsModal);
 
 function prewarmCommandPalette(): void {
   void loadCommandPalette();
@@ -71,6 +76,10 @@ function prewarmAppearancePopover(): void {
 
 function prewarmNotificationsPopover(): void {
   void loadNotificationsPopover();
+}
+
+function prewarmKeyboardShortcutsModal(): void {
+  void loadKeyboardShortcutsModal();
 }
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
@@ -331,6 +340,78 @@ function useGlobalCommandPaletteShortcut(onToggle: () => void): void {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [onToggle]);
+}
+
+function isEditableElement(target: EventTarget | Element | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  if (target.getAttribute('role') === 'textbox') {
+    return true;
+  }
+  return Boolean(
+    target.closest(
+      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
+    ),
+  );
+}
+
+function hasOpenDialog(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]'));
+}
+
+function useGlobalShortcutsModalShortcut(isShortcutsOpen: boolean, onToggle: () => void): void {
+  const isShortcutsOpenRef = useRef(isShortcutsOpen);
+  isShortcutsOpenRef.current = isShortcutsOpen;
+  const onToggleRef = useRef(onToggle);
+  onToggleRef.current = onToggle;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (event.key !== '?') {
+        return;
+      }
+      if (
+        isEditableElement(event.target) ||
+        isEditableElement(typeof document !== 'undefined' ? document.activeElement : null)
+      ) {
+        return;
+      }
+      if (!isShortcutsOpenRef.current && hasOpenDialog()) {
+        return;
+      }
+      event.preventDefault();
+      onToggleRef.current();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 }
 
 function detectApplePlatform(): boolean {
@@ -668,7 +749,7 @@ function SyncStatusControl(): ReactNode {
 export function AppShell({ children, appName, className }: AppShellProps): ReactNode {
   const resolvedAppName = appName?.trim() || appEnv.appName;
   const { locale, t } = useI18n();
-  const { navStyle } = useTheme();
+  const navStyle = useNavStyle();
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
   const [overlayHostSide, setOverlayHostSide] = useState<OverlayViewportSide | null>(null);
@@ -678,6 +759,8 @@ export function AppShell({ children, appName, className }: AppShellProps): React
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsMounted, setShortcutsMounted] = useState(false);
 
   const desktopOptionsAnchorRef = useRef<HTMLDivElement | null>(null);
   const mobileOptionsAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -706,17 +789,35 @@ export function AppShell({ children, appName, className }: AppShellProps): React
 
   const openPalette = useCallback(() => {
     setActiveOverlay(null);
+    setShortcutsOpen(false);
     setPaletteMounted(true);
     setPaletteOpen(true);
+    prewarmKeyboardShortcutsModal();
   }, []);
 
   const togglePalette = useCallback(() => {
     setActiveOverlay(null);
+    setShortcutsOpen(false);
     setPaletteMounted(true);
     setPaletteOpen((open) => !open);
   }, []);
 
+  const openShortcuts = useCallback(() => {
+    setActiveOverlay(null);
+    setPaletteOpen(false);
+    setShortcutsMounted(true);
+    setShortcutsOpen(true);
+  }, []);
+
+  const toggleShortcuts = useCallback(() => {
+    setActiveOverlay(null);
+    setPaletteOpen(false);
+    setShortcutsMounted(true);
+    setShortcutsOpen((open) => !open);
+  }, []);
+
   useGlobalCommandPaletteShortcut(togglePalette);
+  useGlobalShortcutsModalShortcut(shortcutsOpen, toggleShortcuts);
 
   const copy = SHELL_COPY[locale];
   const searchShortcut = detectApplePlatform() ? '⌘K' : 'Ctrl+K';
@@ -727,6 +828,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       setOverlayHostSide('desktop');
       setOptionsMounted(true);
       prewarmAppearancePopover();
+      prewarmKeyboardShortcutsModal();
     }
     setActiveOverlay((current) => {
       if (nextOpen) {
@@ -768,6 +870,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
       setOverlayHostSide('mobile');
       setOptionsMounted(true);
       prewarmAppearancePopover();
+      prewarmKeyboardShortcutsModal();
     }
     setActiveOverlay((current) => {
       if (nextOpen) {
@@ -1063,6 +1166,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                     isEditorial && !sidebarCollapsed ? DESKTOP_OPTIONS_TITLE_MORPH_ID : undefined
                   }
                   onOpenAppearance={() => handleDesktopAppearanceChange(true)}
+                  onOpenShortcuts={openShortcuts}
                 />
               </Suspense>
             ) : null}
@@ -1165,6 +1269,7 @@ export function AppShell({ children, appName, className }: AppShellProps): React
                 morphId={MOBILE_OPTIONS_MORPH_ID}
                 onOpenAppearance={() => handleMobileAppearanceChange(true)}
                 onOpenSearch={openPalette}
+                onOpenShortcuts={openShortcuts}
               />
             </Suspense>
           ) : null}
@@ -1187,7 +1292,17 @@ export function AppShell({ children, appName, className }: AppShellProps): React
 
         {paletteMounted ? (
           <Suspense fallback={null}>
-            <LazyCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+            <LazyCommandPalette
+              open={paletteOpen}
+              onOpenChange={setPaletteOpen}
+              onOpenShortcuts={openShortcuts}
+            />
+          </Suspense>
+        ) : null}
+
+        {shortcutsMounted ? (
+          <Suspense fallback={null}>
+            <LazyKeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
           </Suspense>
         ) : null}
       </div>

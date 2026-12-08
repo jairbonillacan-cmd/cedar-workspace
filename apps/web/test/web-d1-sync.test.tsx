@@ -1,10 +1,11 @@
-import type {
-  ApiTask,
-  AuthUser,
-  CalendarEvent,
-  CedarApiClient,
-  InMindItem,
-  Subtask,
+import {
+  type ApiTask,
+  type AuthUser,
+  type CalendarEvent,
+  type CedarApiClient,
+  CedarApiError,
+  type InMindItem,
+  type Subtask,
 } from '@cedar/api-client';
 import type { CreditSummary, SyncHintEvent } from '@cedar/domain';
 import { InMemorySyncStorage } from '@cedar/sync-core';
@@ -39,10 +40,20 @@ import {
   type SyncWebSocketLike,
   buildSyncWebSocketUrl,
   connectSyncWebSocket,
+  createWebClients,
   createWebSyncEngine,
   resetWebClients,
   useOptionalClients,
 } from '../src/lib/clients';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  enqueueOfflineEntityMutation,
+  getPendingEntitySets,
+  hasPendingOfflineEntityMutations,
+  isRetryableEntityError,
+  readOfflineEntityQueue,
+  replayOfflineEntityQueue,
+} from '../src/lib/offline-entity-queue';
 
 const TEST_USER: AuthUser = {
   id: 'user-sync-1',
@@ -1346,5 +1357,768 @@ describe('useInMindItems D1 sync and guest fallback', () => {
     expect(readStoredWorkspaceTasks(TEST_USER.id)).toHaveLength(1);
     expect(readStoredWorkspaceEvents(TEST_USER.id)).toHaveLength(1);
     expect(readStoredInMindItems(TEST_USER.id)).toHaveLength(1);
+  });
+});
+
+describe('Durable offline entity queue, coalescing, hydration safety, and replay', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetWebClients();
+    vi.restoreAllMocks();
+  });
+
+  it('queues offline task create + update + subtask add, survives hydrateFromServer without wipe, and replays on online with ID remapping', async () => {
+    const mock = createMockApiClient(true);
+    let serverTasks: ApiTask[] = [];
+    mock.tasksList.mockImplementation(async () => ({ tasks: serverTasks }));
+    mock.tasksCreate.mockRejectedValue(new TypeError('Offline'));
+    mock.tasksUpdate.mockRejectedValue(new TypeError('Offline'));
+    mock.tasksAddSubtask.mockRejectedValue(new TypeError('Offline'));
+
+    let latestHook: ReturnType<typeof useWorkspaceTasks> | null = null;
+    let createdLocalTask: WorkspaceTaskItem | null = null;
+
+    function OfflineTasksHarness(): ReactNode {
+      const auth = useOptionalAuth();
+      const userId = auth?.user?.id ?? 'local';
+      const hook = useWorkspaceTasks(userId);
+      latestHook = hook;
+
+      return (
+        <div>
+          <span data-testid="user-id">{userId}</span>
+          <span data-testid="task-count">{hook.tasks.length}</span>
+          <span data-testid="task-summary">
+            {hook.tasks
+              .map(
+                (t) =>
+                  `${t.id}:${t.title}:${t.status}:${t.priority ?? 'none'}:${t.subtasks
+                    .map((s) => `${s.id}=${s.title}`)
+                    .join(',')}`,
+              )
+              .join('|')}
+          </span>
+        </div>
+      );
+    }
+
+    renderWithAuth(mock.apiClient, <OfflineTasksHarness />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user-id')).toHaveTextContent(TEST_USER.id);
+      expect(mock.tasksList).toHaveBeenCalledTimes(1);
+    });
+
+    // Offline create -> fails with TypeError('Offline') and durably queues
+    act(() => {
+      createdLocalTask =
+        latestHook?.addTask({
+          title: 'Draft offline roadmap',
+          priority: 'medium',
+        }) ?? null;
+    });
+    expect(createdLocalTask).not.toBeNull();
+    const localTaskId = (createdLocalTask as unknown as WorkspaceTaskItem).id;
+
+    await waitFor(() => {
+      expect(mock.tasksCreate).toHaveBeenCalledTimes(1);
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(1);
+    });
+
+    // Follow-up offline update + subtask add queue cleanly behind unsent create
+    act(() => {
+      latestHook?.updateTask(localTaskId, { priority: 'high', status: 'in_progress' });
+      latestHook?.addSubtask(localTaskId, 'Verify offline sync');
+    });
+
+    await waitFor(() => {
+      const queued = readOfflineEntityQueue(TEST_USER.id);
+      expect(queued.map((entry) => entry.op)).toEqual(['create', 'update', 'addSubtask']);
+    });
+
+    // Trigger hydrateFromServer while server list is still empty & writes still fail offline
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(LIVE_HINT_EVENT_NAME, {
+          detail: { type: 'SYNC_HINT', seq: 10, entityType: 'task' },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mock.tasksList).toHaveBeenCalledTimes(2);
+    });
+
+    // Local offline task + updated fields + subtask must survive hydration intact!
+    expect(screen.getByTestId('task-count')).toHaveTextContent('1');
+    expect(screen.getByTestId('task-summary')).toHaveTextContent(
+      `${localTaskId}:Draft offline roadmap:in_progress:high:`,
+    );
+    expect(screen.getByTestId('task-summary')).toHaveTextContent('Verify offline sync');
+
+    // Reconnect: server endpoints now succeed and remap local IDs to server IDs
+    mock.tasksCreate.mockImplementation(async (input: { title: string }) =>
+      makeApiTask({
+        id: 'srv-task-remapped',
+        title: input.title,
+        priority: 'medium',
+        status: 'todo',
+        subtasks: [],
+      }),
+    );
+    mock.tasksUpdate.mockImplementation(async (taskId: string, patch: Record<string, unknown>) =>
+      makeApiTask({
+        id: taskId,
+        title: 'Draft offline roadmap',
+        status:
+          patch.status === 'in_progress' || patch.status === 'done' || patch.status === 'todo'
+            ? patch.status
+            : 'todo',
+        priority:
+          patch.priority === 'high' || patch.priority === 'medium' || patch.priority === 'low'
+            ? patch.priority
+            : 'high',
+        subtasks: [],
+        version: 2,
+      }),
+    );
+    mock.tasksAddSubtask.mockImplementation(
+      async (taskId: string, input: string | { title: string }) => {
+        const subTitle = typeof input === 'string' ? input : input.title;
+        const createdSub = makeApiSubtask({
+          id: 'srv-sub-remapped',
+          taskId,
+          title: subTitle,
+        });
+        serverTasks = [
+          makeApiTask({
+            id: taskId,
+            title: 'Draft offline roadmap',
+            status: 'in_progress',
+            priority: 'high',
+            subtasks: [createdSub],
+            version: 3,
+          }),
+        ];
+        return createdSub;
+      },
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(0);
+      expect(mock.tasksUpdate).toHaveBeenCalledWith(
+        'srv-task-remapped',
+        expect.objectContaining({ status: 'in_progress', priority: 'high' }),
+      );
+      expect(mock.tasksAddSubtask).toHaveBeenCalledWith('srv-task-remapped', {
+        title: 'Verify offline sync',
+        completed: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-summary')).toHaveTextContent(
+        'srv-task-remapped:Draft offline roadmap:in_progress:high:srv-sub-remapped=Verify offline sync',
+      );
+    });
+  });
+
+  it('coalesces offline delete with unsent create to net zero, hides deleted server rows across hydration until replayed, and handles undo/terminal errors', async () => {
+    const mock = createMockApiClient(true);
+    let serverTasks: ApiTask[] = [
+      makeApiTask({ id: 'srv-task-keep', title: 'Server task to delete', subtasks: [] }),
+    ];
+    mock.tasksList.mockImplementation(async () => ({ tasks: serverTasks }));
+    mock.tasksCreate.mockRejectedValue(new TypeError('Offline'));
+    mock.tasksDelete.mockRejectedValue(new TypeError('Offline'));
+
+    let latestHook: ReturnType<typeof useWorkspaceTasks> | null = null;
+    let tempTask: WorkspaceTaskItem | null = null;
+
+    function CoalesceHarness(): ReactNode {
+      const auth = useOptionalAuth();
+      const userId = auth?.user?.id ?? 'local';
+      const hook = useWorkspaceTasks(userId);
+      latestHook = hook;
+
+      return (
+        <div>
+          <span data-testid="coal-ids">{hook.tasks.map((t) => t.id).join(',')}</span>
+        </div>
+      );
+    }
+
+    renderWithAuth(mock.apiClient, <CoalesceHarness />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('coal-ids')).toHaveTextContent('srv-task-keep');
+    });
+
+    // 1) Offline create -> then offline delete => coalesces to net zero with zero DELETE request
+    act(() => {
+      tempTask = latestHook?.addTask({ title: 'Ephemeral offline task' }) ?? null;
+    });
+    const tempId = (tempTask as unknown as WorkspaceTaskItem).id;
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(1);
+    });
+
+    act(() => {
+      latestHook?.deleteTask(tempId);
+    });
+
+    expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(0);
+    expect(mock.tasksDelete).not.toHaveBeenCalled();
+
+    // 2) Offline delete of existing server task hides it during hydration until replayed
+    act(() => {
+      latestHook?.deleteTask('srv-task-keep');
+    });
+
+    await waitFor(() => {
+      expect(mock.tasksDelete).toHaveBeenCalledTimes(1);
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(1);
+    });
+    expect(screen.getByTestId('coal-ids')).toHaveTextContent('');
+
+    // Hydration while server still returns srv-task-keep must NOT resurrect it
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(LIVE_HINT_EVENT_NAME, {
+          detail: { type: 'SYNC_HINT', seq: 15, entityType: 'task' },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mock.tasksList).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId('coal-ids')).toHaveTextContent('');
+
+    // Reconnect replays delete cleanly
+    mock.tasksDelete.mockImplementation(async (taskId: string) => {
+      serverTasks = serverTasks.filter((t) => t.id !== taskId);
+      return { id: taskId, deleted: true };
+    });
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(0);
+    });
+    expect(screen.getByTestId('coal-ids')).toHaveTextContent('');
+
+    // 3) Unit verification of remaining coalescing rules, guest guard, and error classification
+    expect(
+      enqueueOfflineEntityMutation('local', {
+        domain: 'task',
+        op: 'delete',
+        entityId: 'guest-task-1',
+      }),
+    ).toEqual([]);
+    expect(hasPendingOfflineEntityMutations('local')).toBe(false);
+
+    // Merge consecutive task updates
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'update',
+      entityId: 'srv-merge-1',
+      patch: { title: 'Title A' },
+    });
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'update',
+      entityId: 'srv-merge-1',
+      patch: { status: 'done' },
+    });
+    const afterUpdateMerge = readOfflineEntityQueue(TEST_USER.id);
+    expect(afterUpdateMerge).toHaveLength(1);
+    expect(afterUpdateMerge[0]).toMatchObject({
+      domain: 'task',
+      op: 'update',
+      entityId: 'srv-merge-1',
+      patch: { title: 'Title A', status: 'done' },
+    });
+
+    // Delete strips prior update; undo create cancels unsent delete & restores prior update
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'delete',
+      entityId: 'srv-merge-1',
+    });
+    expect(readOfflineEntityQueue(TEST_USER.id).map((e) => e.op)).toEqual(['delete']);
+    expect(getPendingEntitySets(TEST_USER.id, 'task').deletedIds.has('srv-merge-1')).toBe(true);
+
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'create',
+      entityId: 'srv-merge-1',
+      payload: { title: 'Title A' },
+    });
+    expect(readOfflineEntityQueue(TEST_USER.id).map((e) => e.op)).toEqual(['update']);
+
+    // Clean delete + undo create with no prior edits => net zero
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'event',
+      op: 'delete',
+      entityId: 'srv-evt-undo',
+    });
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'event',
+      op: 'create',
+      entityId: 'srv-evt-undo',
+      payload: {
+        title: 'Restored event',
+        startAt: '2026-12-10T10:00:00.000Z',
+        endAt: '2026-12-10T11:00:00.000Z',
+      },
+    });
+    expect(readOfflineEntityQueue(TEST_USER.id).filter((e) => e.domain === 'event')).toHaveLength(
+      0,
+    );
+
+    // Subtask update merge & addSubtask + deleteSubtask cancellation
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'addSubtask',
+      entityId: 'srv-sub-owner',
+      subtaskId: 'sub-local-9',
+      payload: { title: 'Check metrics', completed: false },
+    });
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'updateSubtask',
+      entityId: 'srv-sub-owner',
+      subtaskId: 'sub-local-9',
+      patch: { title: 'Check Q4 metrics' },
+    });
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'updateSubtask',
+      entityId: 'srv-sub-owner',
+      subtaskId: 'sub-local-9',
+      patch: { completed: true },
+    });
+    const subEntries = readOfflineEntityQueue(TEST_USER.id).filter(
+      (e) => e.entityId === 'srv-sub-owner',
+    );
+    expect(subEntries).toHaveLength(2);
+    expect(subEntries[1]).toMatchObject({
+      op: 'updateSubtask',
+      patch: { title: 'Check Q4 metrics', completed: true },
+    });
+
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'deleteSubtask',
+      entityId: 'srv-sub-owner',
+      subtaskId: 'sub-local-9',
+      clientUpdatedAt: '2026-12-10T12:00:00.000Z',
+    });
+    expect(
+      readOfflineEntityQueue(TEST_USER.id).filter((e) => e.entityId === 'srv-sub-owner'),
+    ).toHaveLength(0);
+
+    // Retryable vs terminal error classification + 404 idempotent delete during replay
+    expect(isRetryableEntityError(new TypeError('Failed to fetch'))).toBe(true);
+    expect(
+      isRetryableEntityError(
+        new CedarApiError({ code: 'UNAUTHORIZED', message: 'Expired', status: 401 }),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableEntityError(
+        new CedarApiError({ code: 'INTERNAL_ERROR', message: 'Down', status: 503 }),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableEntityError(
+        new CedarApiError({ code: 'VALIDATION_ERROR', message: 'Bad', status: 400 }),
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableEntityError(
+        new CedarApiError({ code: 'NOT_FOUND', message: 'Missing', status: 404 }),
+      ),
+    ).toBe(false);
+
+    // Terminal 400 drops entry and 404 on delete succeeds idempotently without deadlocking replay
+    window.localStorage.removeItem(`${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${TEST_USER.id}`);
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'update',
+      entityId: 'bad-task',
+      patch: { title: 'Invalid' },
+    });
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'delete',
+      entityId: 'already-gone-task',
+    });
+    mock.tasksUpdate.mockRejectedValueOnce(
+      new CedarApiError({ code: 'VALIDATION_ERROR', message: 'Bad payload', status: 400 }),
+    );
+    mock.tasksDelete.mockRejectedValueOnce(
+      new CedarApiError({ code: 'NOT_FOUND', message: 'Already deleted', status: 404 }),
+    );
+
+    const replayResult = await replayOfflineEntityQueue({
+      userId: TEST_USER.id,
+      domain: 'task',
+      apiClient: mock.apiClient,
+    });
+    expect(replayResult).toEqual({
+      replayedCount: 1,
+      droppedCount: 1,
+      remainingCount: 0,
+      hadRetryableFailure: false,
+    });
+  });
+
+  it('preserves offline calendar event create/update/delete across hydration and replays cleanly on online', async () => {
+    const mock = createMockApiClient(true);
+    let serverEvents: CalendarEvent[] = [
+      makeApiCalendarEvent({ id: 'srv-evt-1', title: 'Initial server sync' }),
+      makeApiCalendarEvent({ id: 'srv-evt-2', title: 'Meeting to remove' }),
+    ];
+    mock.eventsList.mockImplementation(async () => ({ events: serverEvents }));
+    mock.eventsCreate.mockRejectedValue(new TypeError('Offline'));
+    mock.eventsUpdate.mockRejectedValue(new TypeError('Offline'));
+    mock.eventsDelete.mockRejectedValue(new TypeError('Offline'));
+
+    let latestHook: ReturnType<typeof useWorkspaceEvents> | null = null;
+    let createdLocalEvent: WorkspaceCalendarEvent | null = null;
+
+    function OfflineEventsHarness(): ReactNode {
+      const auth = useOptionalAuth();
+      const userId = auth?.user?.id ?? 'local';
+      const hook = useWorkspaceEvents(userId);
+      latestHook = hook;
+
+      return (
+        <div>
+          <span data-testid="evt-summary">
+            {hook.events.map((e) => `${e.id}:${e.title}`).join('|')}
+          </span>
+        </div>
+      );
+    }
+
+    renderWithAuth(mock.apiClient, <OfflineEventsHarness />);
+
+    await waitFor(() => {
+      expect(mock.eventsList).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('evt-summary')).toHaveTextContent('srv-evt-1:Initial server sync');
+      expect(screen.getByTestId('evt-summary')).toHaveTextContent('srv-evt-2:Meeting to remove');
+    });
+
+    // Perform offline create, update on server event, and delete on server event
+    act(() => {
+      createdLocalEvent =
+        latestHook?.addEvent({
+          title: 'Offline studio block',
+          dateIso: '2026-12-11',
+          startHour: 10,
+          durationMinutes: 60,
+        }) ?? null;
+      latestHook?.updateEvent('srv-evt-1', { title: 'Updated offline sync' });
+      latestHook?.deleteEvent('srv-evt-2');
+    });
+    const localEventId = (createdLocalEvent as unknown as WorkspaceCalendarEvent).id;
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(3);
+    });
+
+    // Follow-up update on unsent offline event queues behind create
+    act(() => {
+      latestHook?.updateEvent(localEventId, { title: 'Offline studio block v2' });
+    });
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(4);
+    });
+
+    // Hydrate while server still returns stale events and writes still fail
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(LIVE_HINT_EVENT_NAME, {
+          detail: { type: 'SYNC_HINT', seq: 21, entityType: 'calendar_event' },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mock.eventsList).toHaveBeenCalledTimes(2);
+    });
+
+    expect(screen.getByTestId('evt-summary')).toHaveTextContent('srv-evt-1:Updated offline sync');
+    expect(screen.getByTestId('evt-summary')).toHaveTextContent(
+      `${localEventId}:Offline studio block v2`,
+    );
+    expect(screen.getByTestId('evt-summary')).not.toHaveTextContent('srv-evt-2');
+
+    // Reconnect and verify replay + ID remapping
+    mock.eventsCreate.mockImplementation(
+      async (input: { title: string; startAt: string; endAt: string }) =>
+        makeApiCalendarEvent({
+          id: 'srv-evt-remapped',
+          title: input.title,
+          startAt: input.startAt,
+          endAt: input.endAt,
+        }),
+    );
+    mock.eventsUpdate.mockImplementation(async (eventId: string, patch: Record<string, unknown>) =>
+      makeApiCalendarEvent({
+        id: eventId,
+        title: typeof patch.title === 'string' ? patch.title : 'Updated',
+        version: 2,
+      }),
+    );
+    mock.eventsDelete.mockImplementation(async (eventId: string) => ({
+      id: eventId,
+      deleted: true,
+    }));
+    serverEvents = [
+      makeApiCalendarEvent({ id: 'srv-evt-1', title: 'Updated offline sync', version: 2 }),
+      makeApiCalendarEvent({
+        id: 'srv-evt-remapped',
+        title: 'Offline studio block v2',
+        version: 2,
+      }),
+    ];
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => {
+      expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(0);
+      expect(mock.eventsUpdate).toHaveBeenCalledWith(
+        'srv-evt-remapped',
+        expect.objectContaining({ title: 'Offline studio block v2' }),
+      );
+      expect(mock.eventsUpdate).toHaveBeenCalledWith(
+        'srv-evt-1',
+        expect.objectContaining({ title: 'Updated offline sync' }),
+      );
+      expect(mock.eventsDelete).toHaveBeenCalledWith('srv-evt-2');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evt-summary')).toHaveTextContent(
+        'srv-evt-remapped:Offline studio block v2',
+      );
+    });
+  });
+
+  it('preserves offline in-mind create/snooze/scheduleToday across refresh and replays with task SYNC_HINT on online', async () => {
+    const mock = createMockApiClient(true);
+    let serverItems: InMindItem[] = [
+      makeApiInMindItem({ id: 'srv-inmind-1', title: 'Review storage tiers', status: 'active' }),
+      makeApiInMindItem({ id: 'srv-inmind-2', title: 'Schedule Q1 kickoff', status: 'active' }),
+    ];
+    mock.inMindList.mockImplementation(async () => ({ items: serverItems }));
+    mock.inMindCreate.mockRejectedValue(new TypeError('Offline'));
+    mock.inMindSnooze.mockRejectedValue(new TypeError('Offline'));
+    mock.inMindScheduleToday.mockRejectedValue(new TypeError('Offline'));
+
+    const emittedHints: unknown[] = [];
+    const onLiveHint = (event: Event) => {
+      emittedHints.push((event as CustomEvent).detail);
+    };
+    window.addEventListener(LIVE_HINT_EVENT_NAME, onLiveHint);
+
+    let latestHook: ReturnType<typeof useInMindItems> | null = null;
+
+    function OfflineInMindHarness(): ReactNode {
+      const auth = useOptionalAuth();
+      const userId = auth?.user?.id ?? 'local';
+      const hook = useInMindItems(userId);
+      latestHook = hook;
+
+      return (
+        <div>
+          <span data-testid="im-summary">
+            {hook.items.map((item) => `${item.id}:${item.title}:${item.status}`).join('|')}
+          </span>
+        </div>
+      );
+    }
+
+    try {
+      renderWithAuth(mock.apiClient, <OfflineInMindHarness />);
+
+      await waitFor(() => {
+        expect(mock.inMindList).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('im-summary')).toHaveTextContent('srv-inmind-1');
+        expect(screen.getByTestId('im-summary')).toHaveTextContent('srv-inmind-2');
+      });
+
+      // Perform offline create, snooze, and scheduleToday
+      await act(async () => {
+        latestHook?.addItem({ title: 'Explore offline ideas', nudgeIntervalDays: 4 });
+        await latestHook?.snoozeItem('srv-inmind-1', 7);
+        await latestHook?.scheduleToday('srv-inmind-2', '2026-12-10T18:00:00.000Z');
+      });
+
+      await waitFor(() => {
+        expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(3);
+      });
+
+      // Refresh while server still returns stale open items -> local changes must survive!
+      await act(async () => {
+        await latestHook?.refresh();
+      });
+
+      expect(screen.getByTestId('im-summary')).toHaveTextContent('Explore offline ideas:active');
+      expect(screen.getByTestId('im-summary')).toHaveTextContent(
+        'srv-inmind-1:Review storage tiers:snoozed',
+      );
+      expect(screen.getByTestId('im-summary')).not.toHaveTextContent('srv-inmind-2');
+
+      // Reconnect and verify replay + LIVE_HINT_EVENT_NAME dispatch for scheduled task
+      mock.inMindCreate.mockImplementation(async (input: { title: string }) =>
+        makeApiInMindItem({ id: 'srv-inmind-remapped', title: input.title, status: 'active' }),
+      );
+      mock.inMindSnooze.mockImplementation(async (itemId: string, input?: { days?: number }) =>
+        makeApiInMindItem({
+          id: itemId,
+          title: 'Review storage tiers',
+          status: 'snoozed',
+          nudgeIntervalDays: input?.days ?? 7,
+          version: 2,
+        }),
+      );
+      mock.inMindScheduleToday.mockImplementation(async (itemId: string) => ({
+        item: makeApiInMindItem({ id: itemId, status: 'scheduled', version: 2 }),
+        task: makeApiTask({
+          id: 'srv-task-from-offline-inmind',
+          title: 'Schedule Q1 kickoff',
+          syncSeq: 77,
+        }),
+      }));
+      serverItems = [
+        makeApiInMindItem({
+          id: 'srv-inmind-remapped',
+          title: 'Explore offline ideas',
+          status: 'active',
+        }),
+        makeApiInMindItem({
+          id: 'srv-inmind-1',
+          title: 'Review storage tiers',
+          status: 'snoozed',
+          nudgeIntervalDays: 7,
+        }),
+      ];
+
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+
+      await waitFor(() => {
+        expect(readOfflineEntityQueue(TEST_USER.id)).toHaveLength(0);
+        expect(mock.inMindCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ title: 'Explore offline ideas' }),
+        );
+        expect(mock.inMindSnooze).toHaveBeenCalledWith('srv-inmind-1', { days: 7 });
+        expect(mock.inMindScheduleToday).toHaveBeenCalledWith('srv-inmind-2', {
+          dueAt: '2026-12-10T18:00:00.000Z',
+        });
+      });
+
+      expect(emittedHints).toContainEqual(
+        expect.objectContaining({
+          type: 'SYNC_HINT',
+          entityType: 'task',
+          entityId: 'srv-task-from-offline-inmind',
+        }),
+      );
+    } finally {
+      window.removeEventListener(LIVE_HINT_EVENT_NAME, onLiveHint);
+    }
+  });
+
+  it('preserves pending offline entity queue on unexpected 401 expiry and clears it on explicit signOut while keeping local guest data', async () => {
+    window.localStorage.setItem('cedar-workspace-tasks-v1:local', '[{"id":"guest-task"}]');
+    window.localStorage.setItem(
+      `cedar-workspace-tasks-v1:${TEST_USER.id}`,
+      '[{"id":"unsynced-task"}]',
+    );
+    enqueueOfflineEntityMutation(TEST_USER.id, {
+      domain: 'task',
+      op: 'create',
+      entityId: 'unsynced-task',
+      payload: { title: 'Must survive 401' },
+    });
+
+    const queueKey = `${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${TEST_USER.id}`;
+    expect(window.localStorage.getItem(queueKey)).not.toBeNull();
+
+    const mock = createMockApiClient(true);
+    const syncEngine = createWebSyncEngine(mock.apiClient, new InMemorySyncStorage());
+    const clients = createWebClients({ apiClient: mock.apiClient, syncEngine });
+
+    function AuthQueueHarness(): ReactNode {
+      const auth = useAuth();
+      return (
+        <div>
+          <span data-testid="auth-queue-status">{auth.status}</span>
+          <button type="button" onClick={() => void auth.signOut()}>
+            explicit-sign-out
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <ClientsProvider clients={clients}>
+        <AuthProvider syncWebSocket={false}>
+          <AuthQueueHarness />
+        </AuthProvider>
+      </ClientsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-queue-status')).toHaveTextContent('authenticated');
+    });
+
+    // Unexpected 401 session expiry must preserve unsynced offline entity queue & workspace cache
+    act(() => {
+      clients.notifyUnauthorized(
+        new CedarApiError({ code: 'UNAUTHORIZED', message: 'Session expired', status: 401 }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-queue-status')).toHaveTextContent('unauthenticated');
+    });
+
+    expect(window.localStorage.getItem(queueKey)).not.toBeNull();
+    expect(window.localStorage.getItem(`cedar-workspace-tasks-v1:${TEST_USER.id}`)).not.toBeNull();
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(TEST_USER.id);
+
+    // Explicit signOut must wipe authenticated user's offline queue & caches while preserving 'local'
+    fireEvent.click(screen.getByText('explicit-sign-out'));
+
+    await waitFor(() => {
+      expect(window.localStorage.getItem(queueKey)).toBeNull();
+    });
+    expect(window.localStorage.getItem(`cedar-workspace-tasks-v1:${TEST_USER.id}`)).toBeNull();
+    expect(window.localStorage.getItem('cedar-workspace-tasks-v1:local')).toBe(
+      '[{"id":"guest-task"}]',
+    );
   });
 });

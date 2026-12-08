@@ -5,7 +5,7 @@ import {
   type SignInEmailInput,
   type SignUpEmailInput,
   isUnauthorizedError,
-} from '@cedar/api-client';
+} from '@cedar/api-client/lite';
 import type { CreditSummary } from '@cedar/domain';
 import type { SyncEngine } from '@cedar/sync-core';
 import {
@@ -25,6 +25,11 @@ import {
   useClients,
 } from './clients';
 import { appEnv } from './env';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  hasPendingOfflineEntityMutations,
+} from './offline-entity-queue';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 
@@ -115,6 +120,10 @@ const WORKSPACE_CACHE_SPECS = [
   { prefix: 'cedar-workspace-tasks-v1:', eventName: 'cedar-workspace-tasks-updated' },
   { prefix: 'cedar-workspace-events-v1:', eventName: 'cedar-workspace-events-updated' },
   { prefix: 'cedar-workspace-inmind-v1:', eventName: 'cedar-workspace-inmind-updated' },
+  {
+    prefix: OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+    eventName: OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  },
 ] as const;
 
 function removeWorkspaceCacheKey(key: string, eventName: string): void {
@@ -389,7 +398,9 @@ export function AuthProvider({
         statusRef.current === 'authenticated' ||
         userRef.current !== null ||
         readStoredSyncOwner() !== null;
-      const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
+      const hasPendingLocalWork =
+        syncEngine.getSnapshot().pendingMutationsCount > 0 ||
+        hasPendingOfflineEntityMutations(previousOwner);
       const epoch = ++authEpochRef.current;
       closeSyncWebSocket();
       clearCachedAuthUser();
@@ -478,7 +489,9 @@ export function AuthProvider({
         clearCachedAuthUser();
         const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
-        const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
+        const hasPendingLocalWork =
+          syncEngine.getSnapshot().pendingMutationsCount > 0 ||
+          hasPendingOfflineEntityMutations(previousOwner);
         if (hadActiveOwner && !hasPendingLocalWork) {
           clearStoredSyncOwner();
           clearWorkspaceCachesForUser(previousOwner);
@@ -514,7 +527,9 @@ export function AuthProvider({
         clearCachedAuthUser();
         const previousOwner = userRef.current?.id ?? readStoredSyncOwner() ?? undefined;
         const hadActiveOwner = userRef.current !== null || readStoredSyncOwner() !== null;
-        const hasPendingLocalWork = syncEngine.getSnapshot().pendingMutationsCount > 0;
+        const hasPendingLocalWork =
+          syncEngine.getSnapshot().pendingMutationsCount > 0 ||
+          hasPendingOfflineEntityMutations(previousOwner);
         if (hadActiveOwner && !hasPendingLocalWork) {
           clearStoredSyncOwner();
           clearWorkspaceCachesForUser(previousOwner);

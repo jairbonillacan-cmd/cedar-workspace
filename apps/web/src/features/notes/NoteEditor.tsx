@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS, type Note } from '@cedar/domain';
+import type { Note } from '@cedar/domain';
 import { type SupportedLocale, formatStorageBytes } from '@cedar/i18n';
 import type { SyncSnapshot } from '@cedar/sync-core';
 import {
@@ -7,10 +7,6 @@ import {
   Badge,
   type BadgeTone,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   IconButton,
   ModalDialog,
   Skeleton,
@@ -18,36 +14,21 @@ import {
   cn,
 } from '@cedar/ui';
 import Placeholder from '@tiptap/extension-placeholder';
-import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
+import { type Editor, EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
   Archive,
   ArchiveRestore,
-  Bold,
-  ChevronDown,
   Copy,
   FilePlus2,
-  FileText,
-  Heading1,
-  Heading2,
-  Heading3,
   Image as ImageIcon,
-  Italic,
-  List,
-  ListOrdered,
-  Mic,
   Pin,
   PinOff,
   Plus,
   Quote,
-  Redo2,
   Sparkles,
-  Strikethrough,
   Trash2,
-  Type,
-  Underline as UnderlineIcon,
-  Undo2,
   Upload,
 } from 'lucide-react';
 import {
@@ -67,6 +48,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { useAuthState } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
@@ -74,20 +56,17 @@ import { useI18n } from '../../lib/i18n';
 import { addDaysToDateIso, toLocalDateIso } from '../calendar/useWorkspaceEvents';
 import type { AiSelectionBarProps, SelectionAnchorRect } from './AiSelectionBar';
 import type { NoteCaretFeedbackProps } from './NoteCaretFeedback';
+import { NoteFormattingToolbar } from './NoteFormattingToolbar';
 import type { NoteVoiceDockProps, VoicePlayRequest } from './NoteVoiceDock';
-import {
-  type SelectionQuickActionType,
-  appendLocalAiActivity,
-  isAiQuotaError,
-  isAiRemoteError,
-  runSelectionQuickAction,
-} from './aiLocalExtractor';
+import { appendLocalAiActivity } from './aiActivityStorage';
+import { type SelectionQuickActionType, isAiQuotaError, isAiRemoteError } from './aiErrors';
 import {
   composeInitialNoteMarkdown,
   deriveNoteTitle,
   editorJsonToMarkdown,
   markdownToEditorHtml,
 } from './noteMarkdown';
+import type { NoteQuoteHoverStore } from './noteQuoteHoverStore';
 import {
   type LinkedSourceQuoteItem,
   SOURCE_QUOTES_META_KEY,
@@ -135,6 +114,59 @@ const loadNoteCaretFeedback = () => {
 };
 const LazyNoteCaretFeedback = lazy(loadNoteCaretFeedback);
 
+let aiExtractionEnginePromise: Promise<typeof import('./aiExtractionEngine')> | null = null;
+const loadAiExtractionEngine = () => {
+  if (!aiExtractionEnginePromise) {
+    aiExtractionEnginePromise = import('./aiExtractionEngine');
+  }
+  return aiExtractionEnginePromise;
+};
+
+const NOOP_HOVER_SUBSCRIBE = () => () => undefined;
+
+const NoteHighlightedQuoteBanner = memo(function NoteHighlightedQuoteBanner({
+  quoteHoverStore,
+  highlightedQuote,
+  editor,
+  label,
+}: {
+  readonly quoteHoverStore?: NoteQuoteHoverStore;
+  readonly highlightedQuote: string | null;
+  readonly editor: Editor | null;
+  readonly label: string;
+}): ReactNode {
+  const subscribe = quoteHoverStore ? quoteHoverStore.subscribe : NOOP_HOVER_SUBSCRIBE;
+  const getStoreQuote = useCallback(
+    () => quoteHoverStore?.getSnapshot().quote ?? null,
+    [quoteHoverStore],
+  );
+  const storeQuote = useSyncExternalStore(subscribe, getStoreQuote, getStoreQuote);
+  const activeQuote = highlightedQuote ?? storeQuote;
+  const editorDoc = editor !== null && !editor.isDestroyed ? editor.state.doc : null;
+  const inlineQuoteMatched = useMemo(
+    () =>
+      activeQuote !== null && editorDoc !== null
+        ? hasInlineQuoteMatch(editorDoc, activeQuote)
+        : false,
+    [editorDoc, activeQuote],
+  );
+
+  if (!activeQuote || inlineQuoteMatched) {
+    return null;
+  }
+
+  return (
+    <output
+      data-testid="highlighted-source-quote"
+      className="cedar-note-canvas__quote-highlight cedar-flow-in"
+    >
+      <Quote size={14} strokeWidth={1.5} aria-hidden="true" />
+      <span className="sr-only">{label}: </span>
+      <span className="cedar-note-canvas__quote-text">“{activeQuote}”</span>
+    </output>
+  );
+});
+
 function CaretFeedbackMountSignal({
   onMounted,
   onUnmounted,
@@ -167,6 +199,7 @@ export interface NoteEditorProps {
   readonly isAiAnalyzing?: boolean;
   readonly isInitialLoading?: boolean;
   readonly focusSignal: number;
+  readonly quoteHoverStore?: NoteQuoteHoverStore;
   readonly highlightedQuote?: string | null;
   readonly highlightedTaskId?: string | null;
   readonly linkedQuoteItems?: readonly LinkedSourceQuoteItem[];
@@ -216,37 +249,11 @@ function getShortDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
   return formatter;
 }
 
-type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
-
 interface SyncBadgeDisplay {
   readonly label: string;
   readonly tone: BadgeTone;
   readonly state: 'saved' | 'saving' | 'processing' | 'offline' | 'pending' | 'error';
 }
-
-interface EditorToolbarState {
-  readonly activeBlock: BlockFormatKind;
-  readonly bold: boolean;
-  readonly italic: boolean;
-  readonly underline: boolean;
-  readonly strike: boolean;
-  readonly bulletList: boolean;
-  readonly orderedList: boolean;
-  readonly canUndo: boolean;
-  readonly canRedo: boolean;
-}
-
-const DEFAULT_TOOLBAR_STATE: EditorToolbarState = {
-  activeBlock: 'paragraph',
-  bold: false,
-  italic: false,
-  underline: false,
-  strike: false,
-  bulletList: false,
-  orderedList: false,
-  canUndo: false,
-  canRedo: false,
-};
 
 const ATTACHMENT_CARD_LABELS: Readonly<Record<SupportedLocale, AttachmentCardLabels>> = {
   es: {
@@ -430,6 +437,7 @@ export const NoteEditor = memo(function NoteEditor({
   isAiAnalyzing = false,
   isInitialLoading = false,
   focusSignal,
+  quoteHoverStore,
   highlightedQuote = null,
   highlightedTaskId = null,
   linkedQuoteItems = [],
@@ -502,15 +510,14 @@ export const NoteEditor = memo(function NoteEditor({
   const attachmentsHeadingId = useId();
   const editorRegionId = useId();
 
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const noteIdRef = useRef<string | null>(note?.id ?? null);
   noteIdRef.current = note?.id ?? null;
 
   const linkedQuoteItemsRef = useRef<readonly LinkedSourceQuoteItem[]>(linkedQuoteItems);
   linkedQuoteItemsRef.current = linkedQuoteItems;
+  const quoteHoverStoreRef = useRef<NoteQuoteHoverStore | undefined>(quoteHoverStore);
+  quoteHoverStoreRef.current = quoteHoverStore;
   const highlightedTaskIdRef = useRef<string | null>(highlightedTaskId);
   highlightedTaskIdRef.current = highlightedTaskId;
   const highlightedQuoteRef = useRef<string | null>(highlightedQuote);
@@ -574,26 +581,6 @@ export const NoteEditor = memo(function NoteEditor({
     () =>
       locale === 'en'
         ? {
-            toolbarLabel: 'Note formatting and capture',
-            formatGroupLabel: 'Text formatting',
-            historyGroupLabel: 'History',
-            captureGroupLabel: 'Attachments and voice',
-            blockMenuLabel: 'Block format',
-            blockLabels: {
-              paragraph: 'Text',
-              h1: 'Title',
-              h2: 'Heading',
-              h3: 'Subheading',
-              quote: 'Quote',
-            } as const,
-            undoEdit: 'Undo edit',
-            redoEdit: 'Redo edit',
-            bold: 'Bold',
-            italic: 'Italic',
-            underline: 'Underline',
-            strike: 'Strikethrough',
-            bulletList: 'Bullet list',
-            numberedList: 'Numbered list',
             pinNote: 'Pin note',
             unpinNote: 'Unpin note',
             archiveNote: 'Archive note',
@@ -627,26 +614,6 @@ export const NoteEditor = memo(function NoteEditor({
             imagePreviewRetry: 'Retry',
           }
         : {
-            toolbarLabel: 'Formato y captura de nota',
-            formatGroupLabel: 'Formato de texto',
-            historyGroupLabel: 'Historial',
-            captureGroupLabel: 'Adjuntos y voz',
-            blockMenuLabel: 'Formato de bloque',
-            blockLabels: {
-              paragraph: 'Texto',
-              h1: 'Título',
-              h2: 'Encabezado',
-              h3: 'Subencabezado',
-              quote: 'Cita',
-            } as const,
-            undoEdit: 'Deshacer edición',
-            redoEdit: 'Rehacer edición',
-            bold: 'Negrita',
-            italic: 'Cursiva',
-            underline: 'Subrayado',
-            strike: 'Tachado',
-            bulletList: 'Lista con viñetas',
-            numberedList: 'Lista numerada',
             pinNote: 'Fijar nota',
             unpinNote: 'Desfijar nota',
             archiveNote: 'Archivar nota',
@@ -774,9 +741,25 @@ export const NoteEditor = memo(function NoteEditor({
         }),
         SourceQuotesExtension.configure({
           getItems: () => linkedQuoteItemsRef.current,
-          getLitItemId: () => highlightedTaskIdRef.current,
-          getLitQuote: () => highlightedQuoteRef.current,
-          onHoverItem: (item) => onHoverLinkedItemRef.current?.(item),
+          getLitItemId: () =>
+            highlightedTaskIdRef.current ??
+            quoteHoverStoreRef.current?.getSnapshot().taskId ??
+            null,
+          getLitQuote: () =>
+            highlightedQuoteRef.current ?? quoteHoverStoreRef.current?.getSnapshot().quote ?? null,
+          onHoverItem: (item) => {
+            if (quoteHoverStoreRef.current) {
+              if (item) {
+                quoteHoverStoreRef.current.setHover(
+                  item.kind === 'task' ? item.id : null,
+                  item.sourceQuote,
+                );
+              } else {
+                quoteHoverStoreRef.current.clear();
+              }
+            }
+            onHoverLinkedItemRef.current?.(item);
+          },
           onClickItem: (item) => onClickLinkedItemRef.current?.(item),
         }),
       ],
@@ -821,55 +804,115 @@ export const NoteEditor = memo(function NoteEditor({
   // Defer cosmetic re-wrapping while the user has an active text selection / AiSelectionBar open
   // so background AI updates never mutate DOM nodes under an active selection.
   const hasActiveTextSelection = selectionState !== null;
-  const lastQuoteDecorationSigRef = useRef<string>('');
+  const hasActiveTextSelectionRef = useRef(hasActiveTextSelection);
+  hasActiveTextSelectionRef.current = hasActiveTextSelection;
+
+  // Prewarm async AI extraction chunk once the user selects text for quick actions
   useEffect(() => {
-    if (!editor || editor.isDestroyed || hasActiveTextSelection || !editor.state.selection.empty) {
-      return;
+    if (hasActiveTextSelection) {
+      void loadAiExtractionEngine();
     }
-    const domSel = typeof window !== 'undefined' ? window.getSelection() : null;
-    const editorDom = editor.view.dom as HTMLElement;
-    const hasLiveDomSelection = Boolean(
-      domSel &&
-        !domSel.isCollapsed &&
-        domSel.rangeCount > 0 &&
-        editorDom.contains(domSel.getRangeAt(0).commonAncestorContainer),
-    );
-    if (hasLiveDomSelection) {
-      return;
-    }
-    const signature = `${note?.id ?? ''}|${highlightedTaskId ?? ''}|${highlightedQuote ?? ''}|${linkedQuoteItems
-      .map((item) => `${item.id}:${item.sourceQuote}`)
-      .join(';')}`;
-    if (signature === lastQuoteDecorationSigRef.current) {
-      return;
-    }
-    lastQuoteDecorationSigRef.current = signature;
-    const { state, view } = editor;
-    isRefreshingDecorationsRef.current = true;
-    try {
-      view.dispatch(state.tr.setMeta(SOURCE_QUOTES_META_KEY, true).setMeta('addToHistory', false));
-    } finally {
-      queueMicrotask(() => {
-        isRefreshingDecorationsRef.current = false;
+  }, [hasActiveTextSelection]);
+
+  const linkedQuotesKey = useMemo(
+    () => linkedQuoteItems.map((item) => `${item.id}:${item.sourceQuote}`).join(';'),
+    [linkedQuoteItems],
+  );
+  const linkedQuotesKeyRef = useRef(linkedQuotesKey);
+  linkedQuotesKeyRef.current = linkedQuotesKey;
+
+  const lastQuoteDecorationSigRef = useRef<string>('');
+  const refreshQuoteDecorations = useCallback(
+    (params?: {
+      readonly targetEditor?: Editor | null;
+      readonly noteId?: string | null;
+      readonly litTaskId?: string | null;
+      readonly litQuote?: string | null;
+      readonly quotesKey?: string;
+    }) => {
+      const activeEditor = params?.targetEditor ?? editorRef.current;
+      if (
+        !activeEditor ||
+        activeEditor.isDestroyed ||
+        hasActiveTextSelectionRef.current ||
+        !activeEditor.state.selection.empty
+      ) {
+        return;
+      }
+      const domSel = typeof window !== 'undefined' ? window.getSelection() : null;
+      const editorDom = activeEditor.view.dom as HTMLElement;
+      const hasLiveDomSelection = Boolean(
+        domSel &&
+          !domSel.isCollapsed &&
+          domSel.rangeCount > 0 &&
+          editorDom.contains(domSel.getRangeAt(0).commonAncestorContainer),
+      );
+      if (hasLiveDomSelection) {
+        return;
+      }
+      const currentNoteId = params?.noteId !== undefined ? params.noteId : noteIdRef.current;
+      const litTaskId =
+        params?.litTaskId !== undefined
+          ? params.litTaskId
+          : (highlightedTaskIdRef.current ??
+            quoteHoverStoreRef.current?.getSnapshot().taskId ??
+            null);
+      const litQuote =
+        params?.litQuote !== undefined
+          ? params.litQuote
+          : (highlightedQuoteRef.current ??
+            quoteHoverStoreRef.current?.getSnapshot().quote ??
+            null);
+      const quotesKey = params?.quotesKey ?? linkedQuotesKeyRef.current;
+      const signature = `${currentNoteId ?? ''}|${litTaskId ?? ''}|${litQuote ?? ''}|${quotesKey}`;
+      if (signature === lastQuoteDecorationSigRef.current) {
+        return;
+      }
+      lastQuoteDecorationSigRef.current = signature;
+      const { state, view } = activeEditor;
+      isRefreshingDecorationsRef.current = true;
+      try {
+        view.dispatch(
+          state.tr.setMeta(SOURCE_QUOTES_META_KEY, true).setMeta('addToHistory', false),
+        );
+      } finally {
+        queueMicrotask(() => {
+          isRefreshingDecorationsRef.current = false;
+        });
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!hasActiveTextSelection) {
+      refreshQuoteDecorations({
+        targetEditor: editor,
+        noteId: note?.id ?? null,
+        litTaskId: highlightedTaskId ?? quoteHoverStore?.getSnapshot().taskId ?? null,
+        litQuote: highlightedQuote ?? quoteHoverStore?.getSnapshot().quote ?? null,
+        quotesKey: linkedQuotesKey,
       });
     }
   }, [
     editor,
     hasActiveTextSelection,
-    linkedQuoteItems,
-    highlightedTaskId,
     highlightedQuote,
+    highlightedTaskId,
+    linkedQuotesKey,
     note?.id,
+    quoteHoverStore,
+    refreshQuoteDecorations,
   ]);
 
-  const editorDoc = editor !== null && !editor.isDestroyed ? editor.state.doc : null;
-  const inlineQuoteMatched = useMemo(
-    () =>
-      highlightedQuote !== null && editorDoc !== null
-        ? hasInlineQuoteMatch(editorDoc, highlightedQuote)
-        : false,
-    [editorDoc, highlightedQuote],
-  );
+  useEffect(() => {
+    if (!quoteHoverStore) {
+      return undefined;
+    }
+    return quoteHoverStore.subscribe(() => {
+      refreshQuoteDecorations();
+    });
+  }, [quoteHoverStore, refreshQuoteDecorations]);
 
   // Keep aria-label synced when locale changes
   useEffect(() => {
@@ -1059,6 +1102,7 @@ export const NoteEditor = memo(function NoteEditor({
       emitUpdate: false,
     });
     if (!editor.isDestroyed) {
+      lastQuoteDecorationSigRef.current = '';
       const { state, view } = editor;
       isRefreshingDecorationsRef.current = true;
       try {
@@ -1072,38 +1116,6 @@ export const NoteEditor = memo(function NoteEditor({
       }
     }
   }, [composedNoteMarkdown, currentNoteId, editor]);
-
-  const toolbarState =
-    useEditorState({
-      editor,
-      selector: ({ editor: activeEditor }): EditorToolbarState => {
-        if (!activeEditor) {
-          return DEFAULT_TOOLBAR_STATE;
-        }
-        let activeBlock: BlockFormatKind = 'paragraph';
-        if (activeEditor.isActive('heading', { level: 1 })) {
-          activeBlock = 'h1';
-        } else if (activeEditor.isActive('heading', { level: 2 })) {
-          activeBlock = 'h2';
-        } else if (activeEditor.isActive('heading', { level: 3 })) {
-          activeBlock = 'h3';
-        } else if (activeEditor.isActive('blockquote')) {
-          activeBlock = 'quote';
-        }
-
-        return {
-          activeBlock,
-          bold: activeEditor.isActive('bold'),
-          italic: activeEditor.isActive('italic'),
-          underline: activeEditor.isActive('underline'),
-          strike: activeEditor.isActive('strike'),
-          bulletList: activeEditor.isActive('bulletList'),
-          orderedList: activeEditor.isActive('orderedList'),
-          canUndo: activeEditor.can().undo(),
-          canRedo: activeEditor.can().redo(),
-        };
-      },
-    }) ?? DEFAULT_TOOLBAR_STATE;
 
   const audioAttachments = useMemo(
     () => attachments.filter((item) => item.kind === 'audio'),
@@ -1280,57 +1292,6 @@ export const NoteEditor = memo(function NoteEditor({
     caretFeedbackMountedRef.current = false;
   }, []);
 
-  // Progressive IntersectionObserver fallback for toolbar horizontal scroll-fade hints
-  // when CSS scroll-driven animations (`animation-timeline: scroll()`) are unavailable.
-  useEffect(() => {
-    const scroller = toolbarRef.current;
-    if (
-      !scroller ||
-      typeof window === 'undefined' ||
-      typeof IntersectionObserver !== 'function' ||
-      (typeof CSS !== 'undefined' &&
-        typeof CSS.supports === 'function' &&
-        CSS.supports('animation-timeline', 'scroll()'))
-    ) {
-      return undefined;
-    }
-
-    const firstChild = scroller.firstElementChild;
-    const lastChild = scroller.lastElementChild;
-    if (!firstChild || !lastChild) {
-      return undefined;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.target === firstChild) {
-            scroller.classList.toggle(
-              'cedar-note-toolbar__start--more-start',
-              entry.intersectionRatio < 1,
-            );
-          } else if (entry.target === lastChild) {
-            scroller.classList.toggle(
-              'cedar-note-toolbar__start--more-end',
-              entry.intersectionRatio < 1,
-            );
-          }
-        }
-      },
-      { root: scroller, threshold: 1, rootMargin: '1px' },
-    );
-
-    observer.observe(firstChild);
-    observer.observe(lastChild);
-    return () => {
-      observer.disconnect();
-      scroller.classList.remove(
-        'cedar-note-toolbar__start--more-start',
-        'cedar-note-toolbar__start--more-end',
-      );
-    };
-  }, []);
-
   // Immediate 0ms focus when triggered via keyboard shortcut `N` or "Nueva nota"
   useLayoutEffect(() => {
     if (focusSignal > lastHandledFocusRef.current && editor && !editor.isDestroyed) {
@@ -1340,106 +1301,8 @@ export const NoteEditor = memo(function NoteEditor({
     }
   }, [editor, focusSignal]);
 
-  // Fallback roving-tabindex keyboard nav for toolbar when native focusgroup is unsupported
-  useEffect(() => {
-    const bar = toolbarRef.current;
-    if (!bar || typeof HTMLElement === 'undefined' || 'focusGroup' in HTMLElement.prototype) {
-      return;
-    }
-
-    const getItems = (): HTMLButtonElement[] =>
-      Array.from(bar.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
-
-    const syncInitial = () => {
-      const items = getItems();
-      const hasZero = items.some((btn) => btn.tabIndex === 0);
-      if (!hasZero && items.length > 0) {
-        items.forEach((btn, idx) => {
-          btn.tabIndex = idx === 0 ? 0 : -1;
-        });
-      }
-    };
-    syncInitial();
-
-    const handleFocusIn = (event: FocusEvent) => {
-      const items = getItems();
-      const target = event.target;
-      if (target instanceof HTMLButtonElement && items.includes(target)) {
-        for (const btn of items) {
-          btn.tabIndex = btn === target ? 0 : -1;
-        }
-      }
-    };
-
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      const items = getItems();
-      if (items.length === 0) {
-        return;
-      }
-      const target = event.target;
-      if (!(target instanceof HTMLButtonElement)) {
-        return;
-      }
-      const currentIdx = items.indexOf(target);
-      if (currentIdx === -1) {
-        return;
-      }
-
-      const rtl = getComputedStyle(bar).direction === 'rtl';
-      let nextIdx: number | null = null;
-      if (event.key === 'ArrowRight') {
-        nextIdx = (currentIdx + (rtl ? -1 : 1) + items.length) % items.length;
-      } else if (event.key === 'ArrowLeft') {
-        nextIdx = (currentIdx + (rtl ? 1 : -1) + items.length) % items.length;
-      } else if (event.key === 'Home') {
-        nextIdx = 0;
-      } else if (event.key === 'End') {
-        nextIdx = items.length - 1;
-      }
-
-      if (nextIdx !== null) {
-        event.preventDefault();
-        items[nextIdx]?.focus();
-      }
-    };
-
-    bar.addEventListener('focusin', handleFocusIn);
-    bar.addEventListener('keydown', handleKeyDown);
-    return () => {
-      bar.removeEventListener('focusin', handleFocusIn);
-      bar.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
-
-  const handleApplyBlockFormat = useCallback(
-    (kind: BlockFormatKind) => {
-      if (!editor || editor.isDestroyed) {
-        return;
-      }
-      const chain = editor.chain().focus();
-      switch (kind) {
-        case 'h1':
-          chain.setHeading({ level: 1 }).run();
-          break;
-        case 'h2':
-          chain.setHeading({ level: 2 }).run();
-          break;
-        case 'h3':
-          chain.setHeading({ level: 3 }).run();
-          break;
-        case 'quote':
-          chain.toggleBlockquote().run();
-          break;
-        default:
-          chain.setParagraph().run();
-          break;
-      }
-    },
-    [editor],
-  );
-
-  const keepEditorFocusOnMouseDown = useCallback((event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
+  const handlePrewarmVoiceDock = useCallback(() => {
+    void loadNoteVoiceDock();
   }, []);
 
   const handleCanvasSurfaceClick = useCallback(
@@ -1748,6 +1611,7 @@ export const NoteEditor = memo(function NoteEditor({
             await onSyncNowRef.current?.();
           }
         }
+        const { runSelectionQuickAction } = await loadAiExtractionEngine();
         const result = await runSelectionQuickAction({
           action,
           selectedText: cleanSelection,
@@ -2081,7 +1945,6 @@ export const NoteEditor = memo(function NoteEditor({
 
   const showVoiceCapsule = voicePanelOpen || isRecordingOrPaused || activeAudioAttachment !== null;
   const aiEnabled = note?.aiEnabled ?? false;
-  const focusgroupAttrs = { focusgroup: 'toolbar wrap' } as Record<string, string>;
 
   return (
     <section
@@ -2091,244 +1954,16 @@ export const NoteEditor = memo(function NoteEditor({
     >
       {/* ── Seamless borderless floating toolbar above the unified matte note surface ── */}
       <header className="cedar-note-toolbar">
-        <div
-          ref={toolbarRef}
-          role="toolbar"
-          aria-label={copy.toolbarLabel}
-          aria-controls={editorRegionId}
-          className="cedar-note-toolbar__start"
-          {...focusgroupAttrs}
-        >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={copy.blockMenuLabel}
-                title={copy.blockMenuLabel}
-                className="cedar-note-toolbar__format-trigger cedar-pressable"
-              >
-                <span>{copy.blockLabels[toolbarState.activeBlock]}</span>
-                <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                icon={<Type size={16} strokeWidth={1.5} />}
-                onSelect={() => handleApplyBlockFormat('paragraph')}
-              >
-                {copy.blockLabels.paragraph}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Heading1 size={16} strokeWidth={1.5} />}
-                shortcut="#"
-                onSelect={() => handleApplyBlockFormat('h1')}
-              >
-                {copy.blockLabels.h1}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Heading2 size={16} strokeWidth={1.5} />}
-                shortcut="##"
-                onSelect={() => handleApplyBlockFormat('h2')}
-              >
-                {copy.blockLabels.h2}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Heading3 size={16} strokeWidth={1.5} />}
-                shortcut="###"
-                onSelect={() => handleApplyBlockFormat('h3')}
-              >
-                {copy.blockLabels.h3}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                icon={<Quote size={16} strokeWidth={1.5} />}
-                shortcut=">"
-                onSelect={() => handleApplyBlockFormat('quote')}
-              >
-                {copy.blockLabels.quote}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <hr
-            aria-orientation="vertical"
-            className="cedar-note-toolbar__sep cedar-note-toolbar__sep--history"
-          />
-
-          <fieldset
-            aria-label={copy.historyGroupLabel}
-            className="cedar-note-toolbar__group cedar-note-toolbar__group--history"
-          >
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              disabled={!toolbarState.canUndo}
-              aria-label={copy.undoEdit}
-              title={copy.undoEdit}
-              icon={<Undo2 size={15} strokeWidth={1.65} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().undo().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              disabled={!toolbarState.canRedo}
-              aria-label={copy.redoEdit}
-              title={copy.redoEdit}
-              icon={<Redo2 size={15} strokeWidth={1.65} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().redo().run()}
-            />
-          </fieldset>
-
-          <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
-
-          <fieldset aria-label={copy.formatGroupLabel} className="cedar-note-toolbar__group">
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.bold}
-              aria-pressed={toolbarState.bold}
-              aria-label={copy.bold}
-              title={copy.bold}
-              icon={<Bold size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleBold().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.italic}
-              aria-pressed={toolbarState.italic}
-              aria-label={copy.italic}
-              title={copy.italic}
-              icon={<Italic size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleItalic().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.underline}
-              aria-pressed={toolbarState.underline}
-              aria-label={copy.underline}
-              title={copy.underline}
-              icon={<UnderlineIcon size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleUnderline().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.strike}
-              aria-pressed={toolbarState.strike}
-              aria-label={copy.strike}
-              title={copy.strike}
-              icon={<Strikethrough size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleStrike().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.bulletList}
-              aria-pressed={toolbarState.bulletList}
-              aria-label={copy.bulletList}
-              title={copy.bulletList}
-              icon={<List size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleBulletList().run()}
-            />
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              active={toolbarState.orderedList}
-              aria-pressed={toolbarState.orderedList}
-              aria-label={copy.numberedList}
-              title={copy.numberedList}
-              icon={<ListOrdered size={15} strokeWidth={1.75} />}
-              onMouseDown={keepEditorFocusOnMouseDown}
-              onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-            />
-          </fieldset>
-
-          <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
-
-          <fieldset aria-label={copy.captureGroupLabel} className="cedar-note-toolbar__group">
-            <span className="cedar-note-toolbar__attach-wrap">
-              <IconButton
-                variant="ghost"
-                size="sm"
-                shape="squircle"
-                aria-label={t('notes.attachImage')}
-                title={t('notes.attachImage')}
-                icon={<ImageIcon size={15} strokeWidth={1.5} />}
-                onClick={() => imageInputRef.current?.click()}
-              />
-              {imageCount > 0 ? (
-                <span className="cedar-note-toolbar__attach-count cedar-tabular" aria-hidden="true">
-                  {imageCount}/{ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE}
-                </span>
-              ) : null}
-            </span>
-
-            <IconButton
-              variant="ghost"
-              size="sm"
-              shape="squircle"
-              aria-label={t('notes.attachPdf')}
-              title={t('notes.attachPdf')}
-              icon={<FileText size={15} strokeWidth={1.5} />}
-              onClick={() => pdfInputRef.current?.click()}
-            />
-
-            <IconButton
-              variant={isRecordingOrPaused ? 'secondary' : 'ghost'}
-              size="sm"
-              shape="squircle"
-              active={isRecordingOrPaused}
-              aria-pressed={isRecordingOrPaused}
-              aria-label={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
-              title={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
-              icon={<Mic size={15} strokeWidth={1.5} />}
-              className={cn(isRecordingOrPaused && 'cedar-note-toolbar__voice-btn--active')}
-              onPointerEnter={() => void loadNoteVoiceDock()}
-              onFocus={() => void loadNoteVoiceDock()}
-              onClick={handleOpenVoiceControl}
-            />
-          </fieldset>
-
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            tabIndex={-1}
-            aria-label={t('notes.attachImage')}
-            data-testid="notes-image-file-input"
-            className="sr-only"
-            onChange={handleImageFileChange}
-          />
-
-          <input
-            ref={pdfInputRef}
-            type="file"
-            accept="application/pdf"
-            tabIndex={-1}
-            aria-label={t('notes.attachPdf')}
-            data-testid="notes-pdf-file-input"
-            className="sr-only"
-            onChange={handlePdfFileChange}
-          />
-        </div>
+        <NoteFormattingToolbar
+          editor={editor}
+          editorRegionId={editorRegionId}
+          imageCount={imageCount}
+          isRecordingOrPaused={isRecordingOrPaused}
+          onImageFileChange={handleImageFileChange}
+          onPdfFileChange={handlePdfFileChange}
+          onPrewarmVoiceDock={handlePrewarmVoiceDock}
+          onToggleVoiceRecording={handleOpenVoiceControl}
+        />
 
         <div className="cedar-note-toolbar__end">
           <output
@@ -2510,16 +2145,12 @@ export const NoteEditor = memo(function NoteEditor({
               </output>
             ) : null}
 
-            {highlightedQuote && !inlineQuoteMatched ? (
-              <output
-                data-testid="highlighted-source-quote"
-                className="cedar-note-canvas__quote-highlight cedar-flow-in"
-              >
-                <Quote size={14} strokeWidth={1.5} aria-hidden="true" />
-                <span className="sr-only">{copy.linkedQuoteLabel}: </span>
-                <span className="cedar-note-canvas__quote-text">“{highlightedQuote}”</span>
-              </output>
-            ) : null}
+            <NoteHighlightedQuoteBanner
+              quoteHoverStore={quoteHoverStore}
+              highlightedQuote={highlightedQuote}
+              editor={editor}
+              label={copy.linkedQuoteLabel}
+            />
 
             <div className="cedar-tiptap-wrap">
               <EditorContent editor={editor} />

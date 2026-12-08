@@ -4,7 +4,7 @@ import { RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { appEnv } from '../../lib/env';
 import { useI18n } from '../../lib/i18n';
-import { useTheme } from '../../lib/theme';
+import { useResolvedTheme } from '../../lib/theme';
 
 export const CLOUDFLARE_TEST_SITE_KEY = '1x00000000000000000000AA';
 export const TURNSTILE_TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
@@ -138,7 +138,7 @@ export function TurnstileWidget({
   className,
 }: TurnstileWidgetProps): ReactNode {
   const { locale, t } = useI18n();
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useResolvedTheme();
   const normalizedKey = (siteKey ?? appEnv.turnstileSiteKey).trim();
 
   const [widgetMode, setWidgetMode] = useState<WidgetMode>('idle');

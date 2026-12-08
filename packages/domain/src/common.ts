@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { API_ERROR_CODES } from './constants';
+
+export { API_ERROR_CODES };
 
 export const IdSchema = z.string().trim().min(1).max(128);
 export type Id = z.infer<typeof IdSchema>;
@@ -17,19 +20,7 @@ export type Locale = z.infer<typeof LocaleSchema>;
 export const ThemeModeSchema = z.enum(['light', 'dark', 'system']);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
-export const ApiErrorCodeSchema = z.enum([
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'VALIDATION_ERROR',
-  'INSUFFICIENT_CREDITS',
-  'STORAGE_QUOTA_EXCEEDED',
-  'ATTACHMENT_LIMIT_EXCEEDED',
-  'RATE_LIMITED',
-  'TURNSTILE_FAILED',
-  'CONFLICT',
-  'INTERNAL_ERROR',
-]);
+export const ApiErrorCodeSchema = z.enum(API_ERROR_CODES);
 export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
 
 export const ApiErrorResponseSchema = z.object({

@@ -21,6 +21,7 @@ export const CORS_EXPOSE_HEADERS = [
   'Retry-After',
   'Content-Range',
   'Accept-Ranges',
+  'X-Cedar-Export-Truncated',
 ] as const;
 
 export const CORS_MAX_AGE_SECONDS = 600;

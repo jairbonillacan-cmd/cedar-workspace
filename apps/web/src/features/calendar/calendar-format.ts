@@ -250,6 +250,22 @@ export function formatDurationChip(minutes: number): string {
   return `${hours}h`;
 }
 
+export function formatMinutesTime24(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)));
+  if (clamped === 24 * 60) {
+    return '24:00';
+  }
+  const hour = Math.floor(clamped / 60);
+  const minute = clamped % 60;
+  return formatEventTime24(hour, minute);
+}
+
+export function formatMinutesTimeRange(startMinutes: number, durationMinutes: number): string {
+  const clampedStart = Math.max(0, Math.min(24 * 60 - 15, Math.round(startMinutes)));
+  const endMinutes = Math.min(24 * 60, clampedStart + Math.max(15, Math.round(durationMinutes)));
+  return `${formatMinutesTime24(clampedStart)} – ${formatMinutesTime24(endMinutes)}`;
+}
+
 export function formatTimeRange(
   startHour: number,
   startMinute: number,
@@ -404,12 +420,14 @@ export function layoutDayItems(
     const assigned: Array<{ item: (typeof raw)[number]; lane: number }> = [];
 
     for (const item of cluster) {
+      const minSpan = item.kind === 'event' ? 15 : 30;
+      const effectiveEnd = item.startMinutes + Math.max(minSpan, item.durationMinutes);
       let chosenLane = laneEnds.findIndex((end) => end <= item.startMinutes);
       if (chosenLane === -1) {
         chosenLane = laneEnds.length;
-        laneEnds.push(item.startMinutes + item.durationMinutes);
+        laneEnds.push(effectiveEnd);
       } else {
-        laneEnds[chosenLane] = item.startMinutes + item.durationMinutes;
+        laneEnds[chosenLane] = effectiveEnd;
       }
       assigned.push({ item, lane: chosenLane });
     }
@@ -427,7 +445,8 @@ export function layoutDayItems(
   };
 
   for (const item of raw) {
-    const end = item.startMinutes + Math.max(30, item.durationMinutes);
+    const minSpan = item.kind === 'event' ? 15 : 30;
+    const end = item.startMinutes + Math.max(minSpan, item.durationMinutes);
     if (cluster.length > 0 && item.startMinutes >= clusterMaxEnd) {
       flushCluster();
     }

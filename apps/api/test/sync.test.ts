@@ -1101,6 +1101,91 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
     expect(Object.keys(entryExports).sort()).toEqual(['UserHubDO', 'default']);
   });
 
+  it('unconditionally blocks Sec-Fetch-Site: cross-site WebSocket upgrades even in development or with Authorization header and omitted Origin', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-ws-sfs', 'ws-sfs@cedar.local');
+
+    const mockHub = createMockUserHubBinding();
+    const app = createMountedSyncApp('user-ws-sfs');
+
+    const devEnv = {
+      DB: d1,
+      USER_HUB: mockHub.binding,
+      APP_ENV: 'development',
+      WEB_URL: 'http://localhost:5173',
+    } as unknown as AppEnv;
+
+    const prodEnv = {
+      DB: d1,
+      USER_HUB: mockHub.binding,
+      APP_ENV: 'production',
+      WEB_URL: 'https://app.cedar.example',
+    } as unknown as AppEnv;
+
+    // 1. Development with omitted Origin + Sec-Fetch-Site: cross-site -> 403 FORBIDDEN
+    const devCrossSiteNoOrigin = await app.fetch(
+      new Request('http://localhost:8787/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      }),
+      devEnv,
+    );
+    expect(devCrossSiteNoOrigin.status).toBe(403);
+    const devNoOriginBody = ApiErrorResponseSchema.parse(await devCrossSiteNoOrigin.json());
+    expect(devNoOriginBody.error.code).toBe('FORBIDDEN');
+    expect(devNoOriginBody.error.message).toBe('Cross-site WebSocket blocked');
+
+    // 2. Development with localhost Origin + Sec-Fetch-Site: cross-site -> 403 FORBIDDEN
+    const devCrossSiteWithOrigin = await app.fetch(
+      new Request('http://localhost:8787/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'http://localhost:5173',
+          'Sec-Fetch-Site': ' Cross-Site ',
+        },
+      }),
+      devEnv,
+    );
+    expect(devCrossSiteWithOrigin.status).toBe(403);
+    expect(ApiErrorResponseSchema.parse(await devCrossSiteWithOrigin.json()).error.code).toBe(
+      'FORBIDDEN',
+    );
+
+    // 3. Production with Authorization header and omitted Origin + Sec-Fetch-Site: cross-site -> 403 FORBIDDEN
+    const prodBearerCrossSite = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Authorization: 'Bearer stolen-or-browser-token',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      }),
+      prodEnv,
+    );
+    expect(prodBearerCrossSite.status).toBe(403);
+    const prodBearerBody = ApiErrorResponseSchema.parse(await prodBearerCrossSite.json());
+    expect(prodBearerBody.error.code).toBe('FORBIDDEN');
+    expect(prodBearerBody.error.message).toBe('Cross-site WebSocket blocked');
+
+    expect(mockHub.fetch).not.toHaveBeenCalled();
+
+    // 4. Same-site browser request with trusted Origin continues to succeed
+    const sameSiteAllowed = await app.fetch(
+      new Request('https://api.cedar.example/v1/sync/ws', {
+        headers: {
+          Upgrade: 'websocket',
+          Origin: 'https://app.cedar.example',
+          'Sec-Fetch-Site': 'same-site',
+        },
+      }),
+      prodEnv,
+    );
+    expect(sameSiteAllowed.status).toBe(200);
+    expect(mockHub.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('operates UserHubDO SQLite metadata, SYNC_HINT broadcast, ping/pong, close/error cleanup, and alarm hook', async () => {
     const harness = createMockUserHubDO();
     openSqlites.push(harness.sqlite);
