@@ -5,6 +5,7 @@ export {
   resolveTaskDueDateIso,
 } from './CalendarWorkspace';
 export {
+  ALL_DAY_DURATION_THRESHOLD_MINUTES,
   type CalendarEventMinute,
   type CalendarEventTone,
   type CreateWorkspaceEventInput,
@@ -12,11 +13,13 @@ export {
   type UseWorkspaceEventsResult,
   type WorkspaceCalendarEvent,
   addDaysToDateIso,
+  buildEventIsoWindow,
   clampDurationMinutes,
   clampHour,
   formatEventTime24,
   generateEventId,
   isAllDayEvent,
+  mapApiEventToWorkspaceEvent,
   parseLocalDateIso,
   readStoredWorkspaceEvents,
   snapMinuteToQuarter,

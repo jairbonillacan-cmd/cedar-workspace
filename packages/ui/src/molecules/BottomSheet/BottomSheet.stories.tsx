@@ -203,3 +203,89 @@ export const OpenMobilePreview: Story = {
     </BottomSheet>
   ),
 };
+
+function FramelessSwipeableSheetDemo() {
+  const [open, setOpen] = useState(true);
+  const [lastAction, setLastAction] = useState('Arrastra el tirador hacia abajo para cerrar');
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 'var(--space-3)',
+      }}
+    >
+      <BottomSheet
+        open={open}
+        onOpenChange={setOpen}
+        title="Acciones rápidas de nota"
+        hideTitle
+        showHandle
+        dismissible
+        trigger={
+          <button
+            type="button"
+            className="cedar-pressable cedar-focus-ring"
+            style={primaryBtnStyle}
+          >
+            Abrir hoja sin cabecera
+          </button>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <button
+            type="button"
+            className="cedar-interactive-row cedar-pressable cedar-focus-ring"
+            style={actionRowStyle}
+            onClick={() => {
+              setLastAction('Nota fijada en la parte superior');
+              setOpen(false);
+            }}
+          >
+            <FileText size={18} strokeWidth={1.5} aria-hidden="true" />
+            <span>Fijar nota</span>
+          </button>
+          <button
+            type="button"
+            className="cedar-interactive-row cedar-pressable cedar-focus-ring"
+            style={actionRowStyle}
+            onClick={() => {
+              setLastAction('Grabación de voz iniciada');
+              setOpen(false);
+            }}
+          >
+            <Mic size={18} strokeWidth={1.5} aria-hidden="true" />
+            <span>Adjuntar nota de voz</span>
+          </button>
+          <button
+            type="button"
+            className="cedar-interactive-row cedar-pressable cedar-focus-ring"
+            style={actionRowStyle}
+            onClick={() => {
+              setLastAction('Bloque programado en agenda');
+              setOpen(false);
+            }}
+          >
+            <Calendar size={18} strokeWidth={1.5} aria-hidden="true" />
+            <span>Programar en calendario</span>
+          </button>
+        </div>
+      </BottomSheet>
+      <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-secondary)' }}>
+        {lastAction}
+      </p>
+    </div>
+  );
+}
+
+export const FramelessSwipeable: Story = {
+  args: {
+    title: 'Acciones rápidas de nota',
+    hideTitle: true,
+    showHandle: true,
+    dismissible: true,
+  },
+  render: () => <FramelessSwipeableSheetDemo />,
+};

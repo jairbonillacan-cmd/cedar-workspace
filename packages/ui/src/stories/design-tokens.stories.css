@@ -131,15 +131,15 @@
     forced-color-adjust: none;
     background-image: radial-gradient(
         circle at 30% 24%,
-        rgba(255, 255, 255, 0.72) 0%,
-        rgba(255, 255, 255, 0) 44%
+        var(--orb-sheen-strong) 0%,
+        transparent 44%
       ), radial-gradient(circle at 72% 76%, var(--orb-glow, var(--accent)) 0%, transparent 62%),
       linear-gradient(
         145deg,
         var(--orb-core, var(--accent)) 0%,
         var(--orb-glow, var(--accent)) 100%
       );
-    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45), 0 4px 12px rgba(0, 0, 0, 0.14);
+    box-shadow: inset 0 1px 2px var(--orb-sheen-soft), var(--shadow-soft);
   }
 
   .cedar-doc-orb--selected {
@@ -263,7 +263,7 @@
   .cedar-doc-glass-row {
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-control);
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: color-mix(in srgb, var(--text-on-glass-inverted) 10%, transparent);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     color: var(--text-on-glass-inverted);

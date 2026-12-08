@@ -9,11 +9,23 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@cedar/ui';
-import { ArrowUpRight, Calendar as CalendarIcon, Check, MapPin, Trash2, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Bell,
+  Calendar as CalendarIcon,
+  Check,
+  ChevronDown,
+  FileText,
+  MapPin,
+  Repeat,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AnimatePresence, LayoutGroup, useReducedMotionConfig } from 'motion/react';
 import * as m from 'motion/react-m';
 import {
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
   memo,
@@ -26,21 +38,13 @@ import {
 } from 'react';
 import { RadialReveal, SelectionPill } from '../../components/morph';
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
-import { type RouterContextValue, useRouter } from '../../lib/router';
+import { buildPath, useOptionalRouter } from '../../lib/router';
 import {
   CalendarPickerSurface,
   DatePickerPopover,
   TimePickerPopover,
 } from '../notes/DateTimePickers';
-import {
-  type CalendarTaskEntry,
-  DURATION_OPTIONS,
-  type DockState,
-  EVENT_TONES,
-  type EventDraft,
-  formatCompactDateLabel,
-  formatDurationChip,
-} from './calendar-format';
+import './CalendarEventDock.css';
 import {
   type CalendarEventTone,
   type CreateWorkspaceEventInput,
@@ -52,7 +56,19 @@ import {
   parseLocalDateIso,
   snapMinuteToQuarter,
   toLocalDateIso,
-} from './useWorkspaceEvents';
+} from './calendar-date-utils';
+import {
+  type CalendarTaskEntry,
+  DURATION_OPTIONS,
+  type DockState,
+  EVENT_TONES,
+  type EventDraft,
+  RECURRENCE_PRESETS,
+  REMINDER_PRESETS,
+  type RecurrencePresetRule,
+  formatCompactDateLabel,
+  formatDurationChip,
+} from './calendar-format';
 
 function isCoarsePointerDevice(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -61,12 +77,8 @@ function isCoarsePointerDevice(): boolean {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
-    return null;
-  }
+function isModifiedNavigationClick(event: ReactMouseEvent<HTMLAnchorElement>): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
 }
 
 interface IsoDatePickerPopoverProps {
@@ -149,6 +161,15 @@ interface DockCopy {
   readonly allDayLabel: string;
   readonly anytimeLabel: string;
   readonly durationCaption: string;
+  readonly reminderCaption: string;
+  readonly reminderNone: string;
+  readonly reminderOptionLabel: (minutes: number) => string;
+  readonly recurrenceCaption: string;
+  readonly recurrenceNone: string;
+  readonly recurrenceLabels: Record<RecurrencePresetRule, string>;
+  readonly customRecurrenceLabel: (rule: string) => string;
+  readonly sourceNoteCaption: string;
+  readonly sourceNoteAction: string;
   readonly toneCaption: string;
   readonly createAction: string;
   readonly saveAction: string;
@@ -159,6 +180,20 @@ interface DockCopy {
   readonly markDone: string;
   readonly markPending: string;
   readonly toneLabels: Record<CalendarEventTone, string>;
+}
+
+function formatReminderOptionLabel(minutes: number, locale: 'es' | 'en'): string {
+  if (minutes === 1440) {
+    return locale === 'en' ? '1 day' : '1 día';
+  }
+  if (minutes > 0 && minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return locale === 'en' ? `${days} days` : `${days} días`;
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    return `${minutes / 60} h`;
+  }
+  return `${minutes} min`;
 }
 
 function buildDockCopy(locale: 'es' | 'en'): DockCopy {
@@ -175,6 +210,20 @@ function buildDockCopy(locale: 'es' | 'en'): DockCopy {
       allDayLabel: 'All day',
       anytimeLabel: 'Anytime',
       durationCaption: 'Duration',
+      reminderCaption: 'Reminder',
+      reminderNone: 'None',
+      reminderOptionLabel: (minutes) => formatReminderOptionLabel(minutes, 'en'),
+      recurrenceCaption: 'Repeat',
+      recurrenceNone: 'None',
+      recurrenceLabels: {
+        'RRULE:FREQ=DAILY': 'Daily',
+        'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR': 'Weekdays',
+        'RRULE:FREQ=WEEKLY': 'Weekly',
+        'RRULE:FREQ=MONTHLY': 'Monthly',
+      },
+      customRecurrenceLabel: (rule) => `Custom (${rule.replace(/^RRULE:/i, '')})`,
+      sourceNoteCaption: 'Source note',
+      sourceNoteAction: 'View source note',
       toneCaption: 'Color',
       createAction: 'Create',
       saveAction: 'Save',
@@ -205,6 +254,20 @@ function buildDockCopy(locale: 'es' | 'en'): DockCopy {
     allDayLabel: 'Todo el día',
     anytimeLabel: 'Sin hora',
     durationCaption: 'Duración',
+    reminderCaption: 'Recordatorio',
+    reminderNone: 'Sin recordatorio',
+    reminderOptionLabel: (minutes) => formatReminderOptionLabel(minutes, 'es'),
+    recurrenceCaption: 'Repetición',
+    recurrenceNone: 'No se repite',
+    recurrenceLabels: {
+      'RRULE:FREQ=DAILY': 'Diario',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR': 'Días laborables',
+      'RRULE:FREQ=WEEKLY': 'Semanal',
+      'RRULE:FREQ=MONTHLY': 'Mensual',
+    },
+    customRecurrenceLabel: (rule) => `Personalizada (${rule.replace(/^RRULE:/i, '')})`,
+    sourceNoteCaption: 'Nota de origen',
+    sourceNoteAction: 'Ver nota de origen',
     toneCaption: 'Tono',
     createAction: 'Crear',
     saveAction: 'Guardar',
@@ -241,6 +304,8 @@ function buildInitialDraft(
       location: editingEvent.location ?? '',
       notes: editingEvent.notes ?? '',
       colorTone: editingEvent.colorTone ?? 'accent',
+      reminderMinutesBefore: editingEvent.reminderMinutesBefore ?? null,
+      recurrenceRule: editingEvent.recurrenceRule ?? null,
     };
   }
 
@@ -255,6 +320,8 @@ function buildInitialDraft(
       location: '',
       notes: '',
       colorTone: 'accent',
+      reminderMinutesBefore: null,
+      recurrenceRule: null,
     };
   }
 
@@ -268,12 +335,16 @@ function buildInitialDraft(
     location: '',
     notes: '',
     colorTone: 'accent',
+    reminderMinutesBefore: null,
+    recurrenceRule: null,
   };
 }
 
 interface CalendarEventFormBodyProps {
   readonly mode: 'create' | 'edit';
   readonly eventId: string | null;
+  readonly sourceNoteId: string | null;
+  readonly sourceQuote: string | null;
   readonly initialDraft: EventDraft;
   readonly todayIso: string;
   readonly locale: 'es' | 'en';
@@ -292,6 +363,8 @@ interface CalendarEventFormBodyProps {
 function CalendarEventFormBody({
   mode,
   eventId,
+  sourceNoteId,
+  sourceQuote,
   initialDraft,
   todayIso,
   locale,
@@ -302,8 +375,11 @@ function CalendarEventFormBody({
   onDeleteEvent,
   onClose,
 }: CalendarEventFormBodyProps): ReactNode {
+  const router = useOptionalRouter();
   const [draft, setDraft] = useState<EventDraft>(initialDraft);
   const durationGroupId = useId();
+  const reminderSelectId = useId();
+  const recurrenceSelectId = useId();
 
   useEffect(() => {
     if (isCoarsePointerDevice()) {
@@ -325,6 +401,32 @@ function CalendarEventFormBody({
     setDraft((prev) => ({ ...prev, startHour: nextHour, startMinute: nextMinute }));
   }, []);
 
+  const hasCustomReminder =
+    draft.reminderMinutesBefore !== null &&
+    !(REMINDER_PRESETS as readonly number[]).includes(draft.reminderMinutesBefore);
+
+  const hasCustomRecurrence =
+    draft.recurrenceRule !== null &&
+    !(RECURRENCE_PRESETS as readonly string[]).includes(draft.recurrenceRule);
+
+  const sourceNoteHref = sourceNoteId
+    ? buildPath('/notes', { query: { note: sourceNoteId } })
+    : null;
+
+  const handleOpenSourceNote = useCallback(
+    (clickEvent: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (!sourceNoteId || isModifiedNavigationClick(clickEvent)) {
+        return;
+      }
+      if (router) {
+        clickEvent.preventDefault();
+        onClose();
+        router.push('/notes', { query: { note: sourceNoteId } });
+      }
+    },
+    [onClose, router, sourceNoteId],
+  );
+
   const handleSubmit = useCallback(
     (formEvent: FormEvent<HTMLFormElement>) => {
       formEvent.preventDefault();
@@ -344,6 +446,8 @@ function CalendarEventFormBody({
           location: draft.location.trim() || null,
           notes: draft.notes.trim() || null,
           colorTone: draft.colorTone,
+          reminderMinutesBefore: draft.reminderMinutesBefore,
+          recurrenceRule: draft.recurrenceRule,
         });
       } else {
         onCreateEvent({
@@ -356,6 +460,8 @@ function CalendarEventFormBody({
           location: draft.location.trim() || null,
           notes: draft.notes.trim() || null,
           colorTone: draft.colorTone,
+          reminderMinutesBefore: draft.reminderMinutesBefore,
+          recurrenceRule: draft.recurrenceRule,
         });
       }
 
@@ -469,6 +575,100 @@ function CalendarEventFormBody({
           </div>
         ) : null}
 
+        <div className="cedar-cal-dock__meta-grid">
+          <div className="cedar-cal-dock__section">
+            <label htmlFor={reminderSelectId} className="cedar-cal-dock__caption">
+              {copy.reminderCaption}
+            </label>
+            <div className="cedar-cal-dock__select-wrap">
+              <Bell
+                size={14}
+                strokeWidth={1.5}
+                className="cedar-cal-dock__select-icon"
+                aria-hidden="true"
+              />
+              <select
+                id={reminderSelectId}
+                className="cedar-cal-dock__select"
+                value={
+                  draft.reminderMinutesBefore !== null ? String(draft.reminderMinutesBefore) : ''
+                }
+                onChange={(event) => {
+                  const raw = event.currentTarget.value;
+                  const nextMinutes = raw === '' ? null : Number.parseInt(raw, 10);
+                  setDraft((prev) => ({
+                    ...prev,
+                    reminderMinutesBefore:
+                      nextMinutes !== null && Number.isFinite(nextMinutes) ? nextMinutes : null,
+                  }));
+                }}
+              >
+                <option value="">{copy.reminderNone}</option>
+                {REMINDER_PRESETS.map((minutes) => (
+                  <option key={minutes} value={String(minutes)}>
+                    {copy.reminderOptionLabel(minutes)}
+                  </option>
+                ))}
+                {hasCustomReminder && draft.reminderMinutesBefore !== null ? (
+                  <option value={String(draft.reminderMinutesBefore)}>
+                    {copy.reminderOptionLabel(draft.reminderMinutesBefore)}
+                  </option>
+                ) : null}
+              </select>
+              <ChevronDown
+                size={14}
+                strokeWidth={1.5}
+                className="cedar-cal-dock__select-chevron"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+
+          <div className="cedar-cal-dock__section">
+            <label htmlFor={recurrenceSelectId} className="cedar-cal-dock__caption">
+              {copy.recurrenceCaption}
+            </label>
+            <div className="cedar-cal-dock__select-wrap">
+              <Repeat
+                size={14}
+                strokeWidth={1.5}
+                className="cedar-cal-dock__select-icon"
+                aria-hidden="true"
+              />
+              <select
+                id={recurrenceSelectId}
+                className="cedar-cal-dock__select"
+                value={draft.recurrenceRule ?? ''}
+                onChange={(event) => {
+                  const raw = event.currentTarget.value.trim();
+                  setDraft((prev) => ({
+                    ...prev,
+                    recurrenceRule: raw.length > 0 ? raw : null,
+                  }));
+                }}
+              >
+                <option value="">{copy.recurrenceNone}</option>
+                {RECURRENCE_PRESETS.map((rule) => (
+                  <option key={rule} value={rule}>
+                    {copy.recurrenceLabels[rule]}
+                  </option>
+                ))}
+                {hasCustomRecurrence && draft.recurrenceRule !== null ? (
+                  <option value={draft.recurrenceRule}>
+                    {copy.customRecurrenceLabel(draft.recurrenceRule)}
+                  </option>
+                ) : null}
+              </select>
+              <ChevronDown
+                size={14}
+                strokeWidth={1.5}
+                className="cedar-cal-dock__select-chevron"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="cedar-cal-dock__section">
           <span className="cedar-cal-dock__caption">{copy.toneCaption}</span>
           <fieldset className="cedar-cal-dock__tones" aria-label={copy.toneCaption}>
@@ -493,6 +693,26 @@ function CalendarEventFormBody({
             })}
           </fieldset>
         </div>
+
+        {mode === 'edit' && sourceNoteHref ? (
+          <div className="cedar-cal-dock__section" data-testid="calendar-event-source-note">
+            <span className="cedar-cal-dock__caption">{copy.sourceNoteCaption}</span>
+            <div className="cedar-cal-dock__source">
+              {sourceQuote ? (
+                <blockquote className="cedar-cal-dock__source-quote">“{sourceQuote}”</blockquote>
+              ) : null}
+              <a
+                href={sourceNoteHref}
+                className="cedar-cal-dock__source-link cedar-pressable"
+                onClick={handleOpenSourceNote}
+              >
+                <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.sourceNoteAction}</span>
+                <ArrowUpRight size={14} strokeWidth={1.5} aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+        ) : null}
 
         <textarea
           rows={3}
@@ -686,16 +906,23 @@ export const CalendarEventDock = memo(function CalendarEventDock({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [dock, isNarrowViewport, onClose]);
 
-  // Focus task heading when opening task dock
+  // Focus task heading once when opening a task in the dock (never re-steal focus on edits or open popovers)
+  const activeTaskId = dock?.mode === 'task' ? (activeTask?.id ?? null) : null;
   useEffect(() => {
-    if (dock?.mode === 'task' && activeTask) {
-      const frameId = window.requestAnimationFrame(() => {
-        taskHeadingRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(frameId);
+    if (!activeTaskId) {
+      return undefined;
     }
-    return undefined;
-  }, [activeTask, dock]);
+    const frameId = window.requestAnimationFrame(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-radix-popper-content-wrapper]') !== null
+      ) {
+        return;
+      }
+      taskHeadingRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [activeTaskId]);
 
   const isTaskMode = dock?.mode === 'task' && activeTask !== null;
   const dockHeading = isTaskMode
@@ -709,7 +936,7 @@ export const CalendarEventDock = memo(function CalendarEventDock({
       ? 'closed'
       : dock.mode === 'edit'
         ? editingEvent
-          ? `edit-${dock.eventId}-${editingEvent.dateIso}-${editingEvent.startHour}-${editingEvent.startMinute}-${editingEvent.durationMinutes}`
+          ? `edit-${dock.eventId}-${editingEvent.dateIso}-${editingEvent.startHour}-${editingEvent.startMinute}-${editingEvent.durationMinutes}-${editingEvent.reminderMinutesBefore ?? 'none'}-${editingEvent.recurrenceRule ?? 'none'}`
           : `edit-${dock.eventId}`
         : dock.mode === 'create'
           ? `create-${dock.dateIso}-${dock.startHour}-${dock.startMinute}`
@@ -735,6 +962,8 @@ export const CalendarEventDock = memo(function CalendarEventDock({
         key={formKey}
         mode={dock.mode === 'edit' ? 'edit' : 'create'}
         eventId={dock.mode === 'edit' ? dock.eventId : null}
+        sourceNoteId={dock.mode === 'edit' ? (editingEvent?.sourceNoteId ?? null) : null}
+        sourceQuote={dock.mode === 'edit' ? (editingEvent?.sourceQuote ?? null) : null}
         initialDraft={initialDraft}
         todayIso={todayIso}
         locale={locale}

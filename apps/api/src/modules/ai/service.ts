@@ -161,6 +161,8 @@ export interface AiServiceDeps {
   now?: () => Date;
   openRouterEndpointUrl?: string;
   signal?: AbortSignal;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  onNoteSync?: (syncSeq: number) => void;
 }
 
 export interface ExtractNoteWithAiResult {
@@ -891,6 +893,20 @@ function prepareBumpSyncCursor(
     .bind(userId, nowIso);
 }
 
+function notifyNoteSyncFromBatchResult(
+  result: D1Result<unknown> | undefined,
+  onNoteSync?: (syncSeq: number) => void,
+): void {
+  if (!onNoteSync) {
+    return;
+  }
+  const row = result?.results[0] as { current_seq?: number } | undefined;
+  const syncSeq = row ? Number(row.current_seq) : 0;
+  if (Number.isFinite(syncSeq) && syncSeq > 0) {
+    onNoteSync(syncSeq);
+  }
+}
+
 async function computeExtractionInputHash(params: {
   title: string | null;
   body: string;
@@ -1139,15 +1155,17 @@ export async function extractNoteWithAi(
   const timezone = input.timezone ?? userRow?.timezone ?? 'UTC';
 
   const imageAttachments = attachmentRows.filter((att) => att.kind === 'image');
-  const unprocessedPdfAttachments = attachmentRows.filter(
-    (att) =>
-      att.kind === 'pdf' &&
-      att.uploadStatus !== 'processed' &&
-      (att.extractedText?.trim().length ?? 0) === 0,
-  );
   const hasExistingTranscript = (noteRow.transcript?.trim().length ?? 0) > 0;
   const hasWorkersAiRun = env.AI !== undefined && typeof env.AI.run === 'function';
   const hasWorkersAiToMarkdown = env.AI !== undefined && typeof env.AI.toMarkdown === 'function';
+  const unprocessedPdfAttachments = hasWorkersAiToMarkdown
+    ? attachmentRows.filter(
+        (att) =>
+          att.kind === 'pdf' &&
+          att.uploadStatus === 'uploaded' &&
+          (att.extractedText?.trim().length ?? 0) === 0,
+      )
+    : [];
   const unprocessedAudioAttachments =
     !hasExistingTranscript && hasWorkersAiRun
       ? attachmentRows.filter((att) => att.kind === 'audio' && att.uploadStatus === 'uploaded')
@@ -1242,7 +1260,7 @@ export async function extractNoteWithAi(
 
   if (!reservation.ok) {
     // Mark note quota_blocked without touching note body/title/transcript
-    await env.DB.batch([
+    const quotaBatch = await env.DB.batch([
       prepareBumpSyncCursor(env.DB, userId, nowIso),
       env.DB.prepare(
         `UPDATE notes
@@ -1253,6 +1271,7 @@ export async function extractNoteWithAi(
          WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
       ).bind(userId, nowIso, noteRow.id, userId),
     ]);
+    notifyNoteSyncFromBatchResult(quotaBatch[0], deps?.onNoteSync);
 
     throw new AiServiceError(
       'INSUFFICIENT_CREDITS',
@@ -1274,7 +1293,7 @@ export async function extractNoteWithAi(
   let settled = false;
 
   try {
-    await env.DB.batch([
+    const processingBatch = await env.DB.batch([
       prepareBumpSyncCursor(env.DB, userId, nowIso),
       env.DB.prepare(
         `INSERT INTO ai_extractions (
@@ -1302,6 +1321,7 @@ export async function extractNoteWithAi(
       ).bind(userId, nowIso, noteRow.id, userId),
     ]);
     extractionRowInserted = true;
+    notifyNoteSyncFromBatchResult(processingBatch[0], deps?.onNoteSync);
 
     // 5a. Transcribe uploaded audio attachments via Workers AI Whisper when transcript is blank
     let resolvedTranscript = noteRow.transcript;
@@ -1372,7 +1392,10 @@ export async function extractNoteWithAi(
       }
 
       if (sttStatements.length > 0) {
-        await env.DB.batch(sttStatements);
+        const sttBatch = await env.DB.batch(sttStatements);
+        if (combinedTranscript.length > 0) {
+          notifyNoteSyncFromBatchResult(sttBatch[0], deps?.onNoteSync);
+        }
       }
     }
 
@@ -1579,7 +1602,7 @@ export async function extractNoteWithAi(
       completedAt: completedIso,
     });
 
-    await env.DB.batch([
+    const completeBatch = await env.DB.batch([
       prepareBumpSyncCursor(env.DB, userId, completedIso),
       env.DB.prepare(
         `UPDATE ai_extractions
@@ -1616,6 +1639,7 @@ export async function extractNoteWithAi(
          WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
       ).bind(reconciledOutput.summary, userId, completedIso, noteRow.id, userId),
     ]);
+    notifyNoteSyncFromBatchResult(completeBatch[0], deps?.onNoteSync);
 
     const settleResult = await creditsService.settleCredits({
       userId,
@@ -1641,73 +1665,86 @@ export async function extractNoteWithAi(
     const failedAt = getNow();
     const failedIso = failedAt.toISOString();
 
-    let refunded = false;
-    let refundedRemaining: number | undefined;
-    if (!settled) {
-      try {
-        const refundResult = await creditsService.refundCredits({
-          userId,
-          ledgerId: reservation.ledgerId,
-          reason: 'ai_extraction_failed',
-          now: failedAt,
-        });
-        refunded = refundResult.ok;
-        if (refundResult.ok) {
-          refundedRemaining = refundResult.remainingCredits;
+    const cleanupPromise = (async (): Promise<{
+      refunded: boolean;
+      refundedRemaining?: number;
+    }> => {
+      let refunded = false;
+      let refundedRemaining: number | undefined;
+      if (!settled) {
+        try {
+          const refundResult = await creditsService.refundCredits({
+            userId,
+            ledgerId: reservation.ledgerId,
+            reason: 'ai_extraction_failed',
+            now: failedAt,
+          });
+          refunded = refundResult.ok;
+          if (refundResult.ok) {
+            refundedRemaining = refundResult.remainingCredits;
+          }
+        } catch (refundError) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'ai.extract.refund_failed',
+              extractionId,
+              noteId: noteRow.id,
+              userId,
+              errorName: refundError instanceof Error ? refundError.name : 'Error',
+            }),
+          );
         }
-      } catch (refundError) {
+      }
+
+      // Best-effort status rollback (never masks the credit refund outcome)
+      try {
+        const rollbackStatements: D1PreparedStatement[] = [];
+        if (extractionRowInserted) {
+          rollbackStatements.push(
+            env.DB.prepare(
+              `UPDATE ai_extractions
+               SET status = 'refunded',
+                   credits_charged = 0,
+                   error_code = 'INTERNAL_ERROR',
+                   completed_at = ?
+               WHERE id = ? AND user_id = ?`,
+            ).bind(failedIso, extractionId, userId),
+          );
+        }
+        const cursorIdx = rollbackStatements.length;
+        rollbackStatements.push(
+          prepareBumpSyncCursor(env.DB, userId, failedIso),
+          env.DB.prepare(
+            `UPDATE notes
+             SET ai_status = 'failed',
+                 ai_error_code = 'INTERNAL_ERROR',
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?
+             WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+          ).bind(userId, failedIso, noteRow.id, userId),
+        );
+        const rollbackResults = await env.DB.batch(rollbackStatements);
+        notifyNoteSyncFromBatchResult(rollbackResults[cursorIdx], deps?.onNoteSync);
+      } catch (rollbackError) {
         console.error(
           JSON.stringify({
             level: 'error',
-            event: 'ai.extract.refund_failed',
+            event: 'ai.extract.rollback_failed',
             extractionId,
             noteId: noteRow.id,
             userId,
-            errorName: refundError instanceof Error ? refundError.name : 'Error',
+            errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
           }),
         );
       }
-    }
 
-    // Best-effort status rollback (never masks the credit refund outcome)
-    try {
-      const rollbackStatements: D1PreparedStatement[] = [];
-      if (extractionRowInserted) {
-        rollbackStatements.push(
-          env.DB.prepare(
-            `UPDATE ai_extractions
-             SET status = 'refunded',
-                 credits_charged = 0,
-                 error_code = 'INTERNAL_ERROR',
-                 completed_at = ?
-             WHERE id = ? AND user_id = ?`,
-          ).bind(failedIso, extractionId, userId),
-        );
-      }
-      rollbackStatements.push(
-        prepareBumpSyncCursor(env.DB, userId, failedIso),
-        env.DB.prepare(
-          `UPDATE notes
-           SET ai_status = 'failed',
-               ai_error_code = 'INTERNAL_ERROR',
-               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-               updated_at = ?
-           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-        ).bind(userId, failedIso, noteRow.id, userId),
-      );
-      await env.DB.batch(rollbackStatements);
-    } catch (rollbackError) {
-      console.error(
-        JSON.stringify({
-          level: 'error',
-          event: 'ai.extract.rollback_failed',
-          extractionId,
-          noteId: noteRow.id,
-          userId,
-          errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
-        }),
-      );
-    }
+      return { refunded, refundedRemaining };
+    })();
+
+    // Pin rollback & credit refund to ctx.waitUntil so client disconnect/abort cannot drop them.
+    deps?.waitUntil?.(cleanupPromise);
+    const { refunded, refundedRemaining } = await cleanupPromise;
 
     console.error(
       JSON.stringify({
@@ -1791,7 +1828,7 @@ export async function runQuickAction(
 
   if (!reservation.ok) {
     if (input.noteId !== undefined) {
-      await env.DB.batch([
+      const quotaBatch = await env.DB.batch([
         prepareBumpSyncCursor(env.DB, userId, nowIso),
         env.DB.prepare(
           `UPDATE notes
@@ -1802,6 +1839,7 @@ export async function runQuickAction(
            WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
         ).bind(userId, nowIso, input.noteId, userId),
       ]);
+      notifyNoteSyncFromBatchResult(quotaBatch[0], deps?.onNoteSync);
     }
 
     throw new AiServiceError(
@@ -1938,59 +1976,69 @@ export async function runQuickAction(
     const failedAt = getNow();
     const failedIso = failedAt.toISOString();
 
-    let refunded = false;
-    let refundedRemaining: number | undefined;
-    if (!settled) {
-      try {
-        const refundResult = await creditsService.refundCredits({
-          userId,
-          ledgerId: reservation.ledgerId,
-          reason: 'ai_quick_action_failed',
-          now: failedAt,
-        });
-        refunded = refundResult.ok;
-        if (refundResult.ok) {
-          refundedRemaining = refundResult.remainingCredits;
+    const cleanupPromise = (async (): Promise<{
+      refunded: boolean;
+      refundedRemaining?: number;
+    }> => {
+      let refunded = false;
+      let refundedRemaining: number | undefined;
+      if (!settled) {
+        try {
+          const refundResult = await creditsService.refundCredits({
+            userId,
+            ledgerId: reservation.ledgerId,
+            reason: 'ai_quick_action_failed',
+            now: failedAt,
+          });
+          refunded = refundResult.ok;
+          if (refundResult.ok) {
+            refundedRemaining = refundResult.remainingCredits;
+          }
+        } catch (refundError) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'ai.quick_action.refund_failed',
+              action: input.action,
+              noteId: input.noteId ?? null,
+              userId,
+              errorName: refundError instanceof Error ? refundError.name : 'Error',
+            }),
+          );
         }
-      } catch (refundError) {
-        console.error(
-          JSON.stringify({
-            level: 'error',
-            event: 'ai.quick_action.refund_failed',
-            action: input.action,
-            noteId: input.noteId ?? null,
-            userId,
-            errorName: refundError instanceof Error ? refundError.name : 'Error',
-          }),
-        );
       }
-    }
 
-    if (extractionRowInserted && extractionId !== null) {
-      try {
-        await env.DB.prepare(
-          `UPDATE ai_extractions
-           SET status = 'refunded',
-               credits_charged = 0,
-               error_code = 'INTERNAL_ERROR',
-               completed_at = ?
-           WHERE id = ? AND user_id = ?`,
-        )
-          .bind(failedIso, extractionId, userId)
-          .run();
-      } catch (rollbackError) {
-        console.error(
-          JSON.stringify({
-            level: 'error',
-            event: 'ai.quick_action.rollback_failed',
-            action: input.action,
-            noteId: input.noteId ?? null,
-            userId,
-            errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
-          }),
-        );
+      if (extractionRowInserted && extractionId !== null) {
+        try {
+          await env.DB.prepare(
+            `UPDATE ai_extractions
+             SET status = 'refunded',
+                 credits_charged = 0,
+                 error_code = 'INTERNAL_ERROR',
+                 completed_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+            .bind(failedIso, extractionId, userId)
+            .run();
+        } catch (rollbackError) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'ai.quick_action.rollback_failed',
+              action: input.action,
+              noteId: input.noteId ?? null,
+              userId,
+              errorName: rollbackError instanceof Error ? rollbackError.name : 'Error',
+            }),
+          );
+        }
       }
-    }
+
+      return { refunded, refundedRemaining };
+    })();
+
+    deps?.waitUntil?.(cleanupPromise);
+    const { refunded, refundedRemaining } = await cleanupPromise;
 
     console.error(
       JSON.stringify({
@@ -2336,42 +2384,53 @@ export async function runNoteFeedback(
   } catch (error) {
     const failedAt = getNow();
     const failedIso = failedAt.toISOString();
-    let refunded = false;
-    let refundedRemaining: number | undefined;
 
-    if (!settled) {
-      try {
-        const refundResult = await creditsService.refundCredits({
-          userId,
-          ledgerId: reservation.ledgerId,
-          reason: 'ai_note_feedback_failed',
-          now: failedAt,
-        });
-        refunded = refundResult.ok;
-        if (refundResult.ok) {
-          refundedRemaining = refundResult.remainingCredits;
+    const cleanupPromise = (async (): Promise<{
+      refunded: boolean;
+      refundedRemaining?: number;
+    }> => {
+      let refunded = false;
+      let refundedRemaining: number | undefined;
+
+      if (!settled) {
+        try {
+          const refundResult = await creditsService.refundCredits({
+            userId,
+            ledgerId: reservation.ledgerId,
+            reason: 'ai_note_feedback_failed',
+            now: failedAt,
+          });
+          refunded = refundResult.ok;
+          if (refundResult.ok) {
+            refundedRemaining = refundResult.remainingCredits;
+          }
+        } catch {
+          refunded = false;
         }
-      } catch {
-        refunded = false;
       }
-    }
 
-    if (extractionRowInserted) {
-      try {
-        await env.DB.prepare(
-          `UPDATE ai_extractions
-           SET status = 'refunded',
-               credits_charged = 0,
-               error_code = 'INTERNAL_ERROR',
-               completed_at = ?
-           WHERE id = ? AND user_id = ?`,
-        )
-          .bind(failedIso, extractionId, userId)
-          .run();
-      } catch {
-        // Ignore rollback failure.
+      if (extractionRowInserted) {
+        try {
+          await env.DB.prepare(
+            `UPDATE ai_extractions
+             SET status = 'refunded',
+                 credits_charged = 0,
+                 error_code = 'INTERNAL_ERROR',
+                 completed_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+            .bind(failedIso, extractionId, userId)
+            .run();
+        } catch {
+          // Ignore rollback failure.
+        }
       }
-    }
+
+      return { refunded, refundedRemaining };
+    })();
+
+    deps?.waitUntil?.(cleanupPromise);
+    const { refunded, refundedRemaining } = await cleanupPromise;
 
     console.error(
       JSON.stringify({
@@ -2656,42 +2715,53 @@ export async function runAgentTurn(
   } catch (error) {
     const failedAt = getNow();
     const failedIso = failedAt.toISOString();
-    let refunded = false;
-    let refundedRemaining: number | undefined;
 
-    if (!settled) {
-      try {
-        const refundResult = await creditsService.refundCredits({
-          userId,
-          ledgerId: reservation.ledgerId,
-          reason: 'ai_agent_failed',
-          now: failedAt,
-        });
-        refunded = refundResult.ok;
-        if (refundResult.ok) {
-          refundedRemaining = refundResult.remainingCredits;
+    const cleanupPromise = (async (): Promise<{
+      refunded: boolean;
+      refundedRemaining?: number;
+    }> => {
+      let refunded = false;
+      let refundedRemaining: number | undefined;
+
+      if (!settled) {
+        try {
+          const refundResult = await creditsService.refundCredits({
+            userId,
+            ledgerId: reservation.ledgerId,
+            reason: 'ai_agent_failed',
+            now: failedAt,
+          });
+          refunded = refundResult.ok;
+          if (refundResult.ok) {
+            refundedRemaining = refundResult.remainingCredits;
+          }
+        } catch {
+          refunded = false;
         }
-      } catch {
-        refunded = false;
       }
-    }
 
-    if (extractionRowInserted && extractionId !== null) {
-      try {
-        await env.DB.prepare(
-          `UPDATE ai_extractions
-           SET status = 'refunded',
-               credits_charged = 0,
-               error_code = 'INTERNAL_ERROR',
-               completed_at = ?
-           WHERE id = ? AND user_id = ?`,
-        )
-          .bind(failedIso, extractionId, userId)
-          .run();
-      } catch {
-        // Ignore rollback failure.
+      if (extractionRowInserted && extractionId !== null) {
+        try {
+          await env.DB.prepare(
+            `UPDATE ai_extractions
+             SET status = 'refunded',
+                 credits_charged = 0,
+                 error_code = 'INTERNAL_ERROR',
+                 completed_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+            .bind(failedIso, extractionId, userId)
+            .run();
+        } catch {
+          // Ignore rollback failure.
+        }
       }
-    }
+
+      return { refunded, refundedRemaining };
+    })();
+
+    deps?.waitUntil?.(cleanupPromise);
+    const { refunded, refundedRemaining } = await cleanupPromise;
 
     console.error(
       JSON.stringify({

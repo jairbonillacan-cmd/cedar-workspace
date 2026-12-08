@@ -914,6 +914,59 @@
     background-color: var(--bg-surface);
   }
 
+  .cedar-notes-editor__transcript-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .cedar-notes-editor__transcript-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-0-5) var(--space-1);
+    margin-inline-start: calc(var(--space-1) * -1);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background-color: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-notes-editor__transcript-toggle:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-editor__transcript-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .cedar-notes-editor__transcript-field {
+    min-inline-size: 0;
+  }
+
+  .cedar-notes-editor__transcript-textarea {
+    font-size: var(--text-sm);
+    line-height: var(--leading-base);
+    color: var(--text-secondary);
+  }
+
+  .cedar-notes-editor__transcript-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
   .cedar-notes-editor__transcript-text {
     margin: 0;
     font-size: var(--text-sm);
@@ -921,6 +974,141 @@
     color: var(--text-secondary);
     white-space: pre-wrap;
     overflow-wrap: break-word;
+  }
+
+  /* ── Subtle Monochrome Note Tags Strip & Quiet Stats Footer ──── */
+  .cedar-note-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    min-block-size: 1.5rem;
+    margin-block-end: calc(var(--space-1) * -1);
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .cedar-note-tags[data-empty="true"] {
+    opacity: 0.72;
+  }
+
+  .cedar-note-tags[data-empty="true"]:focus-within {
+    opacity: 1;
+  }
+
+  .cedar-note-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-inline-size: 14rem;
+    padding: 0.125rem 0.25rem 0.125rem 0.5625rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .cedar-note-tag__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cedar-note-tag__hash {
+    color: var(--text-muted);
+    margin-inline-end: 0.0625rem;
+  }
+
+  .cedar-note-tag__remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro)
+      var(--ease-out);
+  }
+
+  .cedar-note-tag__remove:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-note-tag-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-block-size: 1.5rem;
+    padding: 0 0.5rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-note-tag-trigger:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-note-tag-input {
+    field-sizing: content;
+    width: auto;
+    min-inline-size: 5rem;
+    max-inline-size: 12rem;
+    min-block-size: 1.5rem;
+    padding: 0.0625rem 0.5625rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    outline: none;
+  }
+
+  .cedar-note-tag-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .cedar-note-tag-input:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-note-canvas__stats {
+    margin-block-start: auto;
+    padding-block-start: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
   }
 
   .cedar-notes-editor__voice-slot {
@@ -1133,6 +1321,78 @@
     flex: 1 1 auto;
     overflow-y: auto;
     padding-inline-end: var(--space-0-5);
+  }
+
+  .cedar-notes-list__tag-filters {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-block: 0.0625rem;
+  }
+
+  .cedar-notes-list__tag-filters::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cedar-notes-list__tag-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.0625rem;
+    min-block-size: 1.625rem;
+    padding: 0 0.5625rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-notes-list__tag-filter-btn[data-active="true"] {
+    border-color: var(--action-primary);
+    background-color: var(--action-primary);
+    color: var(--on-action-primary);
+  }
+
+  .cedar-notes-list__tag-filter-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-notes-list__item-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    margin-block-start: 0.125rem;
+  }
+
+  .cedar-notes-list__item-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    white-space: nowrap;
   }
 
   .cedar-notes-list__scope-tabs {
@@ -1701,6 +1961,57 @@
     flex-shrink: 0;
   }
 
+  /* ── AI Proposal Tray Interactive Priority & 1-Click Alternative Slot Pill ── */
+  .cedar-ai-proposal__priority-btn {
+    padding: 0.125rem 0.4375rem;
+    margin-inline-start: -0.4375rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: transparent;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-ai-proposal__priority-btn:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .cedar-ai-proposal__slot-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-block-size: 1.5rem;
+    padding: 0 0.5625rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro)
+      var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-spring)
+      var(--ease-spring-soft);
+  }
+
+  .cedar-ai-proposal__slot-pill:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   @media (pointer: coarse) {
     .cedar-tasks-panel__ai-btn,
     .cedar-tasks-panel__agent-btn,
@@ -1709,9 +2020,17 @@
     }
 
     .cedar-tasks-panel__in-mind-link,
-    .cedar-notes-list__scope-btn {
+    .cedar-notes-list__scope-btn,
+    .cedar-notes-list__tag-filter-btn,
+    .cedar-ai-proposal__slot-pill,
+    .cedar-note-tag-trigger {
       min-block-size: var(--tap-target-min);
       min-inline-size: var(--tap-target-min);
+    }
+
+    .cedar-note-tag__remove {
+      min-inline-size: 1.75rem;
+      min-block-size: 1.75rem;
     }
 
     .cedar-notes-list__item-action,
@@ -1722,6 +2041,42 @@
 
   /* ── Pointer-scoped hover states (zero sticky touch hover) ───── */
   @media (hover: hover) and (pointer: fine) {
+    .cedar-note-tags[data-empty="true"]:hover {
+      opacity: 1;
+    }
+
+    .cedar-note-tag-trigger:hover {
+      background-color: var(--bg-surface-subtle);
+      border-color: var(--border-subtle);
+      color: var(--text-primary);
+    }
+
+    .cedar-note-tag__remove:hover {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .cedar-notes-editor__transcript-toggle:hover {
+      background-color: var(--bg-surface-low);
+      color: var(--text-primary);
+    }
+
+    .cedar-notes-list__tag-filter-btn:hover:not([data-active="true"]) {
+      background-color: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .cedar-ai-proposal__priority-btn:hover {
+      background-color: var(--bg-surface-subtle);
+      border-color: var(--border-subtle);
+    }
+
+    .cedar-ai-proposal__slot-pill:hover {
+      background-color: var(--action-primary);
+      border-color: var(--action-primary);
+      color: var(--on-action-primary);
+    }
+
     .cedar-tasks-panel__agent-btn:hover:not([data-active="true"]) {
       background-color: var(--bg-surface-high);
       color: var(--text-primary);
@@ -1776,7 +2131,12 @@
     .cedar-note-canvas,
     .cedar-tasks-panel__in-mind-link,
     .cedar-conflict-dialog__body,
-    .cedar-note-toolbar__mobile-tasks-btn {
+    .cedar-note-toolbar__mobile-tasks-btn,
+    .cedar-note-tag,
+    .cedar-note-tag-input,
+    .cedar-notes-list__tag-filter-btn,
+    .cedar-notes-list__item-tag,
+    .cedar-ai-proposal__slot-pill {
       border: 1px solid CanvasText;
     }
 
@@ -1786,7 +2146,8 @@
 
     .cedar-note-toolbar__ai-toggle[aria-checked="true"],
     .cedar-note-canvas--drag-over,
-    .cedar-notes-list__item[data-pinned="true"] {
+    .cedar-notes-list__item[data-pinned="true"],
+    .cedar-notes-list__tag-filter-btn[data-active="true"] {
       border-color: Highlight;
     }
   }
@@ -1807,12 +2168,19 @@
 [data-reduce-motion="true"] .cedar-note-toolbar__ai-toggle,
 [data-reduce-motion="true"] .cedar-note-toolbar__sync-dot,
 [data-reduce-motion="true"] .cedar-note-canvas,
+[data-reduce-motion="true"] .cedar-note-tags,
+[data-reduce-motion="true"] .cedar-note-tag__remove,
+[data-reduce-motion="true"] .cedar-note-tag-trigger,
+[data-reduce-motion="true"] .cedar-notes-editor__transcript-toggle,
 [data-reduce-motion="true"] .cedar-notes-editor__preview-link,
 [data-reduce-motion="true"] .cedar-notes-list__item,
 [data-reduce-motion="true"] .cedar-notes-list__item-action,
 [data-reduce-motion="true"] .cedar-notes-list__item-delete,
 [data-reduce-motion="true"] .cedar-notes-list__pin-indicator,
 [data-reduce-motion="true"] .cedar-notes-list__scope-btn,
+[data-reduce-motion="true"] .cedar-notes-list__tag-filter-btn,
+[data-reduce-motion="true"] .cedar-ai-proposal__priority-btn,
+[data-reduce-motion="true"] .cedar-ai-proposal__slot-pill,
 [data-reduce-motion="true"] .cedar-tasks-panel__ai-btn,
 [data-reduce-motion="true"] .cedar-tasks-panel__ai-reanalyze-btn,
 [data-reduce-motion="true"] .cedar-tasks-panel__in-mind-link {
@@ -1834,12 +2202,19 @@
   .cedar-note-toolbar__ai-toggle,
   .cedar-note-toolbar__sync-dot,
   .cedar-note-canvas,
+  .cedar-note-tags,
+  .cedar-note-tag__remove,
+  .cedar-note-tag-trigger,
+  .cedar-notes-editor__transcript-toggle,
   .cedar-notes-editor__preview-link,
   .cedar-notes-list__item,
   .cedar-notes-list__item-action,
   .cedar-notes-list__item-delete,
   .cedar-notes-list__pin-indicator,
   .cedar-notes-list__scope-btn,
+  .cedar-notes-list__tag-filter-btn,
+  .cedar-ai-proposal__priority-btn,
+  .cedar-ai-proposal__slot-pill,
   .cedar-tasks-panel__ai-btn,
   .cedar-tasks-panel__ai-reanalyze-btn,
   .cedar-tasks-panel__in-mind-link {

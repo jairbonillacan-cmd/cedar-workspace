@@ -17,6 +17,11 @@ import { DEFAULT_AI_STORAGE_KEY, SettingsView } from '../src/features/settings';
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
+import { INERT_COUNT_ATTRIBUTE } from '../src/lib/modal-inert';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+} from '../src/lib/offline-entity-queue-meta';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import {
   EDITOR_WIDTH_STORAGE_KEY,
@@ -884,14 +889,50 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
 
     const syncPill = screen.getByRole('button', { name: /Error al sincronizar \(2\)/ });
     expect(syncPill).toHaveAttribute('data-failed-count', '2');
+    expect(syncPill).not.toHaveAttribute('aria-controls');
     fireEvent.click(syncPill);
 
     const recoveryDialog = screen.getByRole('dialog', { name: '2 cambios sin sincronizar' });
+    expect(recoveryDialog.id.length).toBeGreaterThan(0);
+    expect(syncPill).toHaveAttribute('aria-controls', recoveryDialog.id);
+    // Recovery dialog is rendered after the pill in DOM order for natural focus traversal
+    expect(
+      Boolean(syncPill.compareDocumentPosition(recoveryDialog) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
     expect(
       within(recoveryDialog).getByText('Validation rejected note payload'),
     ).toBeInTheDocument();
 
-    fireEvent.click(within(recoveryDialog).getByRole('button', { name: 'Reintentar' }));
+    const retryBtn = within(recoveryDialog).getByRole('button', { name: 'Reintentar' });
+    // Opening the recovery dialog moves focus to the primary Retry button
+    expect(document.activeElement).toBe(retryBtn);
+
+    // Pressing Escape closes the recovery dialog and restores focus to the sync pill
+    fireEvent.keyDown(retryBtn, { key: 'Escape' });
+    expect(
+      screen.queryByRole('dialog', { name: '2 cambios sin sincronizar' }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(syncPill);
+
+    // Reopen and verify focusout outside [pillRef, recoveryRef] dismisses cleanly
+    fireEvent.click(syncPill);
+    const reopenedDialog = screen.getByRole('dialog', { name: '2 cambios sin sincronizar' });
+    const reopenedRetryBtn = within(reopenedDialog).getByRole('button', { name: 'Reintentar' });
+    const outsideEl = document.createElement('button');
+    document.body.append(outsideEl);
+    try {
+      fireEvent.focusOut(reopenedRetryBtn, { relatedTarget: outsideEl });
+      expect(
+        screen.queryByRole('dialog', { name: '2 cambios sin sincronizar' }),
+      ).not.toBeInTheDocument();
+    } finally {
+      outsideEl.remove();
+    }
+
+    // Reopen and click Retry
+    fireEvent.click(syncPill);
+    const dialogForRetry = screen.getByRole('dialog', { name: '2 cambios sin sincronizar' });
+    fireEvent.click(within(dialogForRetry).getByRole('button', { name: 'Reintentar' }));
     await waitFor(() => {
       expect(retryFailedMutations).toHaveBeenCalledTimes(1);
     });
@@ -916,16 +957,167 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
     });
   });
 
+  it('aggregates offline entity queue pending & failed mutations in AppShell SyncStatusControl and replays/discards them', async () => {
+    let taskCreateCalls = 0;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse({
+          session: {
+            id: 'sess-queue',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-20T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS_BETA);
+      }
+      if (url.includes('/v1/tasks') && method === 'POST') {
+        taskCreateCalls += 1;
+        return jsonResponse(
+          {
+            id: 'remote-task-1',
+            userId: SAMPLE_USER.id,
+            title: 'Tarea offline',
+            description: null,
+            status: 'todo',
+            priority: 'medium',
+            dueAt: null,
+            scheduledStartAt: null,
+            scheduledEndAt: null,
+            estimatedMinutes: null,
+            sourceNoteId: null,
+            sourceQuote: null,
+            embeddedNote: null,
+            sortOrder: 0,
+            completedAt: null,
+            subtasks: [],
+            version: 1,
+            syncSeq: 5,
+            createdAt: '2026-12-07T12:00:00.000Z',
+            updatedAt: '2026-12-07T12:00:00.000Z',
+            deletedAt: null,
+          },
+          201,
+        );
+      }
+      if (url.includes('/v1/sync/push')) {
+        return jsonResponse({
+          serverSeq: 1,
+          serverTime: '2026-12-07T12:00:00.000Z',
+          results: [],
+        });
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return jsonResponse({
+          cursor: 0,
+          nextCursor: 1,
+          hasMore: false,
+          serverTime: '2026-12-07T12:00:00.000Z',
+          changes: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const queueKey = `${OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX}${SAMPLE_USER.id}`;
+    window.localStorage.setItem(
+      queueKey,
+      JSON.stringify([
+        {
+          id: 'q-pending-1',
+          domain: 'task',
+          op: 'create',
+          entityId: 'local-task-1',
+          payload: { title: 'Tarea offline' },
+          createdAt: '2026-12-07T12:00:00.000Z',
+          attempts: 0,
+          status: 'pending',
+        },
+      ]),
+    );
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/notes',
+      children: (
+        <AppShell>
+          <div>Workspace</div>
+        </AppShell>
+      ),
+    });
+
+    // Pending offline entity mutation prevents showing green "Guardado"
+    const pendingPill = await screen.findByRole('button', { name: /Pendiente \(1\)/ });
+    expect(pendingPill).toHaveAttribute('data-sync-tone', 'warning');
+
+    // Clicking sync pill dynamically imports offline-entity-queue and replays pending task mutation
+    fireEvent.click(pendingPill);
+    await waitFor(() => {
+      expect(taskCreateCalls).toBe(1);
+      expect(screen.getByRole('button', { name: /Guardado/ })).toHaveAttribute(
+        'data-sync-tone',
+        'saved',
+      );
+    });
+
+    // Failed offline entity mutation surfaces danger pill + error detail + discard cleanup
+    act(() => {
+      window.localStorage.setItem(
+        queueKey,
+        JSON.stringify([
+          {
+            id: 'q-failed-1',
+            domain: 'task',
+            op: 'create',
+            entityId: 'local-task-2',
+            payload: { title: 'Fallida' },
+            createdAt: '2026-12-07T12:05:00.000Z',
+            attempts: 3,
+            status: 'failed',
+            lastError: 'Server rejected task payload',
+          },
+        ]),
+      );
+      window.dispatchEvent(
+        new CustomEvent(OFFLINE_ENTITY_QUEUE_SYNC_EVENT, {
+          detail: { key: queueKey, userId: SAMPLE_USER.id },
+        }),
+      );
+    });
+
+    const failedPill = await screen.findByRole('button', { name: /Error al sincronizar \(1\)/ });
+    expect(failedPill).toHaveAttribute('data-sync-tone', 'danger');
+    fireEvent.click(failedPill);
+
+    const dialog = screen.getByRole('dialog', { name: '1 cambio sin sincronizar' });
+    expect(within(dialog).getByText('Server rejected task payload')).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Descartar cambios' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Guardado/ })).toHaveAttribute(
+        'data-sync-tone',
+        'saved',
+      );
+    });
+  });
+
   it('closes LiquidMorphOverlay on nested Escape without dismissing an enclosing dialog and exposes dialog role', () => {
     const onOverlayClose = vi.fn();
     const onParentEscape = vi.fn();
 
-    function NestedHarness() {
+    function NestedHarness({ open = true }: { readonly open?: boolean }) {
       const hostRef = useRef<HTMLDialogElement | null>(null);
       return (
         <dialog open aria-label="Hoja padre" ref={hostRef}>
+          <div data-testid="background-sibling">Contenido de fondo</div>
           <LiquidMorphOverlay
-            open
+            open={open}
             morphKey="filters"
             ariaLabel="Filtros"
             onClose={onOverlayClose}
@@ -940,15 +1132,25 @@ describe('AppShell floating rail, OptionsMenu, AppearancePopover, mobile dock, a
 
     document.addEventListener('keydown', onParentEscape);
     try {
-      render(<NestedHarness />);
+      const { rerender } = render(<NestedHarness open />);
       const innerDialog = screen.getByRole('dialog', { name: 'Filtros' });
       expect(innerDialog).toHaveAttribute('aria-modal', 'true');
+      const backgroundSibling = screen.getByTestId('background-sibling');
+      expect(backgroundSibling).toHaveAttribute('inert');
+      expect(backgroundSibling).toHaveAttribute('aria-hidden', 'true');
+      expect(backgroundSibling).toHaveAttribute(INERT_COUNT_ATTRIBUTE, '1');
+
       const applyBtn = within(innerDialog).getByRole('button', { name: 'Aplicar' });
       applyBtn.focus();
 
       fireEvent.keyDown(applyBtn, { key: 'Escape' });
       expect(onOverlayClose).toHaveBeenCalledTimes(1);
       expect(onParentEscape).not.toHaveBeenCalled();
+
+      rerender(<NestedHarness open={false} />);
+      expect(backgroundSibling).not.toHaveAttribute('inert');
+      expect(backgroundSibling).not.toHaveAttribute('aria-hidden');
+      expect(backgroundSibling).not.toHaveAttribute(INERT_COUNT_ATTRIBUTE);
     } finally {
       document.removeEventListener('keydown', onParentEscape);
     }
@@ -1176,7 +1378,9 @@ describe('SettingsView two-column editorial tabs: Account, Usage & Credits, and 
     fireEvent.click(within(sectionNav).getByRole('tab', { name: 'Preferencias e IA' }));
 
     // Toggle Planear con IA por defecto (defaults ON for new workspaces to match App.tsx)
-    const defaultAiToggle = screen.getByRole('switch', { name: 'Planear con IA por defecto' });
+    const defaultAiToggle = await screen.findByRole('switch', {
+      name: 'Planear con IA por defecto',
+    });
     expect(defaultAiToggle).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(defaultAiToggle);
     expect(defaultAiToggle).toHaveAttribute('aria-checked', 'false');

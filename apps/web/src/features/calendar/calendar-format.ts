@@ -7,7 +7,7 @@ import {
   formatEventTime24,
   parseLocalDateIso,
   toLocalDateIso,
-} from './useWorkspaceEvents';
+} from './calendar-date-utils';
 
 export type CalendarViewMode = 'day' | 'week' | 'agenda';
 
@@ -19,6 +19,17 @@ export const GRID_HOURS: readonly number[] = Array.from(
 );
 
 export const DURATION_OPTIONS = [30, 45, 60, 90, 120] as const;
+
+export const REMINDER_PRESETS = [5, 15, 30, 60, 1440] as const;
+export type ReminderPresetMinutes = (typeof REMINDER_PRESETS)[number];
+
+export const RECURRENCE_PRESETS = [
+  'RRULE:FREQ=DAILY',
+  'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+  'RRULE:FREQ=WEEKLY',
+  'RRULE:FREQ=MONTHLY',
+] as const;
+export type RecurrencePresetRule = (typeof RECURRENCE_PRESETS)[number];
 
 export const EVENT_TONES: readonly CalendarEventTone[] = [
   'accent',
@@ -107,6 +118,8 @@ export interface EventDraft {
   readonly location: string;
   readonly notes: string;
   readonly colorTone: CalendarEventTone;
+  readonly reminderMinutesBefore: number | null;
+  readonly recurrenceRule: string | null;
 }
 
 // ── Module-level Intl.DateTimeFormat caches per locale ───────────────

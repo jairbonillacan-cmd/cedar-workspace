@@ -101,7 +101,7 @@ function buildFallbackSnippet(text: string): string {
  * so malformed or hostile queries never trigger SQLite FTS5 syntax errors or injection.
  */
 export function sanitizeFts5Query(rawQuery: string): string | null {
-  const trimmed = rawQuery.trim().slice(0, MAX_QUERY_LENGTH);
+  const trimmed = rawQuery.normalize('NFC').trim().slice(0, MAX_QUERY_LENGTH);
   if (trimmed.length === 0) {
     return null;
   }

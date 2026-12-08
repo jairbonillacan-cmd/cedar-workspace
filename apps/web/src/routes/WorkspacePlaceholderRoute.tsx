@@ -15,6 +15,7 @@ import {
   Archive,
   ArrowRightLeft,
   Calendar,
+  CalendarClock,
   Check,
   ChevronDown,
   Clock,
@@ -26,8 +27,10 @@ import {
   ListChecks,
   ListFilter,
   Plus,
+  Search,
   Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, useReducedMotionConfig } from 'motion/react';
 import * as m from 'motion/react-m';
@@ -62,21 +65,28 @@ import {
   useUndoableTaskActions,
 } from '../features/notes/useUndoableTaskActions';
 import {
+  type QuickPostponePreset,
+  type QuickPostponeResult,
+  type TaskDateScopeCounts,
+  type TasksDateScope,
   type TasksFilterValue,
   type TasksGroupBy,
   type TasksSortBy,
   type WorkspaceTaskItem,
   type WorkspaceTaskPriority,
   type WorkspaceTaskStatus,
+  classifyTaskDateScope,
+  computeQuickPostponeTarget,
   getPriorityPresentation,
   getTaskDueTimestamp,
   getTaskStatusPresentation,
+  matchesTaskDateScope,
   priorityRank,
   useWorkspaceTasks,
 } from '../features/notes/useWorkspaceTasks';
 import { useAuthState } from '../lib/auth-context';
 import { useI18n } from '../lib/i18n';
-import { type RouterContextValue, useRouter } from '../lib/router';
+import { useOptionalRouter } from '../lib/router';
 
 const LazyCalendarWorkspace = lazy(() =>
   import('../features/calendar/CalendarWorkspace').then((module) => ({
@@ -103,7 +113,45 @@ export interface WorkspacePlaceholderRouteProps {
 type TasksViewMode = 'list' | 'board' | 'in_mind';
 
 const MS_PER_DAY = 86_400_000;
+const IN_MIND_HIGHLIGHT_DURATION_MS = 3_200;
+const OPEN_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], dialog[open], [data-radix-popper-content-wrapper], [role="menu"]';
 const IN_MIND_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function normalizeSearchToken(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '');
+}
+
+function isEditableShortcutTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tagName = target.tagName;
+  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const editableAttr = target.getAttribute('contenteditable');
+  if (editableAttr !== null && editableAttr.toLowerCase() !== 'false') {
+    return true;
+  }
+  return (
+    target.closest('[contenteditable]:not([contenteditable="false"]), [role="textbox"]') !== null
+  );
+}
+
+function hasOpenModalOrMenu(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  return document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
+}
 
 function getInMindDateFormatter(locale: 'es' | 'en'): Intl.DateTimeFormat {
   const localeTag = locale === 'en' ? 'en-US' : 'es-MX';
@@ -165,14 +213,6 @@ function formatInMindNudgeHint(
 
 interface StaggerStyle extends CSSProperties {
   '--stagger-index'?: number;
-}
-
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
-    return null;
-  }
 }
 
 function TaskSubtasksDisclosure({
@@ -364,9 +404,14 @@ function TasksRouteView(): ReactNode {
   const [groupBy, setGroupBy] = useState<TasksGroupBy>('none');
   const [sortBy, setSortBy] = useState<TasksSortBy>('recent');
   const [filterStatus, setFilterStatus] = useState<TasksFilterValue>('all');
+  const [dateScope, setDateScope] = useState<TasksDateScope>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showCompleted, setShowCompleted] = useState(true);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
 
+  const searchInputId = useId();
   const quickAddInputId = useId();
+  const quickAddInputRef = useRef<HTMLInputElement | null>(null);
   const [quickAddDraft, setQuickAddDraft] = useState('');
   const quickAddCompositionEndAtRef = useRef<number | null>(null);
 
@@ -375,6 +420,7 @@ function TasksRouteView(): ReactNode {
   const [inlineSubtaskText, setInlineSubtaskText] = useState('');
 
   const inMindInputId = useId();
+  const inMindInputRef = useRef<HTMLInputElement | null>(null);
   const [inMindDraft, setInMindDraft] = useState('');
   const lastCompositionEndAtRef = useRef<number | null>(null);
   const busyInMindIdsRef = useRef<Map<string, 'snooze' | 'terminal'>>(new Map());
@@ -387,14 +433,14 @@ function TasksRouteView(): ReactNode {
       return;
     }
     handledViewQueryRef.current = router.query;
-    if (queryView === 'in_mind') {
+    if (queryView === 'in_mind' || Boolean(queryNudgeId)) {
       setViewMode('in_mind');
     } else if (queryView === 'board') {
       setViewMode('board');
     } else if (queryView === 'list') {
       setViewMode('list');
     }
-  }, [queryView, router]);
+  }, [queryNudgeId, queryView, router]);
 
   useEffect(() => {
     if (!router || !queryTaskId || handledTaskQueryRef.current === router.query) {
@@ -447,7 +493,13 @@ function TasksRouteView(): ReactNode {
         });
       }
     });
-    return () => window.cancelAnimationFrame(frame);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedInMindId((current) => (current === highlightedInMindId ? null : current));
+    }, IN_MIND_HIGHLIGHT_DURATION_MS);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(clearTimer);
+    };
   }, [highlightedInMindId, isReducedMotion, viewMode]);
 
   const switchViewMode = useCallback(
@@ -761,6 +813,22 @@ function TasksRouteView(): ReactNode {
             subtaskPlaceholder: 'New subtask…',
             toggleSubtasks: 'Show or hide subtasks',
             moveTo: 'Move to…',
+            dateScopeGroupLabel: 'Filter tasks by date',
+            scopeAll: 'All',
+            scopeOverdue: 'Overdue',
+            scopeToday: 'Today',
+            scopeUpcoming: 'Upcoming',
+            searchPlaceholder: 'Search tasks…',
+            clearSearch: 'Clear search',
+            postponeTask: 'Postpone task',
+            postponeThisAfternoon: 'This afternoon',
+            postponeTomorrow: 'Tomorrow',
+            postponeNextWeek: 'Next week',
+            postponeNextWeekHint: 'Mon 09:00',
+            postponedThisAfternoon: 'Postponed to this afternoon',
+            postponedTomorrow: 'Postponed to tomorrow',
+            postponedNextWeek: 'Postponed to next week',
+            undo: 'Undo',
           }
         : {
             groupMenuLabel: 'Agrupar columnas por',
@@ -805,26 +873,84 @@ function TasksRouteView(): ReactNode {
             subtaskPlaceholder: 'Nueva subtarea…',
             toggleSubtasks: 'Mostrar u ocultar subtareas',
             moveTo: 'Mover a…',
+            dateScopeGroupLabel: 'Filtrar tareas por fecha',
+            scopeAll: 'Todas',
+            scopeOverdue: 'Vencidas',
+            scopeToday: 'Hoy',
+            scopeUpcoming: 'Próximas',
+            searchPlaceholder: 'Buscar tareas…',
+            clearSearch: 'Limpiar búsqueda',
+            postponeTask: 'Posponer tarea',
+            postponeThisAfternoon: 'Esta tarde',
+            postponeTomorrow: 'Mañana',
+            postponeNextWeek: 'Próxima semana',
+            postponeNextWeekHint: 'Lun 09:00',
+            postponedThisAfternoon: 'Pospuesta para esta tarde',
+            postponedTomorrow: 'Pospuesta para mañana',
+            postponedNextWeek: 'Pospuesta para la próxima semana',
+            undo: 'Deshacer',
           },
     [locale],
   );
 
-  const filteredTasks = useMemo(() => {
-    const filtered = tasks.filter((item) => {
+  const normalizedSearch = useMemo(() => normalizeSearchToken(searchQuery), [searchQuery]);
+
+  const baseFilteredTasks = useMemo(() => {
+    return tasks.filter((item) => {
       if (!showCompleted && item.status === 'done') {
         return false;
       }
-      if (filterStatus === 'pending') {
-        return item.status === 'pending';
+      if (filterStatus === 'pending' && item.status !== 'pending') {
+        return false;
       }
-      if (filterStatus === 'in_progress') {
-        return item.status === 'in_progress';
+      if (filterStatus === 'in_progress' && item.status !== 'in_progress') {
+        return false;
       }
-      if (filterStatus === 'done') {
-        return item.status === 'done';
+      if (filterStatus === 'done' && item.status !== 'done') {
+        return false;
+      }
+      if (normalizedSearch.length > 0) {
+        const haystack = normalizeSearchToken(
+          [
+            item.title,
+            item.description ?? '',
+            item.tag ?? '',
+            item.dueLabel ?? '',
+            ...item.subtasks.map((sub) => sub.title),
+          ].join(' '),
+        );
+        if (!haystack.includes(normalizedSearch)) {
+          return false;
+        }
       }
       return true;
     });
+  }, [filterStatus, normalizedSearch, showCompleted, tasks]);
+
+  const dateScopeCounts = useMemo<TaskDateScopeCounts>(() => {
+    let overdue = 0;
+    let today = 0;
+    let upcoming = 0;
+    for (const task of baseFilteredTasks) {
+      const bucket = classifyTaskDateScope(task);
+      if (bucket === 'overdue') {
+        overdue += 1;
+      } else if (bucket === 'today') {
+        today += 1;
+      } else if (bucket === 'upcoming') {
+        upcoming += 1;
+      }
+    }
+    return {
+      all: baseFilteredTasks.length,
+      overdue,
+      today,
+      upcoming,
+    };
+  }, [baseFilteredTasks]);
+
+  const filteredTasks = useMemo(() => {
+    const filtered = baseFilteredTasks.filter((item) => matchesTaskDateScope(item, dateScope));
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
@@ -851,7 +977,7 @@ function TasksRouteView(): ReactNode {
       return b.createdAt.localeCompare(a.createdAt);
     });
     return sorted;
-  }, [filterStatus, locale, showCompleted, sortBy, tasks]);
+  }, [baseFilteredTasks, dateScope, locale, sortBy]);
 
   const groupedListTasks = useMemo<readonly TaskGroupBucket[]>(() => {
     if (groupBy === 'none' || filteredTasks.length === 0) {
@@ -979,11 +1105,207 @@ function TasksRouteView(): ReactNode {
     setGroupBy('none');
     setSortBy('recent');
     setFilterStatus('all');
+    setDateScope('all');
+    setSearchQuery('');
     setShowCompleted(true);
   }, []);
 
   const hasCustomFilters =
-    !showCompleted || sortBy !== 'recent' || groupBy !== 'none' || filterStatus !== 'all';
+    !showCompleted ||
+    sortBy !== 'recent' ||
+    groupBy !== 'none' ||
+    filterStatus !== 'all' ||
+    dateScope !== 'all' ||
+    normalizedSearch.length > 0;
+
+  const handlePostponeTask = useCallback(
+    (task: WorkspaceTaskItem, preset: QuickPostponePreset, precomputed?: QuickPostponeResult) => {
+      const previousDue = {
+        dueLabel: task.dueLabel ?? null,
+        dueTime: task.dueTime ?? null,
+      };
+      const target = precomputed ?? computeQuickPostponeTarget(preset, locale);
+      updateTask(task.id, {
+        dueLabel: target.dueLabel,
+        dueTime: target.dueTime,
+      });
+      const toastTitle =
+        preset === 'this_afternoon'
+          ? copy.postponedThisAfternoon
+          : preset === 'tomorrow'
+            ? copy.postponedTomorrow
+            : copy.postponedNextWeek;
+      notify({
+        tone: 'neutral',
+        title: toastTitle,
+        action: {
+          label: copy.undo,
+          onClick: () => updateTask(task.id, previousDue),
+        },
+      });
+    },
+    [
+      copy.postponedNextWeek,
+      copy.postponedThisAfternoon,
+      copy.postponedTomorrow,
+      copy.undo,
+      locale,
+      notify,
+      updateTask,
+    ],
+  );
+
+  const visibleTaskIds = useMemo<readonly string[]>(() => {
+    if (viewMode === 'in_mind') {
+      return [];
+    }
+    if (viewMode === 'board') {
+      return kanbanColumns.flatMap((col) => col.tasks.map((task) => task.id));
+    }
+    return groupedListTasks.flatMap((group) => group.items.map((task) => task.id));
+  }, [groupedListTasks, kanbanColumns, viewMode]);
+
+  useEffect(() => {
+    if (activeTaskId !== null && !visibleTaskIds.includes(activeTaskId)) {
+      setActiveTaskId(null);
+    }
+  }, [activeTaskId, visibleTaskIds]);
+
+  const focusTaskById = useCallback((taskId: string) => {
+    setActiveTaskId(taskId);
+    const container = tasksMainRef.current;
+    if (!container) {
+      return;
+    }
+    const articles = container.querySelectorAll<HTMLElement>('[data-task-morph-id]');
+    const article = Array.from(articles).find((el) => el.dataset.taskMorphId === taskId);
+    if (!article) {
+      return;
+    }
+    const titleBtn = article.querySelector<HTMLElement>('.cedar-task-card__title-btn');
+    titleBtn?.focus();
+    if (typeof article.scrollIntoView === 'function') {
+      article.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    }
+  }, []);
+
+  // Workspace keyboard shortcuts: N (quick-add), 1/2/3 (List/Board/In mind), J/K (or ↑/↓), X (toggle done)
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (
+        isEditableShortcutTarget(event.target) ||
+        activeDock !== null ||
+        selectedTaskId !== null ||
+        hasOpenModalOrMenu()
+      ) {
+        return;
+      }
+
+      if (event.key === '1') {
+        event.preventDefault();
+        switchViewMode('list');
+        return;
+      }
+      if (event.key === '2') {
+        event.preventDefault();
+        switchViewMode('board');
+        return;
+      }
+      if (event.key === '3') {
+        event.preventDefault();
+        switchViewMode('in_mind');
+        return;
+      }
+
+      const lower = event.key.toLowerCase();
+      if (lower === 'n' && !event.shiftKey) {
+        event.preventDefault();
+        if (viewMode === 'in_mind') {
+          inMindInputRef.current?.focus();
+        } else if (viewMode === 'list') {
+          quickAddInputRef.current?.focus();
+        } else {
+          switchViewMode('list');
+          window.requestAnimationFrame(() => {
+            quickAddInputRef.current?.focus();
+          });
+        }
+        return;
+      }
+
+      if (viewMode === 'in_mind' || visibleTaskIds.length === 0) {
+        return;
+      }
+
+      const activeEl =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const focusedTaskArticle = activeEl?.closest<HTMLElement>('[data-task-morph-id]') ?? null;
+      const focusedTaskId = focusedTaskArticle?.dataset.taskMorphId ?? null;
+      const isFocusInsideTaskList = Boolean(
+        activeEl?.closest('[data-testid="tasks-list-view"], [data-testid="tasks-kanban-board"]'),
+      );
+
+      const currentTaskId =
+        focusedTaskId && visibleTaskIds.includes(focusedTaskId) ? focusedTaskId : activeTaskId;
+      const currentIdx = currentTaskId ? visibleTaskIds.indexOf(currentTaskId) : -1;
+
+      if (
+        (lower === 'j' && !event.shiftKey) ||
+        (event.key === 'ArrowDown' && isFocusInsideTaskList)
+      ) {
+        event.preventDefault();
+        const nextIdx = currentIdx === -1 ? 0 : Math.min(visibleTaskIds.length - 1, currentIdx + 1);
+        const nextId = visibleTaskIds[nextIdx];
+        if (nextId) {
+          focusTaskById(nextId);
+        }
+        return;
+      }
+
+      if (
+        (lower === 'k' && !event.shiftKey) ||
+        (event.key === 'ArrowUp' && isFocusInsideTaskList)
+      ) {
+        event.preventDefault();
+        const nextIdx = currentIdx === -1 ? visibleTaskIds.length - 1 : Math.max(0, currentIdx - 1);
+        const nextId = visibleTaskIds[nextIdx];
+        if (nextId) {
+          focusTaskById(nextId);
+        }
+        return;
+      }
+
+      if (lower === 'x' && !event.shiftKey && currentTaskId) {
+        event.preventDefault();
+        toggleTaskDone(currentTaskId);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeDock,
+    activeTaskId,
+    focusTaskById,
+    selectedTaskId,
+    switchViewMode,
+    toggleTaskDone,
+    viewMode,
+    visibleTaskIds,
+  ]);
 
   const groupModeLabel =
     boardGroupMode === 'priority'
@@ -992,9 +1314,12 @@ function TasksRouteView(): ReactNode {
         ? copy.groupByTag
         : copy.groupByStatus;
 
+  const afternoonPreview = computeQuickPostponeTarget('this_afternoon', locale);
+
   const renderCleanTaskRow = (task: WorkspaceTaskItem, showSubtaskTree = true) => {
     const isBoard = viewMode === 'board';
     const isDone = task.status === 'done';
+    const isKeyboardActive = activeTaskId === task.id;
     const statusMeta = getTaskStatusPresentation(task.status, locale);
     const priorityMeta = task.priority ? getPriorityPresentation(task.priority, locale) : null;
     const hasSubtasks = task.subtasks.length > 0;
@@ -1026,10 +1351,13 @@ function TasksRouteView(): ReactNode {
         <article
           draggable={isBoard || undefined}
           data-task-morph-id={task.id}
+          data-keyboard-active={isKeyboardActive ? 'true' : undefined}
           className={cn(
             isBoard ? 'cedar-task-card' : 'cedar-task-row',
             isDone && (isBoard ? 'cedar-task-card--done' : 'cedar-task-row--done'),
+            isKeyboardActive && (isBoard ? 'cedar-task-card--active' : 'cedar-task-row--active'),
           )}
+          onFocusCapture={() => setActiveTaskId(task.id)}
           onDragStart={
             isBoard
               ? (event) => {
@@ -1070,6 +1398,38 @@ function TasksRouteView(): ReactNode {
             </div>
             <div className="cedar-task-row__end-controls">
               <div className="cedar-task-card__tools">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`${copy.postponeTask}: ${task.title}`}
+                      title={copy.postponeTask}
+                      icon={<CalendarClock size={14} strokeWidth={1.5} />}
+                      className="cedar-task-card__tool-btn cedar-task-card__postpone-btn"
+                    />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      shortcut={afternoonPreview.dueTime}
+                      onSelect={() => handlePostponeTask(task, 'this_afternoon')}
+                    >
+                      {copy.postponeThisAfternoon}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      shortcut="09:00"
+                      onSelect={() => handlePostponeTask(task, 'tomorrow')}
+                    >
+                      {copy.postponeTomorrow}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      shortcut={copy.postponeNextWeekHint}
+                      onSelect={() => handlePostponeTask(task, 'next_week')}
+                    >
+                      {copy.postponeNextWeek}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 {isBoard ? (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -1377,6 +1737,84 @@ function TasksRouteView(): ReactNode {
           </div>
         </header>
 
+        {viewMode !== 'in_mind' ? (
+          <div className="cedar-tasks-filterbar">
+            <fieldset
+              aria-label={copy.dateScopeGroupLabel}
+              data-testid="tasks-date-scope-group"
+              className="cedar-tasks-scope-group"
+            >
+              {(
+                [
+                  { value: 'all' as const, label: copy.scopeAll, count: dateScopeCounts.all },
+                  {
+                    value: 'overdue' as const,
+                    label: copy.scopeOverdue,
+                    count: dateScopeCounts.overdue,
+                  },
+                  {
+                    value: 'today' as const,
+                    label: copy.scopeToday,
+                    count: dateScopeCounts.today,
+                  },
+                  {
+                    value: 'upcoming' as const,
+                    label: copy.scopeUpcoming,
+                    count: dateScopeCounts.upcoming,
+                  },
+                ] as const
+              ).map((scope) => {
+                const isSelected = dateScope === scope.value;
+                return (
+                  <button
+                    key={scope.value}
+                    type="button"
+                    aria-pressed={isSelected}
+                    data-scope={scope.value}
+                    data-active={isSelected ? 'true' : undefined}
+                    className="cedar-tasks-scope-pill cedar-pressable"
+                    onClick={() => setDateScope(scope.value)}
+                  >
+                    <span>{scope.label}</span>
+                    <span className="cedar-tasks-scope-pill__count cedar-tabular">
+                      {scope.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            <div className="cedar-tasks-search">
+              <label htmlFor={searchInputId} className="sr-only">
+                {copy.searchPlaceholder}
+              </label>
+              <span className="cedar-tasks-search__icon" aria-hidden="true">
+                <Search size={14} strokeWidth={1.5} />
+              </span>
+              <input
+                id={searchInputId}
+                type="search"
+                autoComplete="off"
+                enterKeyHint="search"
+                placeholder={copy.searchPlaceholder}
+                value={searchQuery}
+                className="cedar-tasks-search__input"
+                onChange={(event) => setSearchQuery(event.currentTarget.value)}
+              />
+              {searchQuery.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label={copy.clearSearch}
+                  className="cedar-tasks-search__clear"
+                  onClick={() => setSearchQuery('')}
+                >
+                  <X size={13} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         <div className="cedar-tasks-layout__content cedar-scroll-contain">
           {viewMode === 'in_mind' ? (
             <m.div
@@ -1403,6 +1841,7 @@ function TasksRouteView(): ReactNode {
                   <Lightbulb size={16} strokeWidth={1.5} />
                 </span>
                 <input
+                  ref={inMindInputRef}
                   id={inMindInputId}
                   type="text"
                   autoComplete="off"
@@ -1634,6 +2073,7 @@ function TasksRouteView(): ReactNode {
                   <Plus size={16} strokeWidth={1.6} />
                 </span>
                 <input
+                  ref={quickAddInputRef}
                   id={quickAddInputId}
                   type="text"
                   autoComplete="off"
@@ -1730,6 +2170,9 @@ function TasksRouteView(): ReactNode {
                 onSortByChange={setSortBy}
                 filterStatus={filterStatus}
                 onFilterStatusChange={setFilterStatus}
+                dateScope={dateScope}
+                onDateScopeChange={setDateScope}
+                dateScopeCounts={dateScopeCounts}
                 showCompleted={showCompleted}
                 onShowCompletedChange={setShowCompleted}
                 hasCustomFilters={hasCustomFilters}
@@ -1752,6 +2195,7 @@ function TasksRouteView(): ReactNode {
             locale={locale}
             onClose={() => setSelectedTaskId(null)}
             onUpdateTask={updateTask}
+            onPostponeTask={handlePostponeTask}
             onToggleSubtask={toggleSubtask}
             onAddSubtask={addSubtask}
             onUpdateSubtask={updateSubtask}

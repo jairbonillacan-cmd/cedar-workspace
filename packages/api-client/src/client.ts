@@ -8,6 +8,7 @@ import {
   CreditActionTypeSchema,
   CreditLedgerEntrySchema,
   CreditSummarySchema,
+  ExternalCalendarListItemSchema,
   FreeBusySlotSchema,
   IdSchema,
   InMindItemSchema,
@@ -42,6 +43,7 @@ export type {
   AuthSessionRecord,
   AuthSessionResponse,
   AuthUser,
+  CalendarConnectionCalendarsResponse,
   CalendarConnectionListResponse,
   CalendarEventListResponse,
   CalendarSyncResultResponse,
@@ -296,6 +298,12 @@ export const CalendarConnectionListResponseSchema = z
   })
   .passthrough();
 
+export const CalendarConnectionCalendarsResponseSchema = z
+  .object({
+    calendars: z.array(ExternalCalendarListItemSchema),
+  })
+  .passthrough();
+
 export const GoogleCalendarConnectResponseSchema = z
   .object({
     url: z.string().url(),
@@ -377,6 +385,8 @@ const CEDAR_API_CLIENT_SCHEMAS: CedarApiClientSchemas = {
   calendarEvent: CalendarEventSchema,
   freeBusy: FreeBusyResponseSchema,
   calendarConnectionList: CalendarConnectionListResponseSchema,
+  calendarConnectionCalendars: CalendarConnectionCalendarsResponseSchema,
+  calendarConnectionSummary: CalendarConnectionSummarySchema,
   googleCalendarConnect: GoogleCalendarConnectResponseSchema,
   calendarSyncResult: CalendarSyncResultResponseSchema,
   inMindList: InMindListResponseSchema,

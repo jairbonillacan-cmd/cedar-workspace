@@ -8,10 +8,12 @@ import {
   cn,
 } from '@cedar/ui';
 import {
+  AlertCircle,
   Archive,
   ArchiveRestore,
   ArrowDownAZ,
   Calendar,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -48,6 +50,8 @@ import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
   type CreateWorkspaceTaskInput,
+  type TaskDateScopeCounts,
+  type TasksDateScope,
   type TasksFilterValue,
   type TasksGroupBy,
   type TasksSortBy,
@@ -85,11 +89,13 @@ const ARCHIVED_DOT_GRID: ReadonlyArray<{
 interface DockChoiceOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
+  readonly count?: number;
   readonly icon?: ReactNode;
 }
 
 interface DockChoiceChipsProps<Value extends string> {
   readonly groupId: string;
+  readonly ariaLabel?: string;
   readonly value: Value;
   readonly onChange: (next: Value) => void;
   readonly options: ReadonlyArray<DockChoiceOption<Value>>;
@@ -102,6 +108,7 @@ interface DockChoiceChipsProps<Value extends string> {
  */
 function DockChoiceChips<Value extends string>({
   groupId,
+  ariaLabel,
   value,
   onChange,
   options,
@@ -109,7 +116,7 @@ function DockChoiceChips<Value extends string>({
 }: DockChoiceChipsProps<Value>): ReactNode {
   return (
     <LayoutGroup id={groupId}>
-      <div className="cedar-dock-chip-wrap">
+      <fieldset aria-label={ariaLabel} className="cedar-dock-chip-wrap">
         {options.map((opt) => {
           const active = value === opt.value;
           return (
@@ -138,10 +145,13 @@ function DockChoiceChips<Value extends string>({
                 </span>
               ) : null}
               <span>{opt.label}</span>
+              {typeof opt.count === 'number' ? (
+                <span className="cedar-dock-chip__count cedar-tabular">{opt.count}</span>
+              ) : null}
             </button>
           );
         })}
-      </div>
+      </fieldset>
     </LayoutGroup>
   );
 }
@@ -161,6 +171,9 @@ export interface TaskSideDockProps {
   readonly onSortByChange: (next: TasksSortBy) => void;
   readonly filterStatus: TasksFilterValue;
   readonly onFilterStatusChange: (next: TasksFilterValue) => void;
+  readonly dateScope?: TasksDateScope;
+  readonly onDateScopeChange?: (next: TasksDateScope) => void;
+  readonly dateScopeCounts?: TaskDateScopeCounts;
   readonly showCompleted: boolean;
   readonly onShowCompletedChange: (next: boolean) => void;
   readonly hasCustomFilters: boolean;
@@ -191,6 +204,9 @@ export function TaskSideDock({
   onSortByChange,
   filterStatus,
   onFilterStatusChange,
+  dateScope,
+  onDateScopeChange,
+  dateScopeCounts,
   showCompleted,
   onShowCompletedChange,
   hasCustomFilters,
@@ -256,6 +272,11 @@ export function TaskSideDock({
           sortDue: 'Due date',
           sortTitle: 'Title',
           filterStatusHeading: 'Filter',
+          dateScopeHeading: 'Schedule',
+          scopeAll: 'All',
+          scopeOverdue: 'Overdue',
+          scopeToday: 'Today',
+          scopeUpcoming: 'Upcoming',
           all: 'All',
           pending: 'Pending',
           inProgress: 'In progress',
@@ -300,6 +321,11 @@ export function TaskSideDock({
           sortDue: 'Entrega',
           sortTitle: 'Título',
           filterStatusHeading: 'Filtrar',
+          dateScopeHeading: 'Fecha',
+          scopeAll: 'Todas',
+          scopeOverdue: 'Vencidas',
+          scopeToday: 'Hoy',
+          scopeUpcoming: 'Próximas',
           all: 'Todas',
           pending: 'Pendiente',
           inProgress: 'En proceso',
@@ -812,6 +838,7 @@ export function TaskSideDock({
               <span className="cedar-dock-caption">{copy.groupByHeading}</span>
               <DockChoiceChips
                 groupId={`${chipGroupId}-group`}
+                ariaLabel={copy.groupByHeading}
                 value={groupBy}
                 onChange={onGroupByChange}
                 reduceMotion={isReducedMotion}
@@ -844,6 +871,7 @@ export function TaskSideDock({
               <span className="cedar-dock-caption">{copy.sortByHeading}</span>
               <DockChoiceChips
                 groupId={`${chipGroupId}-sort`}
+                ariaLabel={copy.sortByHeading}
                 value={sortBy}
                 onChange={onSortByChange}
                 reduceMotion={isReducedMotion}
@@ -872,10 +900,49 @@ export function TaskSideDock({
               />
             </div>
 
+            {dateScope !== undefined && onDateScopeChange !== undefined ? (
+              <div className="cedar-dock-section">
+                <span className="cedar-dock-caption">{copy.dateScopeHeading}</span>
+                <DockChoiceChips
+                  groupId={`${chipGroupId}-date-scope`}
+                  ariaLabel={copy.dateScopeHeading}
+                  value={dateScope}
+                  onChange={onDateScopeChange}
+                  reduceMotion={isReducedMotion}
+                  options={[
+                    {
+                      value: 'all',
+                      label: copy.scopeAll,
+                      count: dateScopeCounts?.all,
+                    },
+                    {
+                      value: 'overdue',
+                      label: copy.scopeOverdue,
+                      count: dateScopeCounts?.overdue,
+                      icon: <AlertCircle size={13} strokeWidth={1.6} />,
+                    },
+                    {
+                      value: 'today',
+                      label: copy.scopeToday,
+                      count: dateScopeCounts?.today,
+                      icon: <Calendar size={13} strokeWidth={1.6} />,
+                    },
+                    {
+                      value: 'upcoming',
+                      label: copy.scopeUpcoming,
+                      count: dateScopeCounts?.upcoming,
+                      icon: <CalendarClock size={13} strokeWidth={1.6} />,
+                    },
+                  ]}
+                />
+              </div>
+            ) : null}
+
             <div className="cedar-dock-section">
               <span className="cedar-dock-caption">{copy.filterStatusHeading}</span>
               <DockChoiceChips
                 groupId={`${chipGroupId}-status`}
+                ariaLabel={copy.filterStatusHeading}
                 value={filterStatus}
                 onChange={onFilterStatusChange}
                 reduceMotion={isReducedMotion}
@@ -911,6 +978,7 @@ export function TaskSideDock({
               <span className="cedar-dock-caption">{copy.completedHeading}</span>
               <DockChoiceChips
                 groupId={`${chipGroupId}-completed`}
+                ariaLabel={copy.completedHeading}
                 value={showCompleted ? 'show' : 'hide'}
                 onChange={(next) => onShowCompletedChange(next === 'show')}
                 reduceMotion={isReducedMotion}

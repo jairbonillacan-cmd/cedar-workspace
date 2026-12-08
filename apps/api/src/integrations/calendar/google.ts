@@ -76,6 +76,24 @@ export interface GoogleCalendarAdapterOptions {
   revokeEndpoint?: string;
 }
 
+export interface GoogleExternalCalendar extends ExternalCalendar {
+  backgroundColor: string | null;
+}
+
+export interface GoogleProviderSyncResult extends ProviderSyncResult {
+  timeMin?: string;
+  timeMax?: string;
+  truncated?: boolean;
+}
+
+export type GoogleCalendarMinAccessRole = 'freeBusyReader' | 'reader' | 'writer' | 'owner';
+
+export interface ListGoogleCalendarsOptions {
+  minAccessRole?: GoogleCalendarMinAccessRole;
+  apiBaseUrl?: string;
+  fetch?: FetchLike;
+}
+
 const GoogleOAuthTokenResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1).optional(),
@@ -101,6 +119,7 @@ const GoogleApiErrorResponseSchema = z.object({
             z.object({
               reason: z.string().optional(),
               message: z.string().optional(),
+              location: z.string().optional(),
             }),
           )
           .optional(),
@@ -120,6 +139,7 @@ const GoogleCalendarListResponseSchema = z.object({
         timeZone: z.string().optional(),
         primary: z.boolean().optional(),
         accessRole: z.string().optional(),
+        backgroundColor: z.string().optional(),
       }),
     )
     .optional(),
@@ -242,15 +262,18 @@ function extractGoogleErrorInfo(body: unknown): {
   }
 
   if (rawError && typeof rawError === 'object') {
-    const firstReason = rawError.errors?.[0]?.reason;
+    const firstError = rawError.errors?.[0];
+    const firstReason = firstError?.reason;
+    const isSyncTokenLocation = firstError?.location?.toLowerCase() === 'synctoken';
     const isAuth =
       rawError.code === 401 ||
       firstReason === 'authError' ||
       firstReason === 'invalidCredentials' ||
       firstReason === 'invalid_grant';
     return {
-      code: firstReason,
-      message: rawError.message || firstReason || 'Google Calendar API error',
+      code: isSyncTokenLocation ? 'invalidSyncToken' : firstReason,
+      message:
+        rawError.message || firstError?.message || firstReason || 'Google Calendar API error',
       isAuthError: isAuth,
     };
   }
@@ -336,18 +359,92 @@ function parseGoogleEventItem(
   };
 }
 
-function buildGoogleEventBody(event: InternalCalendarEventInput): Record<string, unknown> {
-  const startDateOnly = event.startAt.slice(0, 10);
-  const rawEndDateOnly = event.endAt.slice(0, 10);
-  const exclusiveEndDateOnly =
-    rawEndDateOnly > startDateOnly ? rawEndDateOnly : addDaysToDateOnly(startDateOnly, 1);
+const UTC_MIDNIGHT_ISO_REGEX = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/;
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-  const start = event.allDay
-    ? { date: startDateOnly }
-    : { dateTime: event.startAt, timeZone: event.timezone || 'UTC' };
-  const end = event.allDay
-    ? { date: exclusiveEndDateOnly }
-    : { dateTime: event.endAt, timeZone: event.timezone || 'UTC' };
+function isUtcMidnightIso(value: string): boolean {
+  return UTC_MIDNIGHT_ISO_REGEX.test(value);
+}
+
+function formatDateOnlyInTimeZone(iso: string, timeZone: string): string {
+  const parsedMs = Date.parse(iso);
+  if (!Number.isFinite(parsedMs)) {
+    return iso.slice(0, 10);
+  }
+  const date = new Date(parsedMs);
+  const formatWithTz = (tz: string): string =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+
+  const normalizedTz = timeZone.trim() || 'UTC';
+  try {
+    const formatted = formatWithTz(normalizedTz);
+    if (ISO_DATE_ONLY_REGEX.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fall back to UTC if the supplied IANA timezone is invalid.
+  }
+
+  const utcFormatted = formatWithTz('UTC');
+  return ISO_DATE_ONLY_REGEX.test(utcFormatted) ? utcFormatted : date.toISOString().slice(0, 10);
+}
+
+function resolveAllDayGoogleDates(event: InternalCalendarEventInput): {
+  startDate: string;
+  endDate: string;
+} {
+  const startUtcDate = event.startAt.slice(0, 10);
+  const endUtcDate = event.endAt.slice(0, 10);
+
+  let startDate: string;
+  let rawEndDate: string;
+  if (
+    isUtcMidnightIso(event.startAt) &&
+    (isUtcMidnightIso(event.endAt) || endUtcDate === startUtcDate)
+  ) {
+    startDate = startUtcDate;
+    rawEndDate = endUtcDate;
+  } else {
+    startDate = formatDateOnlyInTimeZone(event.startAt, event.timezone);
+    rawEndDate = formatDateOnlyInTimeZone(event.endAt, event.timezone);
+  }
+
+  const endDate = rawEndDate > startDate ? rawEndDate : addDaysToDateOnly(startDate, 1);
+  return { startDate, endDate };
+}
+
+function isInvalidSyncTokenError(error: CalendarProviderApiError): boolean {
+  if (error.status === 410) {
+    return true;
+  }
+  if (error.status !== 400) {
+    return false;
+  }
+  const normalizedCode = (error.errorCode ?? '').toLowerCase();
+  if (normalizedCode === 'invalidsynctoken' || normalizedCode === 'fullsyncrequired') {
+    return true;
+  }
+  return /sync\s*token|synctoken|full\s*sync|singleevents/i.test(error.message);
+}
+
+export function buildGoogleEventBody(event: InternalCalendarEventInput): Record<string, unknown> {
+  let start: Record<string, string>;
+  let end: Record<string, string>;
+
+  if (event.allDay) {
+    const { startDate, endDate } = resolveAllDayGoogleDates(event);
+    start = { date: startDate };
+    end = { date: endDate };
+  } else {
+    const tz = event.timezone || 'UTC';
+    start = { dateTime: event.startAt, timeZone: tz };
+    end = { dateTime: event.endAt, timeZone: tz };
+  }
 
   const body: Record<string, unknown> = {
     summary: event.title,
@@ -535,18 +632,22 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     this.revokeEndpoint = options.revokeEndpoint ?? GOOGLE_OAUTH_REVOKE_ENDPOINT;
   }
 
-  async listCalendars(conn: CalendarProviderConnection): Promise<ExternalCalendar[]> {
-    const response = await fetchWithTimeout(
-      this.fetchFn,
-      `${this.apiBaseUrl}/users/me/calendarList`,
-      {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${conn.accessToken}`,
-          Accept: 'application/json',
-        },
+  async listCalendars(
+    conn: CalendarProviderConnection,
+    options?: { minAccessRole?: GoogleCalendarMinAccessRole },
+  ): Promise<GoogleExternalCalendar[]> {
+    const url = new URL(`${this.apiBaseUrl}/users/me/calendarList`);
+    if (options?.minAccessRole) {
+      url.searchParams.set('minAccessRole', options.minAccessRole);
+    }
+
+    const response = await fetchWithTimeout(this.fetchFn, url.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${conn.accessToken}`,
+        Accept: 'application/json',
       },
-    );
+    });
 
     await this.assertOk(response);
     const rawBody = await readJsonSafe(response);
@@ -566,13 +667,14 @@ export class GoogleCalendarAdapter implements CalendarProvider {
       timeZone: item.timeZone ?? null,
       primary: Boolean(item.primary),
       accessRole: item.accessRole ?? null,
+      backgroundColor: item.backgroundColor ?? null,
     }));
   }
 
   async incrementalSync(
     conn: CalendarProviderConnection,
     syncToken?: string | null,
-  ): Promise<ProviderSyncResult> {
+  ): Promise<GoogleProviderSyncResult> {
     const calendarId = conn.externalCalendarId || 'primary';
     const trimmedSyncToken = syncToken?.trim() || null;
 
@@ -583,7 +685,7 @@ export class GoogleCalendarAdapter implements CalendarProvider {
           syncToken: trimmedSyncToken,
         });
       } catch (error) {
-        if (error instanceof CalendarProviderApiError && error.status === 410) {
+        if (error instanceof CalendarProviderApiError && isInvalidSyncTokenError(error)) {
           return this.fetchEventPages(conn, calendarId, { mode: 'bounded_full' });
         }
         throw error;
@@ -795,11 +897,12 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     conn: CalendarProviderConnection,
     calendarId: string,
     mode: { mode: 'incremental'; syncToken: string } | { mode: 'bounded_full' },
-  ): Promise<ProviderSyncResult> {
+  ): Promise<GoogleProviderSyncResult> {
     const encodedCalendarId = encodeURIComponent(calendarId);
     const events: ExternalCalendarEvent[] = [];
     let pageToken: string | undefined;
     let nextSyncToken: string | null = null;
+    let truncated = false;
     const nowMs = this.now().getTime();
     const timeMin = new Date(nowMs - GOOGLE_RESYNC_PAST_DAYS * DAY_MS).toISOString();
     const timeMax = new Date(nowMs + GOOGLE_RESYNC_FUTURE_DAYS * DAY_MS).toISOString();
@@ -807,12 +910,12 @@ export class GoogleCalendarAdapter implements CalendarProvider {
     for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
       const url = new URL(`${this.apiBaseUrl}/calendars/${encodedCalendarId}/events`);
       url.searchParams.set('showDeleted', 'true');
+      url.searchParams.set('singleEvents', 'true');
       url.searchParams.set('maxResults', '250');
 
       if (mode.mode === 'incremental') {
         url.searchParams.set('syncToken', mode.syncToken);
       } else {
-        url.searchParams.set('singleEvents', 'true');
         url.searchParams.set('timeMin', timeMin);
         url.searchParams.set('timeMax', timeMax);
       }
@@ -850,15 +953,30 @@ export class GoogleCalendarAdapter implements CalendarProvider {
       }
 
       if (!parsed.data.nextPageToken) {
+        pageToken = undefined;
         break;
       }
       pageToken = parsed.data.nextPageToken;
+      if (page === MAX_SYNC_PAGES - 1) {
+        truncated = true;
+      }
+    }
+
+    if (mode.mode === 'bounded_full') {
+      return {
+        events,
+        nextSyncToken,
+        fullResyncPerformed: true,
+        timeMin,
+        timeMax,
+        truncated,
+      };
     }
 
     return {
       events,
       nextSyncToken,
-      fullResyncPerformed: mode.mode === 'bounded_full',
+      fullResyncPerformed: false,
     };
   }
 
@@ -881,6 +999,29 @@ export class GoogleCalendarAdapter implements CalendarProvider {
 
     throw new CalendarProviderApiError('google', response.status, info.message, info.code);
   }
+}
+
+/**
+ * Lists Google Calendars accessible to the bearer token (defaulting to `minAccessRole=writer`).
+ */
+export async function listCalendars(
+  accessToken: string,
+  options: ListGoogleCalendarsOptions = {},
+): Promise<GoogleExternalCalendar[]> {
+  const adapter = new GoogleCalendarAdapter({
+    apiBaseUrl: options.apiBaseUrl,
+    fetch: options.fetch,
+  });
+  return adapter.listCalendars(
+    {
+      id: 'calendar-list',
+      userId: '',
+      providerId: 'google',
+      externalCalendarId: 'primary',
+      accessToken,
+    },
+    { minAccessRole: options.minAccessRole ?? 'writer' },
+  );
 }
 
 export function createGoogleCalendarAdapter(

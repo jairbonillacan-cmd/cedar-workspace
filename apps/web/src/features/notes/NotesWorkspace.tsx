@@ -20,7 +20,7 @@ import {
   useState,
 } from 'react';
 import { useI18n } from '../../lib/i18n';
-import { type RouterContextValue, useRouter } from '../../lib/router';
+import { useOptionalRouter } from '../../lib/router';
 import { NoteEditor } from './NoteEditor';
 import type { NoteListProps } from './NoteList';
 import './NotesWorkspace.css';
@@ -138,14 +138,6 @@ function useIsCompactWorkspace(): boolean {
   return isCompact;
 }
 
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
-    return null;
-  }
-}
-
 export function NotesWorkspace({
   defaultAiEnabled = false,
   defaultAiSyncMode = 'review',
@@ -177,6 +169,7 @@ export function NotesWorkspace({
   } = workspace;
 
   const [filterQuery, setFilterQuery] = useState('');
+  const [selectedTagFilter, setSelectedTagFilter] = useState<string | null>(null);
   const [notesSwitcherOpen, setNotesSwitcherOpen] = useState(false);
   const [mobileTasksSheetOpen, setMobileTasksSheetOpen] = useState(false);
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
@@ -208,6 +201,7 @@ export function NotesWorkspace({
     isOnline: workspace.isOnline,
     aiSyncMode,
     blurFlushSignal,
+    onUpdateNote: updateNote,
     onFlushNoteSave: workspace.flushNoteSave,
     onSyncNow: workspace.syncNow,
     onNotify: handleWorkspaceNotice,
@@ -233,9 +227,17 @@ export function NotesWorkspace({
         }
         setTaskModalMounted(true);
         setInspectedTaskId(item.id);
+        return;
+      }
+      if (item.kind === 'event') {
+        router?.push('/calendar', { query: { event: item.id } });
+        return;
+      }
+      if (item.kind === 'in_mind') {
+        router?.push('/tasks', { query: { view: 'in_mind', nudge: item.id } });
       }
     },
-    [isCompactWorkspace, mobileTasksSheetOpen],
+    [isCompactWorkspace, mobileTasksSheetOpen, router],
   );
 
   const handleInspectTaskFromPanel = useCallback(
@@ -354,6 +356,7 @@ export function NotesWorkspace({
 
       if (isExplicitBlankCreate) {
         setFilterQuery('');
+        setSelectedTagFilter(null);
         setNotesSwitcherOpen(false);
         setFocusSignal((count) => count + 1);
       }
@@ -636,6 +639,7 @@ export function NotesWorkspace({
             selectedNoteId: workspace.selectedNoteId,
             attachmentsByNoteId: workspace.attachmentsByNoteId,
             filterQuery,
+            selectedTag: selectedTagFilter,
             isLoading: workspace.isInitialLoading,
             hideHeading: isCompactWorkspace,
           }
@@ -644,6 +648,7 @@ export function NotesWorkspace({
       filterQuery,
       isCompactWorkspace,
       notesSwitcherOpen,
+      selectedTagFilter,
       workspace.attachmentsByNoteId,
       workspace.isInitialLoading,
       workspace.notes,
@@ -683,9 +688,11 @@ export function NotesWorkspace({
           selectedNoteId={openNoteListProps.selectedNoteId}
           attachmentsByNoteId={openNoteListProps.attachmentsByNoteId}
           filterQuery={openNoteListProps.filterQuery}
+          selectedTag={openNoteListProps.selectedTag}
           isLoading={openNoteListProps.isLoading}
           hideHeading={openNoteListProps.hideHeading}
           onFilterChange={setFilterQuery}
+          onSelectTag={setSelectedTagFilter}
           onSelectNote={handleSelectNote}
           onCreateNote={handleCreateBlankNote}
           onTogglePinNote={handleTogglePinNote}
@@ -746,28 +753,40 @@ export function NotesWorkspace({
         ? `Tareas (${mobileTasksBadgeCount}), ${panelCounts.pendingProposalCount} sugerencias de IA pendientes`
         : `Tareas (${mobileTasksBadgeCount})`;
 
-  const mobileTasksTrigger = isCompactWorkspace ? (
-    <button
-      type="button"
-      data-testid="mobile-tasks-trigger"
-      aria-label={mobileTasksAriaLabel}
-      aria-expanded={mobileTasksSheetOpen}
-      data-has-proposals={hasPendingProposals ? 'true' : undefined}
-      className="cedar-note-toolbar__mobile-tasks-btn cedar-pressable"
-      onClick={handleOpenMobileTasksSheet}
-    >
-      <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
-      <span>{t('nav.tasks')}</span>
-      {mobileTasksBadgeCount > 0 ? (
-        <span className="cedar-note-toolbar__mobile-tasks-count cedar-tabular">
-          {mobileTasksBadgeCount}
-        </span>
-      ) : null}
-      {hasPendingProposals ? (
-        <span className="cedar-note-toolbar__mobile-tasks-dot" aria-hidden="true" />
-      ) : null}
-    </button>
-  ) : null;
+  const mobileTasksTrigger = useMemo(
+    () =>
+      isCompactWorkspace ? (
+        <button
+          type="button"
+          data-testid="mobile-tasks-trigger"
+          aria-label={mobileTasksAriaLabel}
+          aria-expanded={mobileTasksSheetOpen}
+          data-has-proposals={hasPendingProposals ? 'true' : undefined}
+          className="cedar-note-toolbar__mobile-tasks-btn cedar-pressable"
+          onClick={handleOpenMobileTasksSheet}
+        >
+          <ListChecks size={15} strokeWidth={1.5} aria-hidden="true" />
+          <span>{t('nav.tasks')}</span>
+          {mobileTasksBadgeCount > 0 ? (
+            <span className="cedar-note-toolbar__mobile-tasks-count cedar-tabular">
+              {mobileTasksBadgeCount}
+            </span>
+          ) : null}
+          {hasPendingProposals ? (
+            <span className="cedar-note-toolbar__mobile-tasks-dot" aria-hidden="true" />
+          ) : null}
+        </button>
+      ) : null,
+    [
+      handleOpenMobileTasksSheet,
+      hasPendingProposals,
+      isCompactWorkspace,
+      mobileTasksAriaLabel,
+      mobileTasksBadgeCount,
+      mobileTasksSheetOpen,
+      t,
+    ],
+  );
 
   const tasksSidePanelNode = (
     <TasksSidePanel
@@ -792,7 +811,7 @@ export function NotesWorkspace({
           <NoteEditor
             note={workspace.selectedNote}
             attachments={workspace.selectedAttachments}
-            syncSnapshot={workspace.syncSnapshot}
+            syncState={workspace.syncSnapshot.state}
             isOnline={workspace.isOnline}
             isSaving={
               workspace.selectedNote ? workspace.isNoteSaving(workspace.selectedNote.id) : false
@@ -813,6 +832,7 @@ export function NotesWorkspace({
             onEditorBlur={handleEditorBlur}
             onClickLinkedItem={handleClickLinkedItemFromEditor}
             onSubmitCaretFeedback={noteAi.handleNoteFeedbackInstruction}
+            onReanalyzeNote={noteAi.reanalyzeNote}
             onTogglePinNote={handleTogglePinNote}
             onToggleArchiveNote={handleToggleArchiveNote}
             onDeleteNote={handleDeleteNoteClick}

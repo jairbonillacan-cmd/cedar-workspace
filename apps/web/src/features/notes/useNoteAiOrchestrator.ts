@@ -1,4 +1,4 @@
-import type { CreateCalendarEventInput } from '@cedar/api-client/lite';
+import type { CreateCalendarEventInput, CreateInMindInput } from '@cedar/api-client/lite';
 import type {
   AgentAction,
   AiExtractionOutput,
@@ -6,12 +6,13 @@ import type {
   Note,
   ProposedEvent,
   ProposedInMind,
+  ProposedTag,
   ProposedTask,
   ReconciliationAction,
 } from '@cedar/domain';
 import type { SyncSnapshot } from '@cedar/sync-core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '../../lib/auth-context';
+import { useAuthState } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import {
@@ -34,7 +35,7 @@ import {
   snapMinuteToQuarter,
   toLocalDateIso,
   writeStoredWorkspaceEvents,
-} from '../calendar/useWorkspaceEvents';
+} from '../calendar/calendar-date-utils';
 import type { AcceptedProposalsBundle, ProposalKind } from './AiProposalTray';
 import {
   AI_ACTIVITY_EVENTS,
@@ -59,7 +60,16 @@ function loadAiExtractionEngine(): Promise<typeof import('./aiExtractionEngine')
   return aiExtractionEnginePromise;
 }
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
-import { type WorkspaceInMindItem, useInMindItems } from './useInMindItems';
+import {
+  type CreateWorkspaceInMindInput,
+  IN_MIND_STORAGE_PREFIX,
+  IN_MIND_SYNC_EVENT,
+  type WorkspaceInMindItem,
+  generateInMindId,
+  readStoredInMindItems,
+  writeStoredInMindItems,
+} from './useInMindItems';
+import { type NoteUpdatePatch, normalizeNoteTagSlugs } from './useNotesWorkspace';
 import { type UndoableTaskNotice, useUndoableTaskActions } from './useUndoableTaskActions';
 import {
   type CreateWorkspaceTaskInput,
@@ -105,6 +115,11 @@ export interface UseNoteAiOrchestratorOptions {
   readonly isOnline?: boolean;
   readonly aiSyncMode?: AiSyncMode;
   readonly blurFlushSignal?: number;
+  readonly onUpdateNote?: (
+    noteId: string,
+    patch: NoteUpdatePatch,
+    options?: { readonly immediate?: boolean },
+  ) => void;
   readonly onAiAnalyzingChange?: (analyzing: boolean) => void;
   readonly onSubmittingCaretFeedbackChange?: (submitting: boolean) => void;
   readonly onLinkedItemsChange?: (items: readonly LinkedSourceQuoteItem[]) => void;
@@ -150,6 +165,9 @@ export interface NoteAiOrchestrator {
   readonly handleExecuteAgentActions: (actions: readonly AgentAction[]) => readonly string[];
   readonly handleRecordAgentActivity: (meta: AgentActivityMeta) => void;
   readonly handleReanalyze: () => void;
+  readonly reanalyzeNote: (
+    overrides?: Partial<Pick<Note, 'title' | 'body' | 'transcript'>>,
+  ) => void;
   readonly handleClearAiActivity: () => void;
   readonly handleAcceptProposedTask: (proposal: ProposedTask, index?: number) => void;
   readonly handleAcceptProposedEvent: (proposal: ProposedEvent, index?: number) => void;
@@ -189,9 +207,94 @@ function resolveLocalTimezone(): string {
   return 'UTC';
 }
 
-function sortEventsChronologically(
-  events: readonly WorkspaceCalendarEvent[],
-): WorkspaceCalendarEvent[] {
+const EVENTS_STORAGE_PREFIX = 'cedar-workspace-events-v1';
+const EVENTS_SYNC_EVENT = 'cedar-workspace-events-updated';
+const MS_PER_DAY = 86_400_000;
+
+type LinkedWorkspaceCalendarEvent = WorkspaceCalendarEvent & {
+  readonly sourceNoteId?: string | null;
+  readonly sourceQuote?: string | null;
+};
+
+type CreateOrchestratorEventInput = CreateWorkspaceEventInput & {
+  readonly sourceNoteId?: string | null;
+  readonly sourceQuote?: string | null;
+};
+
+function buildEventsStorageKey(userId: string): string {
+  return `${EVENTS_STORAGE_PREFIX}:${userId || 'local'}`;
+}
+
+function buildInMindStorageKey(userId: string): string {
+  return `${IN_MIND_STORAGE_PREFIX}:${userId || 'local'}`;
+}
+
+function readStoredWorkspaceEventsWithLinks(userId: string): LinkedWorkspaceCalendarEvent[] {
+  const sanitized = readStoredWorkspaceEvents(userId);
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return sanitized;
+  }
+  try {
+    const raw = window.localStorage.getItem(buildEventsStorageKey(userId));
+    if (!raw) {
+      return sanitized;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return sanitized;
+    }
+    const linkMetaById = new Map<
+      string,
+      { readonly sourceNoteId?: string | null; readonly sourceQuote?: string | null }
+    >();
+    for (const entry of parsed) {
+      if (typeof entry !== 'object' || entry === null) {
+        continue;
+      }
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.id !== 'string') {
+        continue;
+      }
+      const sourceNoteId =
+        typeof rec.sourceNoteId === 'string' && rec.sourceNoteId.trim().length > 0
+          ? rec.sourceNoteId.trim()
+          : null;
+      const sourceQuote =
+        typeof rec.sourceQuote === 'string' && rec.sourceQuote.trim().length > 0
+          ? rec.sourceQuote.trim()
+          : null;
+      if (sourceNoteId !== null || sourceQuote !== null) {
+        linkMetaById.set(rec.id, { sourceNoteId, sourceQuote });
+      }
+    }
+    if (linkMetaById.size === 0) {
+      return sanitized;
+    }
+    return sanitized.map((event) => {
+      const existingMeta = event as LinkedWorkspaceCalendarEvent;
+      const storedMeta = linkMetaById.get(event.id);
+      if (!storedMeta) {
+        return existingMeta;
+      }
+      return {
+        ...existingMeta,
+        sourceNoteId: existingMeta.sourceNoteId ?? storedMeta.sourceNoteId ?? null,
+        sourceQuote: existingMeta.sourceQuote ?? storedMeta.sourceQuote ?? null,
+      };
+    });
+  } catch {
+    return sanitized;
+  }
+}
+
+function clampNudgeIntervalDays(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 3;
+  }
+  return Math.max(1, Math.min(60, Math.round(value)));
+}
+
+function sortEventsChronologically<T extends WorkspaceCalendarEvent>(events: readonly T[]): T[] {
   return [...events].sort((a, b) => {
     const dateDiff = a.dateIso.localeCompare(b.dateIso);
     if (dateDiff !== 0) {
@@ -243,7 +346,8 @@ function formatProposedTaskDue(
 
 export function buildCalendarEventInputFromProposal(
   proposal: ProposedEvent,
-): CreateWorkspaceEventInput {
+  sourceNoteId?: string | null,
+): CreateOrchestratorEventInput {
   const startDate = new Date(proposal.startAt);
   const endDate = new Date(proposal.endAt);
   const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
@@ -263,6 +367,8 @@ export function buildCalendarEventInputFromProposal(
     location: proposal.location ?? null,
     notes: proposal.description ?? proposal.sourceQuote ?? null,
     colorTone: 'accent',
+    ...(sourceNoteId !== undefined ? { sourceNoteId } : {}),
+    ...(proposal.sourceQuote ? { sourceQuote: proposal.sourceQuote } : {}),
   };
 }
 
@@ -297,6 +403,7 @@ export function useNoteAiOrchestrator({
   isOnline,
   aiSyncMode = 'review',
   blurFlushSignal = 0,
+  onUpdateNote,
   onAiAnalyzingChange,
   onSubmittingCaretFeedbackChange,
   onLinkedItemsChange,
@@ -306,7 +413,7 @@ export function useNoteAiOrchestrator({
   onNotify,
 }: UseNoteAiOrchestratorOptions): NoteAiOrchestrator {
   const { locale } = useI18n();
-  const { user, isAuthenticated, refreshCredits } = useAuth();
+  const { user, isAuthenticated, refreshCredits } = useAuthState();
   const apiClient = useApiClient();
   const userId = user?.id ?? 'local';
   const resolvedIsOnline =
@@ -334,24 +441,211 @@ export function useNoteAiOrchestrator({
     allTasks,
   } = useWorkspaceTasks(userId);
 
-  const {
-    items: inMindItems,
-    addItem: addInMindItem,
-    deleteItem: deleteInMindItem,
-  } = useInMindItems(userId);
+  // Lightweight local-backed in-mind state avoids eagerly fetching /v1/in-mind on /notes boot
+  // while keeping localStorage, cross-view CustomEvents, and D1 writes synchronized.
+  const [inMindItems, setInMindItems] = useState<WorkspaceInMindItem[]>(() =>
+    readStoredInMindItems(userId),
+  );
+  const [storedCalendarEvents, setStoredCalendarEvents] = useState<LinkedWorkspaceCalendarEvent[]>(
+    () => readStoredWorkspaceEventsWithLinks(userId),
+  );
 
+  const inMindIdAliasRef = useRef<Map<string, string>>(new Map());
+  const deletedInMindIdsRef = useRef<Set<string>>(new Set());
   const aiEventIdAliasRef = useRef<Map<string, string>>(new Map());
   const deletedAiEventIdsRef = useRef<Set<string>>(new Set());
   const lastAiEventUserIdRef = useRef(userId);
   if (lastAiEventUserIdRef.current !== userId) {
     lastAiEventUserIdRef.current = userId;
+    inMindIdAliasRef.current.clear();
+    deletedInMindIdsRef.current.clear();
     aiEventIdAliasRef.current.clear();
     deletedAiEventIdsRef.current.clear();
   }
 
+  useEffect(() => {
+    setInMindItems(readStoredInMindItems(userId));
+    setStoredCalendarEvents(readStoredWorkspaceEventsWithLinks(userId));
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const inMindKey = buildInMindStorageKey(userId);
+    const eventsKey = buildEventsStorageKey(userId);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === inMindKey) {
+        setInMindItems(readStoredInMindItems(userId));
+      }
+      if (event.key === null || event.key === eventsKey) {
+        setStoredCalendarEvents(readStoredWorkspaceEventsWithLinks(userId));
+      }
+    };
+    const handleInMindSync = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          readonly key?: string;
+          readonly items?: readonly WorkspaceInMindItem[];
+        }>
+      ).detail;
+      if (!detail?.key || detail.key === inMindKey) {
+        setInMindItems(
+          Array.isArray(detail?.items) ? [...detail.items] : readStoredInMindItems(userId),
+        );
+      }
+    };
+    const handleEventsSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+      if (!detail?.key || detail.key === eventsKey) {
+        setStoredCalendarEvents(readStoredWorkspaceEventsWithLinks(userId));
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(IN_MIND_SYNC_EVENT, handleInMindSync);
+    window.addEventListener(EVENTS_SYNC_EVENT, handleEventsSync);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(IN_MIND_SYNC_EVENT, handleInMindSync);
+      window.removeEventListener(EVENTS_SYNC_EVENT, handleEventsSync);
+    };
+  }, [userId]);
+
+  const addInMindItem = useCallback(
+    (input: CreateWorkspaceInMindInput): WorkspaceInMindItem | null => {
+      const cleanTitle = input.title.trim();
+      if (cleanTitle.length === 0) {
+        return null;
+      }
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const targetUserId = userId;
+      const nudgeIntervalDays = clampNudgeIntervalDays(input.nudgeIntervalDays);
+      const nextItem: WorkspaceInMindItem = {
+        id: generateInMindId('inmind'),
+        title: cleanTitle,
+        context: input.context?.trim() ? input.context.trim() : null,
+        status: 'active',
+        nudgeIntervalDays,
+        nextNudgeAt: new Date(nowMs + nudgeIntervalDays * MS_PER_DAY).toISOString(),
+        nudgeCount: 0,
+        ignoredNudgeCount: 0,
+        sourceNoteId: input.sourceNoteId ?? null,
+        sourceQuote: input.sourceQuote?.trim() ? input.sourceQuote.trim() : null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const existing = readStoredInMindItems(targetUserId);
+      const updated = [nextItem, ...existing.filter((item) => item.id !== nextItem.id)];
+      writeStoredInMindItems(targetUserId, updated);
+      setInMindItems(updated);
+
+      if (isAuthenticated && user?.id === targetUserId && apiClient) {
+        const payload: CreateInMindInput = {
+          id: nextItem.id,
+          title: nextItem.title,
+          context: nextItem.context,
+          nudgeIntervalDays: nextItem.nudgeIntervalDays,
+          sourceNoteId: nextItem.sourceNoteId,
+          sourceQuote: nextItem.sourceQuote,
+        };
+        if (
+          isBrowserOffline() ||
+          hasPendingOfflineEntityDelete(targetUserId, 'in_mind', nextItem.id)
+        ) {
+          enqueueOfflineEntityMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'create',
+            entityId: nextItem.id,
+            payload,
+            clientUpdatedAt: nextItem.updatedAt,
+          });
+        } else {
+          void apiClient.inMind
+            .create(payload)
+            .then((created) => {
+              if (deletedInMindIdsRef.current.has(nextItem.id)) {
+                void apiClient.inMind.delete(created.id).catch((error) => {
+                  if (isRetryableEntityError(error)) {
+                    enqueueOfflineEntityMutation(targetUserId, {
+                      domain: 'in_mind',
+                      op: 'delete',
+                      entityId: created.id,
+                    });
+                  }
+                });
+                return;
+              }
+              if (created.id !== nextItem.id) {
+                inMindIdAliasRef.current.set(nextItem.id, created.id);
+                const latest = readStoredInMindItems(targetUserId);
+                if (latest.some((item) => item.id === nextItem.id)) {
+                  const remapped = latest.map((item) =>
+                    item.id === nextItem.id ? { ...item, id: created.id } : item,
+                  );
+                  writeStoredInMindItems(targetUserId, remapped);
+                  setInMindItems(remapped);
+                }
+              }
+            })
+            .catch((error) => {
+              if (isRetryableEntityError(error) && !deletedInMindIdsRef.current.has(nextItem.id)) {
+                enqueueOfflineEntityMutation(targetUserId, {
+                  domain: 'in_mind',
+                  op: 'create',
+                  entityId: nextItem.id,
+                  payload,
+                  clientUpdatedAt: nextItem.updatedAt,
+                });
+              }
+            });
+        }
+      }
+
+      return nextItem;
+    },
+    [apiClient, isAuthenticated, user?.id, userId],
+  );
+
+  const deleteInMindItem = useCallback(
+    async (itemId: string): Promise<void> => {
+      const targetUserId = userId;
+      const remoteId = inMindIdAliasRef.current.get(itemId) ?? itemId;
+      deletedInMindIdsRef.current.add(itemId);
+      deletedInMindIdsRef.current.add(remoteId);
+      const existing = readStoredInMindItems(targetUserId);
+      const filtered = existing.filter((item) => item.id !== itemId && item.id !== remoteId);
+      writeStoredInMindItems(targetUserId, filtered);
+      setInMindItems(filtered);
+
+      if (isAuthenticated && user?.id === targetUserId && apiClient) {
+        if (
+          isBrowserOffline() ||
+          hasPendingOfflineEntityCreate(targetUserId, 'in_mind', remoteId)
+        ) {
+          enqueueOfflineEntityMutation(targetUserId, {
+            domain: 'in_mind',
+            op: 'delete',
+            entityId: remoteId,
+          });
+          return;
+        }
+        try {
+          await apiClient.inMind.delete(remoteId);
+        } catch (error) {
+          if (isRetryableEntityError(error)) {
+            enqueueOfflineEntityMutation(targetUserId, {
+              domain: 'in_mind',
+              op: 'delete',
+              entityId: remoteId,
+            });
+          }
+        }
+      }
+    },
+    [apiClient, isAuthenticated, user?.id, userId],
+  );
+
   // Lightweight event helpers avoid eagerly mounting useWorkspaceEvents (and fetching /v1/calendar/events) on /notes boot.
   const addEvent = useCallback(
-    (input: CreateWorkspaceEventInput): WorkspaceCalendarEvent | null => {
+    (input: CreateOrchestratorEventInput): LinkedWorkspaceCalendarEvent | null => {
       const cleanTitle = input.title.trim();
       if (cleanTitle.length === 0) {
         return null;
@@ -367,7 +661,9 @@ export function useNoteAiOrchestrator({
       const startHour = allDay ? 0 : clampHour(input.startHour);
       const startMinute = allDay ? 0 : snapMinuteToQuarter(input.startMinute ?? 0);
       const durationMinutes = allDay ? 1440 : clampedDuration;
-      const nextEvent: WorkspaceCalendarEvent = {
+      const sourceNoteId = input.sourceNoteId ?? null;
+      const sourceQuote = input.sourceQuote?.trim() ? input.sourceQuote.trim() : null;
+      const nextEvent: LinkedWorkspaceCalendarEvent = {
         id: generateEventId('evt'),
         title: cleanTitle,
         dateIso: toLocalDateIso(validDate),
@@ -378,11 +674,15 @@ export function useNoteAiOrchestrator({
         notes: input.notes?.trim() ? input.notes.trim() : null,
         location: input.location?.trim() ? input.location.trim() : null,
         colorTone: input.colorTone ?? 'accent',
+        ...(sourceNoteId !== null ? { sourceNoteId } : {}),
+        ...(sourceQuote !== null ? { sourceQuote } : {}),
         createdAt: now,
         updatedAt: now,
       };
-      const existing = readStoredWorkspaceEvents(targetUserId);
-      writeStoredWorkspaceEvents(targetUserId, sortEventsChronologically([...existing, nextEvent]));
+      const existing = readStoredWorkspaceEventsWithLinks(targetUserId);
+      const updated = sortEventsChronologically([...existing, nextEvent]);
+      writeStoredWorkspaceEvents(targetUserId, updated);
+      setStoredCalendarEvents(updated);
 
       if (isAuthenticated && user?.id === targetUserId && apiClient) {
         const start = new Date(
@@ -415,6 +715,8 @@ export function useNoteAiOrchestrator({
           timezone: resolveLocalTimezone(),
           location: nextEvent.location ?? null,
           status: 'confirmed',
+          ...(sourceNoteId !== null ? { sourceNoteId } : {}),
+          ...(sourceQuote !== null ? { sourceQuote } : {}),
         };
         if (
           isBrowserOffline() ||
@@ -445,14 +747,13 @@ export function useNoteAiOrchestrator({
               }
               if (created.id !== nextEvent.id) {
                 aiEventIdAliasRef.current.set(nextEvent.id, created.id);
-                const latest = readStoredWorkspaceEvents(targetUserId);
+                const latest = readStoredWorkspaceEventsWithLinks(targetUserId);
                 if (latest.some((item) => item.id === nextEvent.id)) {
-                  writeStoredWorkspaceEvents(
-                    targetUserId,
-                    latest.map((item) =>
-                      item.id === nextEvent.id ? { ...item, id: created.id } : item,
-                    ),
+                  const remapped = latest.map((item) =>
+                    item.id === nextEvent.id ? { ...item, id: created.id } : item,
                   );
+                  writeStoredWorkspaceEvents(targetUserId, remapped);
+                  setStoredCalendarEvents(remapped);
                 }
               }
             })
@@ -484,11 +785,10 @@ export function useNoteAiOrchestrator({
       const remoteId = aiEventIdAliasRef.current.get(eventId) ?? eventId;
       deletedAiEventIdsRef.current.add(eventId);
       deletedAiEventIdsRef.current.add(remoteId);
-      const existing = readStoredWorkspaceEvents(targetUserId);
-      writeStoredWorkspaceEvents(
-        targetUserId,
-        existing.filter((item) => item.id !== eventId && item.id !== remoteId),
-      );
+      const existing = readStoredWorkspaceEventsWithLinks(targetUserId);
+      const remaining = existing.filter((item) => item.id !== eventId && item.id !== remoteId);
+      writeStoredWorkspaceEvents(targetUserId, remaining);
+      setStoredCalendarEvents(remaining);
       if (isAuthenticated && user?.id === targetUserId && apiClient) {
         if (isBrowserOffline() || hasPendingOfflineEntityCreate(targetUserId, 'event', remoteId)) {
           enqueueOfflineEntityMutation(targetUserId, {
@@ -544,8 +844,12 @@ export function useNoteAiOrchestrator({
     aiEnabled: false,
   });
 
+  const activeNoteRef = useRef<Note | null>(activeNote);
+  activeNoteRef.current = activeNote;
   const activeNoteIdRef = useRef<string | null>(activeNote?.id ?? null);
   activeNoteIdRef.current = activeNote?.id ?? null;
+  const onUpdateNoteRef = useRef(onUpdateNote);
+  onUpdateNoteRef.current = onUpdateNote;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const inMindRef = useRef(inMindItems);
@@ -626,6 +930,36 @@ export function useNoteAiOrchestrator({
       window.removeEventListener(AI_ACTIVITY_EVENTS.SYNC_EVENT, handleSyncEvent);
     };
   }, [enabled, userId]);
+
+  const mergeAcceptedTagsIntoNote = useCallback(
+    (
+      noteId: string | null,
+      proposedTags: readonly ProposedTag[] | undefined,
+    ): readonly string[] | null => {
+      if (!noteId || !onUpdateNoteRef.current || !proposedTags || proposedTags.length === 0) {
+        return null;
+      }
+      const existingRaw =
+        activeNoteRef.current?.id === noteId ? (activeNoteRef.current.tagSlugs ?? []) : [];
+      const existingNormalized = normalizeNoteTagSlugs(existingRaw);
+      const incomingRaw = proposedTags
+        .map((tag) => tag.slug?.trim() || tag.name?.trim() || '')
+        .filter((value) => value.length > 0);
+      if (incomingRaw.length === 0) {
+        return null;
+      }
+      const merged = normalizeNoteTagSlugs([...existingNormalized, ...incomingRaw]);
+      const isUnchanged =
+        merged.length === existingNormalized.length &&
+        merged.every((slug, idx) => slug === existingNormalized[idx]);
+      if (isUnchanged) {
+        return null;
+      }
+      onUpdateNoteRef.current(noteId, { tagSlugs: merged }, { immediate: true });
+      return existingNormalized;
+    },
+    [],
+  );
 
   const updateExtractionForNote = useCallback(
     (noteId: string | null, updater: (current: AiExtractionOutput) => AiExtractionOutput): void => {
@@ -797,7 +1131,7 @@ export function useNoteAiOrchestrator({
           }
 
           for (const proposal of plan.eventsToCreate) {
-            const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal));
+            const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal, note.id));
             if (createdEv) {
               createdEventIds.push(createdEv.id);
               createdCount += 1;
@@ -817,6 +1151,8 @@ export function useNoteAiOrchestrator({
               createdCount += 1;
             }
           }
+
+          const previousAutoTagSlugs = mergeAcceptedTagsIntoNote(note.id, result.output.tags);
 
           setTrayResolvedAll(true);
 
@@ -864,6 +1200,13 @@ export function useNoteAiOrchestrator({
                   }
                   for (const ideaId of createdInMindIds) {
                     void deleteInMindItem(ideaId);
+                  }
+                  if (previousAutoTagSlugs !== null) {
+                    onUpdateNoteRef.current?.(
+                      note.id,
+                      { tagSlugs: previousAutoTagSlugs },
+                      { immediate: true },
+                    );
                   }
                 },
               },
@@ -957,6 +1300,7 @@ export function useNoteAiOrchestrator({
       deleteEvent,
       deleteInMindItem,
       deleteSubtask,
+      mergeAcceptedTagsIntoNote,
       refreshCredits,
       removeTask,
       updateTask,
@@ -1235,7 +1579,7 @@ export function useNoteAiOrchestrator({
         }
 
         for (const proposal of result.output.eventsToCreate) {
-          const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal));
+          const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal, activeNote.id));
           if (createdEv) {
             createdEventIds.push(createdEv.id);
             createdCount += 1;
@@ -1444,7 +1788,7 @@ export function useNoteAiOrchestrator({
             break;
           }
           case 'create_event': {
-            addEvent(buildCalendarEventInputFromProposal(action.event));
+            addEvent(buildCalendarEventInputFromProposal(action.event, activeNote?.id ?? null));
             summaries.push(
               locale === 'en'
                 ? `Scheduled: ${action.event.title}`
@@ -1509,12 +1853,21 @@ export function useNoteAiOrchestrator({
     [activeNote?.id, locale, refreshCredits, userId],
   );
 
+  const reanalyzeNote = useCallback(
+    (overrides?: Partial<Pick<Note, 'title' | 'body' | 'transcript'>>) => {
+      if (!activeNote) {
+        return;
+      }
+      void runExtractionForNote(overrides ? { ...activeNote, ...overrides } : activeNote, {
+        forceReanalyze: true,
+      });
+    },
+    [activeNote, runExtractionForNote],
+  );
+
   const handleReanalyze = useCallback(() => {
-    if (!activeNote) {
-      return;
-    }
-    void runExtractionForNote(activeNote, { forceReanalyze: true });
-  }, [activeNote, runExtractionForNote]);
+    reanalyzeNote();
+  }, [reanalyzeNote]);
 
   const handleClearAiActivity = useCallback(() => {
     const storageKey = buildAiActivityStorageKey(userId);
@@ -1552,6 +1905,8 @@ export function useNoteAiOrchestrator({
         return;
       }
 
+      const previousTagSlugs = mergeAcceptedTagsIntoNote(noteIdSnapshot, extraction?.tags);
+
       updateExtractionForNote(noteIdSnapshot, (current) => ({
         ...current,
         tasks: current.tasks.map((item, idx) => {
@@ -1571,6 +1926,13 @@ export function useNoteAiOrchestrator({
           label: locale === 'en' ? 'Undo' : 'Deshacer',
           onClick: () => {
             removeTask(created.id);
+            if (noteIdSnapshot && previousTagSlugs !== null) {
+              onUpdateNoteRef.current?.(
+                noteIdSnapshot,
+                { tagSlugs: previousTagSlugs },
+                { immediate: true },
+              );
+            }
             updateExtractionForNote(noteIdSnapshot, (current) => {
               const targetIdx =
                 index !== undefined && current.tasks[index]?.sourceQuote === proposal.sourceQuote
@@ -1591,17 +1953,27 @@ export function useNoteAiOrchestrator({
         },
       });
     },
-    [activeNote?.id, addTask, extraction?.tags, locale, removeTask, updateExtractionForNote],
+    [
+      activeNote?.id,
+      addTask,
+      extraction?.tags,
+      locale,
+      mergeAcceptedTagsIntoNote,
+      removeTask,
+      updateExtractionForNote,
+    ],
   );
 
   const handleAcceptProposedEvent = useCallback(
     (proposal: ProposedEvent, index?: number) => {
       const noteIdSnapshot = activeNote?.id ?? null;
       const previousAction: ReconciliationAction = proposal.reconciliationAction;
-      const created = addEvent(buildCalendarEventInputFromProposal(proposal));
+      const created = addEvent(buildCalendarEventInputFromProposal(proposal, noteIdSnapshot));
       if (!created) {
         return;
       }
+
+      const previousTagSlugs = mergeAcceptedTagsIntoNote(noteIdSnapshot, extraction?.tags);
 
       updateExtractionForNote(noteIdSnapshot, (current) => ({
         ...current,
@@ -1624,6 +1996,13 @@ export function useNoteAiOrchestrator({
           label: locale === 'en' ? 'Undo' : 'Deshacer',
           onClick: () => {
             deleteEvent(created.id);
+            if (noteIdSnapshot && previousTagSlugs !== null) {
+              onUpdateNoteRef.current?.(
+                noteIdSnapshot,
+                { tagSlugs: previousTagSlugs },
+                { immediate: true },
+              );
+            }
             updateExtractionForNote(noteIdSnapshot, (current) => ({
               ...current,
               events: current.events.map((item, idx) => {
@@ -1639,7 +2018,15 @@ export function useNoteAiOrchestrator({
         },
       });
     },
-    [activeNote?.id, addEvent, deleteEvent, locale, updateExtractionForNote],
+    [
+      activeNote?.id,
+      addEvent,
+      deleteEvent,
+      extraction?.tags,
+      locale,
+      mergeAcceptedTagsIntoNote,
+      updateExtractionForNote,
+    ],
   );
 
   const handleAcceptProposedInMind = useCallback(
@@ -1656,6 +2043,8 @@ export function useNoteAiOrchestrator({
       if (!created) {
         return;
       }
+
+      const previousTagSlugs = mergeAcceptedTagsIntoNote(noteIdSnapshot, extraction?.tags);
 
       updateExtractionForNote(noteIdSnapshot, (current) => ({
         ...current,
@@ -1678,6 +2067,13 @@ export function useNoteAiOrchestrator({
           label: locale === 'en' ? 'Undo' : 'Deshacer',
           onClick: () => {
             void deleteInMindItem(created.id);
+            if (noteIdSnapshot && previousTagSlugs !== null) {
+              onUpdateNoteRef.current?.(
+                noteIdSnapshot,
+                { tagSlugs: previousTagSlugs },
+                { immediate: true },
+              );
+            }
             updateExtractionForNote(noteIdSnapshot, (current) => ({
               ...current,
               inMindItems: current.inMindItems.map((item, idx) => {
@@ -1693,13 +2089,22 @@ export function useNoteAiOrchestrator({
         },
       });
     },
-    [activeNote?.id, addInMindItem, deleteInMindItem, locale, updateExtractionForNote],
+    [
+      activeNote?.id,
+      addInMindItem,
+      deleteInMindItem,
+      extraction?.tags,
+      locale,
+      mergeAcceptedTagsIntoNote,
+      updateExtractionForNote,
+    ],
   );
 
   const handleAcceptAllProposals = useCallback(
     (bundle: AcceptedProposalsBundle) => {
       const noteIdSnapshot = activeNote?.id ?? null;
-      const primaryTag = bundle.tags[0]?.name ?? extraction?.tags[0]?.name ?? null;
+      const tagsToMerge = bundle.tags.length > 0 ? bundle.tags : (extraction?.tags ?? []);
+      const primaryTag = tagsToMerge[0]?.name ?? null;
       const createdTaskIds: string[] = [];
       const createdEventIds: string[] = [];
       const createdInMindIds: string[] = [];
@@ -1724,7 +2129,7 @@ export function useNoteAiOrchestrator({
         }
       }
       for (const proposal of bundle.events) {
-        const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal));
+        const createdEv = addEvent(buildCalendarEventInputFromProposal(proposal, noteIdSnapshot));
         if (createdEv) {
           createdEventIds.push(createdEv.id);
         }
@@ -1741,6 +2146,7 @@ export function useNoteAiOrchestrator({
           createdInMindIds.push(createdIdea.id);
         }
       }
+      const previousTagSlugs = mergeAcceptedTagsIntoNote(noteIdSnapshot, tagsToMerge);
       setTrayResolvedAll(true);
       const totalAccepted =
         createdTaskIds.length + createdEventIds.length + createdInMindIds.length;
@@ -1770,6 +2176,13 @@ export function useNoteAiOrchestrator({
               for (const ideaId of createdInMindIds) {
                 void deleteInMindItem(ideaId);
               }
+              if (noteIdSnapshot && previousTagSlugs !== null) {
+                onUpdateNoteRef.current?.(
+                  noteIdSnapshot,
+                  { tagSlugs: previousTagSlugs },
+                  { immediate: true },
+                );
+              }
               if (noteIdSnapshot === null || activeNoteIdRef.current === noteIdSnapshot) {
                 setTrayResolvedAll(false);
               }
@@ -1787,6 +2200,7 @@ export function useNoteAiOrchestrator({
       deleteInMindItem,
       extraction?.tags,
       locale,
+      mergeAcceptedTagsIntoNote,
       removeTask,
     ],
   );
@@ -1906,6 +2320,21 @@ export function useNoteAiOrchestrator({
           });
         }
       }
+      for (const event of storedCalendarEvents) {
+        const linkedEvent = event as {
+          readonly sourceNoteId?: string | null;
+          readonly sourceQuote?: string | null;
+        };
+        const eventQuote = linkedEvent.sourceQuote?.trim() ?? '';
+        if (linkedEvent.sourceNoteId === activeNoteId && eventQuote.length > 0) {
+          linked.push({
+            id: event.id,
+            kind: 'event',
+            title: event.title,
+            sourceQuote: eventQuote,
+          });
+        }
+      }
     }
     const signature = linked
       .map((entry) => `${entry.id}:${entry.kind}:${entry.sourceQuote}`)
@@ -1915,7 +2344,7 @@ export function useNoteAiOrchestrator({
     }
     lastLinkedItemsRef.current = { signature, items: linked };
     return linked;
-  }, [activeNoteId, inMindItems, tasks]);
+  }, [activeNoteId, inMindItems, storedCalendarEvents, tasks]);
 
   const lastEmittedLinkedRef = useRef<readonly LinkedSourceQuoteItem[] | null>(null);
   useEffect(() => {
@@ -1929,48 +2358,96 @@ export function useNoteAiOrchestrator({
     onLinkedItemsChange(linkedQuoteItems);
   }, [enabled, linkedQuoteItems, onLinkedItemsChange]);
 
-  return {
-    userId,
-    isAuthenticated,
-    apiBaseUrl: apiClient.baseUrl,
-    resolvedIsOnline,
-    tasks,
-    archivedTasks,
-    allTasks,
-    inMindItems,
-    counts,
-    pendingProposalCount,
-    panelCounts,
-    linkedQuoteItems,
-    extraction,
-    isAnalyzing,
-    isSubmittingCaretFeedback,
-    quotaError,
-    aiError,
-    trayResolvedAll,
-    aiActivityEntries,
-    addTask,
-    addTasksBatch,
-    updateTask,
-    toggleTaskDone,
-    updateTaskStatus,
-    archiveTask,
-    restoreTask,
-    toggleSubtask,
-    addSubtask,
-    updateSubtask,
-    deleteSubtask,
-    deleteTask,
-    handleNoteFeedbackInstruction,
-    handleExecuteAgentActions,
-    handleRecordAgentActivity,
-    handleReanalyze,
-    handleClearAiActivity,
-    handleAcceptProposedTask,
-    handleAcceptProposedEvent,
-    handleAcceptProposedInMind,
-    handleAcceptAllProposals,
-    handleDismissProposal,
-    handleDismissAllProposals,
-  };
+  return useMemo<NoteAiOrchestrator>(
+    () => ({
+      userId,
+      isAuthenticated,
+      apiBaseUrl: apiClient.baseUrl,
+      resolvedIsOnline,
+      tasks,
+      archivedTasks,
+      allTasks,
+      inMindItems,
+      counts,
+      pendingProposalCount,
+      panelCounts,
+      linkedQuoteItems,
+      extraction,
+      isAnalyzing,
+      isSubmittingCaretFeedback,
+      quotaError,
+      aiError,
+      trayResolvedAll,
+      aiActivityEntries,
+      addTask,
+      addTasksBatch,
+      updateTask,
+      toggleTaskDone,
+      updateTaskStatus,
+      archiveTask,
+      restoreTask,
+      toggleSubtask,
+      addSubtask,
+      updateSubtask,
+      deleteSubtask,
+      deleteTask,
+      handleNoteFeedbackInstruction,
+      handleExecuteAgentActions,
+      handleRecordAgentActivity,
+      handleReanalyze,
+      reanalyzeNote,
+      handleClearAiActivity,
+      handleAcceptProposedTask,
+      handleAcceptProposedEvent,
+      handleAcceptProposedInMind,
+      handleAcceptAllProposals,
+      handleDismissProposal,
+      handleDismissAllProposals,
+    }),
+    [
+      addSubtask,
+      addTask,
+      addTasksBatch,
+      aiActivityEntries,
+      aiError,
+      allTasks,
+      apiClient.baseUrl,
+      archiveTask,
+      archivedTasks,
+      counts,
+      deleteSubtask,
+      deleteTask,
+      extraction,
+      handleAcceptAllProposals,
+      handleAcceptProposedEvent,
+      handleAcceptProposedInMind,
+      handleAcceptProposedTask,
+      handleClearAiActivity,
+      handleDismissAllProposals,
+      handleDismissProposal,
+      handleExecuteAgentActions,
+      handleNoteFeedbackInstruction,
+      handleReanalyze,
+      handleRecordAgentActivity,
+      inMindItems,
+      isAnalyzing,
+      isAuthenticated,
+      isSubmittingCaretFeedback,
+      linkedQuoteItems,
+      panelCounts,
+      pendingProposalCount,
+      quotaError,
+      reanalyzeNote,
+      resolvedIsOnline,
+      restoreTask,
+      tasks,
+      toggleSubtask,
+      toggleTaskDone,
+      trayResolvedAll,
+      updateSubtask,
+      updateTask,
+      updateTaskStatus,
+      userId,
+    ],
+  );
 }

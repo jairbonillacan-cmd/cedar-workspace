@@ -7,7 +7,7 @@ import { useInMindItems } from '../features/notes/useInMindItems';
 import { useOptionalAuthState } from '../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
-import { type RouteTarget, type RouterContextValue, matchAppRoute, useRouter } from '../lib/router';
+import { type RouteTarget, matchAppRoute, useOptionalRouter } from '../lib/router';
 import './NotificationsPopover.css';
 
 const NOTIFICATIONS_LIST_LIMIT = 20;
@@ -153,14 +153,6 @@ export function parseSafeDeepLink(deepLink: string | null | undefined): SafeDeep
     query: hasQuery ? parsed.searchParams : undefined,
     hash: parsed.hash.length > 0 ? parsed.hash : undefined,
   };
-}
-
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
-    return null;
-  }
 }
 
 const relativeTimeFormatters = new Map<string, Intl.RelativeTimeFormat>();

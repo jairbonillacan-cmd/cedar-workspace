@@ -446,6 +446,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.375rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
   }
 
   /* Tactile choice pills locked in sync with SelectionPill (no padding layout shift) */
@@ -488,6 +492,28 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+  }
+
+  .cedar-dock-chip__count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.125rem;
+    block-size: 1.125rem;
+    padding-inline: 0.3125rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--bg-surface-high);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1;
+    font-weight: var(--font-weight-medium);
+  }
+
+  .cedar-dock-chip[data-selected="true"] .cedar-dock-chip__count,
+  .cedar-dock-chip[aria-pressed="true"] .cedar-dock-chip__count {
+    background-color: color-mix(in srgb, var(--on-action-primary) 18%, transparent);
+    color: var(--on-action-primary);
   }
 
   .cedar-dock-chip[data-selected="true"],
@@ -604,8 +630,13 @@
   /* ── Forced Colors Mode (Windows High Contrast) ──────────────── */
   @media (forced-colors: active) {
     .cedar-dock-card,
-    .cedar-archived-card {
+    .cedar-archived-card,
+    .cedar-dock-chip {
       border: 1px solid CanvasText;
+    }
+
+    .cedar-dock-chip[aria-pressed="true"] {
+      border-color: Highlight;
     }
   }
 }

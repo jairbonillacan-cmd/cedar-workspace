@@ -40,8 +40,7 @@
     max-inline-size: 32ch;
     font-size: var(--text-xs);
     line-height: 1.5;
-    color: var(--text-muted);
-    opacity: 0.72;
+    color: var(--text-secondary);
   }
 
   .cedar-quiet-empty__cta {
@@ -104,6 +103,7 @@
   .cedar-popover-content.cedar-date-popover,
   .cedar-date-popover {
     width: 20.5rem;
+    max-inline-size: calc(100vw - 1.5rem);
     padding: 0.75rem;
     border-radius: 2rem;
     border: 1px solid var(--border-pane, var(--border-strong));
@@ -245,7 +245,7 @@
   .cedar-date-popover__day[data-today="true"] {
     background-color: var(--bg-surface-low);
     color: var(--text-primary);
-    font-weight: var(--font-weight-bold, 700);
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-date-popover__day[data-selected="true"] {
@@ -253,7 +253,7 @@
     color: var(--on-action-primary);
     opacity: 1;
     font-size: 1rem;
-    font-weight: 700;
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-date-popover__picker-grid {
@@ -284,13 +284,13 @@
   .cedar-date-popover__picker-cell[data-current="true"] {
     background-color: var(--bg-surface-low);
     color: var(--text-primary);
-    font-weight: var(--font-weight-bold, 700);
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-date-popover__picker-cell[data-selected="true"] {
     background-color: var(--action-primary);
     color: var(--on-action-primary);
-    font-weight: 700;
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-date-popover__clear-pill {
@@ -468,7 +468,7 @@
     fill: var(--on-action-primary);
     font-family: var(--font-sans);
     font-size: 0.6875rem;
-    font-weight: 700;
+    font-weight: var(--font-weight-semibold);
     text-anchor: middle;
     dominant-baseline: central;
     pointer-events: none;
@@ -502,17 +502,17 @@
 
   .cedar-time-dial__num--hour {
     font-size: 0.84375rem;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-time-dial__num--minute {
     font-size: 0.6875rem;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
 
   .cedar-time-dial__num[data-selected="true"] {
     fill: var(--on-action-primary);
-    font-weight: 700;
+    font-weight: var(--font-weight-semibold);
   }
 
   .cedar-time-dial__num[data-occluded="true"] {
@@ -622,10 +622,15 @@
       min-block-size: var(--tap-target-min);
     }
 
-    .cedar-date-popover__nav,
-    .cedar-date-popover__day {
+    .cedar-date-popover__nav {
       min-inline-size: var(--tap-target-min);
       min-block-size: var(--tap-target-min);
+    }
+
+    .cedar-date-popover__day {
+      min-inline-size: 0;
+      min-block-size: var(--tap-target-min);
+      aspect-ratio: auto;
     }
   }
 

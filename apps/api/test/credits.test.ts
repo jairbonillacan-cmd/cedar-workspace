@@ -14,6 +14,7 @@ import {
   createCreditsService,
   getCurrentPeriodYm,
 } from '../src/modules/credits';
+import { sweepStaleCreditReservations } from '../src/modules/credits/service';
 
 const BYTES_PER_MB = 1024 * 1024;
 const BETA_FREE_STORAGE_LIMIT = PLAN_DEFAULTS.beta_free.maxStorageMb * BYTES_PER_MB;
@@ -656,14 +657,16 @@ describe('Cedar server-side credits engine and Hono routes', () => {
     });
   });
 
-  it('refunds settled entry across month rollover by clamping monthly_used at 0 and overflowing to topup_balance', async () => {
+  it('does not convert expired monthly allowance into topup_balance across month rollover, and restores only -topup_delta', async () => {
     const d1 = openDb();
     await seedUser(d1, 'user-rollover-refund', 'rollover-refund@cedar.local');
+    await seedUser(d1, 'user-rollover-mixed', 'rollover-mixed@cedar.local');
 
     const service = createCreditsService(d1);
     const decDate = new Date('2026-12-31T23:59:50.000Z');
     const janDate = new Date('2027-01-01T00:00:10.000Z');
 
+    // Case 1: Pure monthly debit in Dec refunded in Jan -> never converted into permanent topup_balance
     const res = await service.reserveCredits({
       userId: 'user-rollover-refund',
       actionType: 'pdf_scanned',
@@ -681,7 +684,6 @@ describe('Cedar server-side credits engine and Hono routes', () => {
       inputTokens: 200,
     });
 
-    // Refund occurs in January when monthly_used is 0 -> monthly_used stays 0, all 6 overflow to topup_balance
     const refund = await service.refundCredits({
       userId: 'user-rollover-refund',
       ledgerId: res.ledgerId,
@@ -689,17 +691,69 @@ describe('Cedar server-side credits engine and Hono routes', () => {
     });
     expect(refund).toMatchObject({
       ok: true,
-      refundedCredits: 6,
+      refundedCredits: 0,
       restoredToMonthly: 0,
-      restoredToTopup: 6,
+      restoredToTopup: 0,
       monthlyRemaining: 100,
-      topupBalance: 6,
-      remainingCredits: 106,
+      topupBalance: 0,
+      remainingCredits: 100,
     });
 
     const summary = await service.getCreditSummary('user-rollover-refund', janDate);
     expect(summary.monthlyUsed).toBe(0);
-    expect(summary.topupBalance).toBe(6);
+    expect(summary.topupBalance).toBe(0);
+
+    // Case 2: Mixed monthly (4) + topup (6) debit in Dec refunded in Jan after Jan already used 5 monthly
+    await service.ensureUserBillingState('user-rollover-mixed', decDate);
+    await d1
+      .prepare(
+        `UPDATE credit_balances
+         SET monthly_used = 96, topup_balance = 20
+         WHERE user_id = ? AND period_ym = '2026-12'`,
+      )
+      .bind('user-rollover-mixed')
+      .run();
+
+    const mixedRes = await service.reserveCredits({
+      userId: 'user-rollover-mixed',
+      actionType: 'image_vision',
+      requiredCredits: 10,
+      now: decDate,
+    });
+    expect(mixedRes.ok).toBe(true);
+    if (!mixedRes.ok) {
+      throw new Error('Expected mixed reservation to succeed');
+    }
+    expect(mixedRes.deductedFromMonthly).toBe(4);
+    expect(mixedRes.deductedFromTopup).toBe(6);
+
+    // User spends 5 credits in January before the stale December reservation is refunded
+    const janSpend = await service.reserveCredits({
+      userId: 'user-rollover-mixed',
+      actionType: 'text_extract',
+      requiredCredits: 5,
+      now: new Date('2027-01-01T00:00:02.000Z'),
+    });
+    expect(janSpend.ok).toBe(true);
+
+    const mixedRefund = await service.refundCredits({
+      userId: 'user-rollover-mixed',
+      ledgerId: mixedRes.ledgerId,
+      now: janDate,
+    });
+    expect(mixedRefund).toMatchObject({
+      ok: true,
+      refundedCredits: 6,
+      restoredToMonthly: 0,
+      restoredToTopup: 6,
+      monthlyRemaining: 95,
+      topupBalance: 20,
+      remainingCredits: 115,
+    });
+
+    const mixedJanSummary = await service.getCreditSummary('user-rollover-mixed', janDate);
+    expect(mixedJanSummary.monthlyUsed).toBe(5);
+    expect(mixedJanSummary.topupBalance).toBe(20);
   });
 
   it('enforces 150 MB beta_free storage quota atomically and clamps deletions at 0', async () => {
@@ -942,5 +996,95 @@ describe('Cedar server-side credits engine and Hono routes', () => {
     expect(trialingSummary.monthlyAllowance).toBe(PLAN_DEFAULTS.pro.monthlyCredits);
     expect(trialingSummary.storageLimitBytes).toBe(PLAN_DEFAULTS.pro.maxStorageMb * BYTES_PER_MB);
     expect(trialingSummary.maxCalendars).toBe(5);
+  });
+
+  it('sweeps stale reserved credit ledger entries (>5m) and resets stuck processing notes without touching fresh or settled entries', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-sweep', 'sweep@cedar.local');
+    await seedNote(d1, 'note-stale', 'user-sweep');
+    await seedNote(d1, 'note-fresh', 'user-sweep');
+
+    const service = createCreditsService(d1);
+    const t0 = new Date('2026-12-08T10:00:00.000Z');
+    const tFresh = new Date('2026-12-08T10:04:00.000Z');
+    const tSweep = new Date('2026-12-08T10:06:00.000Z');
+
+    const staleRes = await service.reserveCredits({
+      userId: 'user-sweep',
+      actionType: 'text_extract',
+      requiredCredits: 3,
+      noteId: 'note-stale',
+      now: t0,
+    });
+    const settledRes = await service.reserveCredits({
+      userId: 'user-sweep',
+      actionType: 'text_extract',
+      requiredCredits: 2,
+      now: t0,
+    });
+    const freshRes = await service.reserveCredits({
+      userId: 'user-sweep',
+      actionType: 'text_extract',
+      requiredCredits: 4,
+      noteId: 'note-fresh',
+      now: tFresh,
+    });
+    expect(staleRes.ok && settledRes.ok && freshRes.ok).toBe(true);
+    if (!staleRes.ok || !settledRes.ok || !freshRes.ok) {
+      throw new Error('Expected reservations to succeed');
+    }
+
+    await service.settleCredits({ userId: 'user-sweep', ledgerId: settledRes.ledgerId });
+
+    // Mark both notes as stuck/in-flight processing and insert linked ai_extractions row
+    await d1
+      .prepare("UPDATE notes SET ai_status = 'processing', updated_at = ? WHERE id = ?")
+      .bind(t0.toISOString(), 'note-stale')
+      .run();
+    await d1
+      .prepare("UPDATE notes SET ai_status = 'processing', updated_at = ? WHERE id = ?")
+      .bind(tFresh.toISOString(), 'note-fresh')
+      .run();
+    await d1
+      .prepare(
+        `INSERT INTO ai_extractions (
+           id, note_id, user_id, action_type, status, credits_charged, ledger_id, created_at
+         ) VALUES ('ext-stale', 'note-stale', 'user-sweep', 'text_extract', 'processing', 3, ?, ?)`,
+      )
+      .bind(staleRes.ledgerId, t0.toISOString())
+      .run();
+
+    const sweepResult = await sweepStaleCreditReservations({ d1, now: tSweep });
+    expect(sweepResult).toEqual({
+      checked: 1,
+      refunded: 1,
+      notesReset: 1,
+      failed: 0,
+    });
+
+    // Stale 3 credits refunded; settled (2) + fresh (4) remain deducted -> 100 - 6 = 94
+    const summary = await service.getCreditSummary('user-sweep', tSweep);
+    expect(summary.totalRemaining).toBe(94);
+
+    // Stale note reset to failed with sync_seq bumped; fresh note untouched
+    const staleNote = await d1
+      .prepare('SELECT ai_status, ai_error_code, sync_seq FROM notes WHERE id = ?')
+      .bind('note-stale')
+      .first<{ ai_status: string; ai_error_code: string | null; sync_seq: number }>();
+    expect(staleNote?.ai_status).toBe('failed');
+    expect(staleNote?.ai_error_code).toBe('INTERNAL_ERROR');
+    expect(staleNote?.sync_seq).toBeGreaterThan(0);
+
+    const freshNote = await d1
+      .prepare('SELECT ai_status FROM notes WHERE id = ?')
+      .bind('note-fresh')
+      .first<{ ai_status: string }>();
+    expect(freshNote?.ai_status).toBe('processing');
+
+    const extRow = await d1
+      .prepare('SELECT status, credits_charged FROM ai_extractions WHERE id = ?')
+      .bind('ext-stale')
+      .first<{ status: string; credits_charged: number }>();
+    expect(extRow).toEqual({ status: 'refunded', credits_charged: 0 });
   });
 });

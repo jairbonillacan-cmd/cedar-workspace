@@ -14,7 +14,7 @@ import {
   canonicalizeAllowedMimeType,
   getMaxAttachmentBytes,
 } from '@cedar/domain';
-import { and, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type CedarDb, createDb } from '../../db/client';
 import {
@@ -24,6 +24,7 @@ import {
   planDefinitions,
   userSubscriptions,
 } from '../../db/schema';
+import { chunkArray } from '../../lib/d1-utils';
 import { DEFAULT_UPLOAD_TOKEN_TTL_SECONDS, signUploadToken, verifyUploadToken } from './signing';
 
 export class AttachmentError extends Error {
@@ -50,6 +51,7 @@ export interface AttachmentsServiceDeps {
   mediaBucket: R2Bucket;
   now?: () => Date;
   presignTtlSeconds?: number;
+  onNoteSync?: (syncSeq: number) => void;
 }
 
 export interface PresignAttachmentOptions {
@@ -111,6 +113,10 @@ interface RawAttachmentRow {
 }
 
 const BYTES_PER_MIB = 1024 * 1024;
+const PENDING_ATTACHMENT_GRACE_SECONDS = 300;
+export const PRESIGN_EXPIRY_MS =
+  (DEFAULT_UPLOAD_TOKEN_TTL_SECONDS + PENDING_ATTACHMENT_GRACE_SECONDS) * 1000;
+const DEFAULT_PENDING_CLEANUP_LIMIT = 100;
 
 class UploadSizeExceededError extends Error {
   readonly bytesRead: number;
@@ -319,6 +325,8 @@ export class AttachmentsService {
   private readonly mediaBucket: R2Bucket;
   private readonly now: () => Date;
   private readonly presignTtlSeconds: number;
+  private readonly pendingExpiryMs: number;
+  private readonly onNoteSync?: (syncSeq: number) => void;
 
   constructor(deps: AttachmentsServiceDeps) {
     this.d1 = deps.d1;
@@ -326,6 +334,9 @@ export class AttachmentsService {
     this.mediaBucket = deps.mediaBucket;
     this.now = deps.now ?? (() => new Date());
     this.presignTtlSeconds = deps.presignTtlSeconds ?? DEFAULT_UPLOAD_TOKEN_TTL_SECONDS;
+    this.pendingExpiryMs =
+      deps.presignTtlSeconds !== undefined ? deps.presignTtlSeconds * 1000 : PRESIGN_EXPIRY_MS;
+    this.onNoteSync = deps.onNoteSync;
   }
 
   async presignAttachment(
@@ -351,6 +362,10 @@ export class AttachmentsService {
       throw new AttachmentError('NOT_FOUND', 404, 'Note not found');
     }
 
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const pendingCutoffIso = new Date(nowDate.getTime() - this.pendingExpiryMs).toISOString();
+
     const perNoteLimitByKind: Record<AttachmentKind, { max: number; label: string }> = {
       image: { max: ATTACHMENT_LIMITS.MAX_IMAGES_PER_NOTE, label: 'images' },
       audio: { max: ATTACHMENT_LIMITS.MAX_AUDIO_PER_NOTE, label: 'audio recordings' },
@@ -367,6 +382,10 @@ export class AttachmentsService {
           eq(noteAttachments.kind, input.kind),
           isNull(noteAttachments.deletedAt),
           ne(noteAttachments.uploadStatus, 'failed'),
+          or(
+            ne(noteAttachments.uploadStatus, 'pending'),
+            gt(noteAttachments.createdAt, pendingCutoffIso),
+          ),
         ),
       );
 
@@ -382,8 +401,6 @@ export class AttachmentsService {
       );
     }
 
-    const nowDate = this.now();
-    const nowIso = nowDate.toISOString();
     const entitlements = await this.resolvePlanEntitlements(userId);
 
     if (
@@ -403,7 +420,7 @@ export class AttachmentsService {
       userId,
       getCurrentPeriodYm(nowDate),
     );
-    const pendingBytes = await this.getPendingAttachmentBytes(userId);
+    const pendingBytes = await this.getPendingAttachmentBytes(userId, pendingCutoffIso);
 
     if (storageBytesUsed + pendingBytes + input.sizeBytes > storageLimitBytes) {
       throw new AttachmentError('STORAGE_QUOTA_EXCEEDED', 402, 'Storage quota exceeded', {
@@ -974,7 +991,7 @@ export class AttachmentsService {
       const balanceChanges = balanceUpdate?.meta.changes ?? balanceUpdate?.results.length ?? 0;
 
       if (balanceChanges > 0 && updatedPendingRow) {
-        await this.d1.batch([
+        const noteSyncBatch = await this.d1.batch([
           this.prepareBumpSyncCursor(userId, nowIso),
           this.d1
             .prepare(
@@ -986,6 +1003,11 @@ export class AttachmentsService {
             )
             .bind(userId, nowIso, attachmentRow.noteId, userId),
         ]);
+        const cursorRow = noteSyncBatch[0]?.results[0] as { current_seq?: number } | undefined;
+        const syncSeq = cursorRow ? Number(cursorRow.current_seq) : 0;
+        if (syncSeq > 0) {
+          this.onNoteSync?.(syncSeq);
+        }
         return mapRawAttachmentRow(updatedPendingRow);
       }
 
@@ -1100,7 +1122,7 @@ export class AttachmentsService {
         });
       }
 
-      await this.d1.batch([
+      const noteSyncBatch = await this.d1.batch([
         this.prepareBumpSyncCursor(userId, nowIso),
         this.d1
           .prepare(
@@ -1112,6 +1134,11 @@ export class AttachmentsService {
           )
           .bind(userId, nowIso, attachmentRow.noteId, userId),
       ]);
+      const cursorRow = noteSyncBatch[0]?.results[0] as { current_seq?: number } | undefined;
+      const syncSeq = cursorRow ? Number(cursorRow.current_seq) : 0;
+      if (syncSeq > 0) {
+        this.onNoteSync?.(syncSeq);
+      }
 
       return mapRawAttachmentRow(updatedGrowRow);
     }
@@ -1175,6 +1202,7 @@ export class AttachmentsService {
         ),
     );
 
+    const cursorIdx = statements.length;
     statements.push(this.prepareBumpSyncCursor(userId, nowIso));
     statements.push(
       this.d1
@@ -1192,6 +1220,12 @@ export class AttachmentsService {
     const updatedRow = results[updateAttachmentIdx]?.results[0] as RawAttachmentRow | undefined;
     if (!updatedRow) {
       throw new AttachmentError('NOT_FOUND', 404, 'Attachment not found');
+    }
+
+    const cursorRow = results[cursorIdx]?.results[0] as { current_seq?: number } | undefined;
+    const syncSeq = cursorRow ? Number(cursorRow.current_seq) : 0;
+    if (syncSeq > 0) {
+      this.onNoteSync?.(syncSeq);
     }
 
     return mapRawAttachmentRow(updatedRow);
@@ -1488,16 +1522,20 @@ export class AttachmentsService {
     };
   }
 
-  private async getPendingAttachmentBytes(userId: string): Promise<number> {
+  private async getPendingAttachmentBytes(
+    userId: string,
+    pendingCutoffIso: string,
+  ): Promise<number> {
     const row = await this.d1
       .prepare(
         `SELECT COALESCE(SUM(size_bytes), 0) AS pending_bytes
          FROM note_attachments
          WHERE user_id = ?
            AND deleted_at IS NULL
-           AND upload_status = 'pending'`,
+           AND upload_status = 'pending'
+           AND created_at > ?`,
       )
-      .bind(userId)
+      .bind(userId, pendingCutoffIso)
       .first<{ pending_bytes: number }>();
 
     return row ? Number(row.pending_bytes) : 0;
@@ -1586,6 +1624,100 @@ export class AttachmentsService {
 
     return latestRow?.periodYm ?? null;
   }
+}
+
+export interface CleanupExpiredPendingAttachmentsOptions {
+  d1: D1Database;
+  mediaBucket?: R2Bucket;
+  now?: Date;
+  expiryMs?: number;
+  limit?: number;
+}
+
+export interface CleanupExpiredPendingAttachmentsResult {
+  checked: number;
+  cleaned: number;
+  r2Deleted: number;
+  r2Failed: number;
+}
+
+/**
+ * Marks abandoned `pending` attachments older than the presign expiry window as `'failed'`
+ * (and soft-deleted) and deletes any unconfirmed R2 objects safely.
+ */
+export async function cleanupExpiredPendingAttachments(
+  options: CleanupExpiredPendingAttachmentsOptions,
+): Promise<CleanupExpiredPendingAttachmentsResult> {
+  const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
+  const expiryMs = options.expiryMs ?? PRESIGN_EXPIRY_MS;
+  const limit = Math.max(
+    1,
+    Math.min(500, Math.trunc(options.limit ?? DEFAULT_PENDING_CLEANUP_LIMIT)),
+  );
+  const cutoffIso = new Date(now.getTime() - expiryMs).toISOString();
+
+  const expiredResult = await options.d1
+    .prepare(
+      `SELECT id, r2_key
+       FROM note_attachments
+       WHERE deleted_at IS NULL
+         AND upload_status = 'pending'
+         AND created_at <= ?
+       ORDER BY created_at ASC
+       LIMIT ?`,
+    )
+    .bind(cutoffIso, limit)
+    .all<{ id: string; r2_key: string }>();
+
+  const expiredRows = expiredResult.results;
+  if (expiredRows.length === 0) {
+    return { checked: 0, cleaned: 0, r2Deleted: 0, r2Failed: 0 };
+  }
+
+  // Atomically guard the transition on `upload_status = 'pending' AND deleted_at IS NULL` so an
+  // attachment uploaded concurrently between SELECT and UPDATE is never invalidated or removed.
+  const r2KeysToDelete: string[] = [];
+  for (const idChunk of chunkArray(expiredRows.map((row) => row.id))) {
+    const placeholders = idChunk.map(() => '?').join(', ');
+    const updateResult = await options.d1
+      .prepare(
+        `UPDATE note_attachments
+         SET upload_status = 'failed',
+             deleted_at = ?,
+             updated_at = ?
+         WHERE id IN (${placeholders})
+           AND deleted_at IS NULL
+           AND upload_status = 'pending'
+         RETURNING id, r2_key`,
+      )
+      .bind(nowIso, nowIso, ...idChunk)
+      .all<{ id: string; r2_key: string }>();
+
+    for (const updated of updateResult.results) {
+      r2KeysToDelete.push(updated.r2_key);
+    }
+  }
+
+  let r2Deleted = 0;
+  let r2Failed = 0;
+  if (options.mediaBucket && r2KeysToDelete.length > 0) {
+    for (const keyChunk of chunkArray(r2KeysToDelete, 1000)) {
+      try {
+        await options.mediaBucket.delete(keyChunk);
+        r2Deleted += keyChunk.length;
+      } catch {
+        r2Failed += keyChunk.length;
+      }
+    }
+  }
+
+  return {
+    checked: expiredRows.length,
+    cleaned: r2KeysToDelete.length,
+    r2Deleted,
+    r2Failed,
+  };
 }
 
 export function createAttachmentsService(deps: AttachmentsServiceDeps): AttachmentsService {

@@ -12,6 +12,8 @@ import {
   CalendarWorkspace,
   type CalendarWorkspaceProps,
   type WorkspaceCalendarEvent,
+  buildEventIsoWindow,
+  mapApiEventToWorkspaceEvent,
   readStoredWorkspaceEvents,
   resolveTaskDueDateIso,
   toLocalDateIso,
@@ -31,6 +33,7 @@ import {
   resetWebClients,
 } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
+import { readOfflineEntityQueue } from '../src/lib/offline-entity-queue';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 
@@ -1358,8 +1361,8 @@ describe('CalendarWorkspace', () => {
         clientY: 570,
       });
 
+      const preview = await screen.findByTestId('calendar-drag-preview');
       expect(eventBtn).toHaveAttribute('data-dragging', 'true');
-      const preview = screen.getByTestId('calendar-drag-preview');
       expect(preview.closest('.cedar-cal-day-col')).toHaveAttribute(
         'data-date',
         FIXED_TOMORROW_ISO,
@@ -1372,7 +1375,9 @@ describe('CalendarWorkspace', () => {
         clientX: 400,
         clientY: 500 + 13 * 56,
       });
-      expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('23:00 – 24:00');
+      await waitFor(() => {
+        expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('23:00 – 24:00');
+      });
 
       // Move back to Thu 11:15 – 12:15 and commit drop
       dispatchPointer(window, 'pointermove', {
@@ -1466,7 +1471,7 @@ describe('CalendarWorkspace', () => {
           clientX: 300,
           clientY: 400,
         });
-        expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('10:00 – 10:15');
+        expect(await screen.findByTestId('calendar-drag-badge')).toHaveTextContent('10:00 – 10:15');
 
         dispatchPointer(window, 'pointerup', {
           pointerType: 'mouse',
@@ -1510,7 +1515,7 @@ describe('CalendarWorkspace', () => {
           clientX: 400,
           clientY: 2056,
         });
-        expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('00:00 – 22:45');
+        expect(await screen.findByTestId('calendar-drag-badge')).toHaveTextContent('00:00 – 22:45');
 
         dispatchPointer(window, 'pointerup', {
           pointerType: 'mouse',
@@ -1561,7 +1566,7 @@ describe('CalendarWorkspace', () => {
         clientX: 300,
         clientY: 556,
       });
-      expect(screen.getByTestId('calendar-drag-badge')).toHaveTextContent('11:00 – 12:00');
+      expect(await screen.findByTestId('calendar-drag-badge')).toHaveTextContent('11:00 – 12:00');
 
       // Escape cancels drag cleanly and preserves the open Edit Dock
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -1625,5 +1630,598 @@ describe('CalendarWorkspace', () => {
       expect(stored?.startMinute).toBe(0);
       expect(stored?.durationMinutes).toBe(60);
     });
+
+    it('caches columnsRect at pointerdown (refreshing on resize) and coalesces pointermove bursts via rAF', async () => {
+      writeStoredWorkspaceEvents('local', [
+        {
+          id: 'evt-drag-perf',
+          title: 'Sprint planning',
+          dateIso: FIXED_TODAY_ISO,
+          startHour: 10,
+          startMinute: 0,
+          durationMinutes: 60,
+          colorTone: 'accent',
+          createdAt: '2026-12-09T08:00:00.000Z',
+          updatedAt: '2026-12-09T08:00:00.000Z',
+        },
+      ]);
+
+      const { container } = await renderCalendarWorkspace();
+      mockWeekGridGeometry(container);
+
+      const columnsEl = container.querySelector<HTMLElement>('.cedar-cal-columns');
+      expect(columnsEl).not.toBeNull();
+      const columnsRectSpy = vi.spyOn(columnsEl as HTMLElement, 'getBoundingClientRect');
+      columnsRectSpy.mockClear();
+
+      const eventBtn = screen.getByRole('button', { name: /Sprint planning/ });
+
+      dispatchPointer(eventBtn, 'pointerdown', {
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 500,
+      });
+      expect(columnsRectSpy).toHaveBeenCalledTimes(1);
+
+      // Burst of 5 pointermove events in a single frame must NOT call getBoundingClientRect again
+      for (let i = 1; i <= 5; i += 1) {
+        dispatchPointer(window, 'pointermove', {
+          pointerType: 'mouse',
+          clientX: 360 + i * 10,
+          clientY: 500 + i * 14,
+        });
+      }
+      expect(columnsRectSpy).toHaveBeenCalledTimes(1);
+
+      expect(await screen.findByTestId('calendar-drag-badge')).toHaveTextContent('11:15 – 12:15');
+      expect(columnsRectSpy).toHaveBeenCalledTimes(1);
+
+      // Window resize refreshes the cached columnsRect
+      fireEvent(window, new Event('resize'));
+      expect(columnsRectSpy).toHaveBeenCalledTimes(2);
+
+      dispatchPointer(window, 'pointerup', {
+        pointerType: 'mouse',
+        clientX: 410,
+        clientY: 570,
+      });
+
+      const updated = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-drag-perf');
+      expect(updated?.dateIso).toBe(FIXED_TOMORROW_ISO);
+      expect(updated?.startHour).toBe(11);
+      expect(updated?.startMinute).toBe(15);
+    });
+  });
+
+  it('persists reminderMinutesBefore and recurrenceRule (including custom RRULE preservation) in dock and API payloads', async () => {
+    const createBodies: Record<string, unknown>[] = [];
+    const updateBodies: Record<string, unknown>[] = [];
+
+    await renderCalendarWorkspace({
+      authenticated: true,
+      fetchOverride: async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/api/auth/get-session')) {
+          return jsonResponse({
+            session: {
+              id: 'sess-cal-rem',
+              userId: SAMPLE_USER.id,
+              expiresAt: '2026-12-20T00:00:00.000Z',
+            },
+            user: SAMPLE_USER,
+          });
+        }
+        if (url.includes('/v1/calendar/connections')) {
+          return jsonResponse({ connections: [], googleConfigured: false });
+        }
+        if (url.includes('/v1/calendar/events') && method === 'GET') {
+          return jsonResponse({
+            events: [
+              {
+                id: 'evt-custom-rrule',
+                userId: SAMPLE_USER.id,
+                title: 'Aniversario anual',
+                description: null,
+                startAt: new Date(2026, 11, 9, 13, 0, 0).toISOString(),
+                endAt: new Date(2026, 11, 9, 14, 0, 0).toISOString(),
+                allDay: false,
+                timezone: 'UTC',
+                location: null,
+                status: 'confirmed',
+                syncStatus: 'local_only',
+                providerId: null,
+                externalCalendarId: null,
+                externalEventId: null,
+                externalEtag: null,
+                recurrenceRule: 'RRULE:FREQ=YEARLY;INTERVAL=2',
+                sourceNoteId: null,
+                sourceQuote: null,
+                reminderMinutesBefore: 10,
+                version: 1,
+                syncSeq: 1,
+                createdAt: '2026-12-09T08:00:00.000Z',
+                updatedAt: '2026-12-09T08:00:00.000Z',
+                deletedAt: null,
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          });
+        }
+        if (url.includes('/v1/calendar/events') && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          createBodies.push(body);
+          return jsonResponse(
+            {
+              id: String(body.id ?? 'srv-evt-rem-1'),
+              userId: SAMPLE_USER.id,
+              title: String(body.title ?? ''),
+              description: (body.description as string | null) ?? null,
+              startAt: String(body.startAt),
+              endAt: String(body.endAt),
+              allDay: Boolean(body.allDay),
+              timezone: String(body.timezone ?? 'UTC'),
+              location: (body.location as string | null) ?? null,
+              status: 'confirmed',
+              syncStatus: 'local_only',
+              providerId: null,
+              externalCalendarId: null,
+              externalEventId: null,
+              externalEtag: null,
+              recurrenceRule: (body.recurrenceRule as string | null) ?? null,
+              sourceNoteId: (body.sourceNoteId as string | null) ?? null,
+              sourceQuote: (body.sourceQuote as string | null) ?? null,
+              reminderMinutesBefore: (body.reminderMinutesBefore as number | null) ?? null,
+              version: 1,
+              syncSeq: 2,
+              createdAt: '2026-12-09T10:00:00.000Z',
+              updatedAt: '2026-12-09T10:00:00.000Z',
+              deletedAt: null,
+            },
+            201,
+          );
+        }
+        if (url.includes('/v1/calendar/events/') && method === 'PATCH') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          updateBodies.push(body);
+          return jsonResponse({
+            id: 'evt-custom-rrule',
+            userId: SAMPLE_USER.id,
+            title: String(body.title ?? 'Aniversario anual'),
+            description: null,
+            startAt: String(body.startAt ?? new Date(2026, 11, 9, 13, 0, 0).toISOString()),
+            endAt: String(body.endAt ?? new Date(2026, 11, 9, 14, 0, 0).toISOString()),
+            allDay: false,
+            timezone: 'UTC',
+            location: null,
+            status: 'confirmed',
+            syncStatus: 'local_only',
+            providerId: null,
+            externalCalendarId: null,
+            externalEventId: null,
+            externalEtag: null,
+            recurrenceRule:
+              body.recurrenceRule !== undefined
+                ? (body.recurrenceRule as string | null)
+                : 'RRULE:FREQ=YEARLY;INTERVAL=2',
+            sourceNoteId: null,
+            sourceQuote: null,
+            reminderMinutesBefore:
+              body.reminderMinutesBefore !== undefined
+                ? (body.reminderMinutesBefore as number | null)
+                : 10,
+            version: 2,
+            syncSeq: 3,
+            createdAt: '2026-12-09T08:00:00.000Z',
+            updatedAt: '2026-12-09T10:05:00.000Z',
+            deletedAt: null,
+          });
+        }
+        if (url.includes('/v1/tasks')) {
+          return jsonResponse({ tasks: [], nextCursor: null, hasMore: false });
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+
+    // 1. Existing event with custom RRULE & custom reminder displays them without clobbering on save
+    const customEventBtn = await screen.findByRole('button', { name: /Aniversario anual/ });
+    fireEvent.click(customEventBtn);
+    const editDock = await screen.findByTestId('calendar-event-dock');
+    expect(within(editDock).getByLabelText('Recordatorio')).toHaveValue('10');
+    expect(within(editDock).getByLabelText('Repetición')).toHaveValue(
+      'RRULE:FREQ=YEARLY;INTERVAL=2',
+    );
+    fireEvent.change(within(editDock).getByLabelText('Título'), {
+      target: { value: 'Aniversario bienal' },
+    });
+    fireEvent.click(within(editDock).getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => {
+      expect(updateBodies).toHaveLength(1);
+      expect(updateBodies[0]?.recurrenceRule).toBe('RRULE:FREQ=YEARLY;INTERVAL=2');
+      expect(updateBodies[0]?.reminderMinutesBefore).toBe(10);
+    });
+
+    // 2. Create a new event with 15 min reminder + Weekdays recurrence
+    fireEvent.click(screen.getByTestId(`calendar-slot-${FIXED_TODAY_ISO}-15`));
+    const createDock = await screen.findByTestId('calendar-event-dock');
+    fireEvent.change(within(createDock).getByLabelText('Título'), {
+      target: { value: 'Revisión diaria' },
+    });
+    fireEvent.change(within(createDock).getByLabelText('Recordatorio'), {
+      target: { value: '15' },
+    });
+    fireEvent.change(within(createDock).getByLabelText('Repetición'), {
+      target: { value: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' },
+    });
+    fireEvent.click(within(createDock).getByRole('button', { name: 'Crear' }));
+
+    await waitFor(() => {
+      expect(createBodies).toHaveLength(1);
+      expect(createBodies[0]?.reminderMinutesBefore).toBe(15);
+      expect(createBodies[0]?.recurrenceRule).toBe('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+    });
+
+    const stored = readStoredWorkspaceEvents(SAMPLE_USER.id).find(
+      (item) => item.title === 'Revisión diaria',
+    );
+    expect(stored?.reminderMinutesBefore).toBe(15);
+    expect(stored?.recurrenceRule).toBe('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+  });
+
+  it('displays quiet monochrome source-note link & excerpt in CalendarEventDock and navigates to /notes?note=<id>', async () => {
+    writeStoredWorkspaceEvents('local', [
+      {
+        id: 'evt-from-note',
+        title: 'Demo de lanzamiento',
+        dateIso: FIXED_TODAY_ISO,
+        startHour: 11,
+        startMinute: 0,
+        durationMinutes: 60,
+        colorTone: 'accent',
+        sourceNoteId: 'note-origin-42',
+        sourceQuote: 'Confirmar demo de lanzamiento el miércoles a las 11',
+        createdAt: '2026-12-09T08:00:00.000Z',
+        updatedAt: '2026-12-09T08:00:00.000Z',
+      },
+    ]);
+
+    await renderCalendarWorkspace({ initialUrl: '/calendar' });
+
+    fireEvent.click(screen.getByRole('button', { name: /Demo de lanzamiento/ }));
+    const dock = await screen.findByTestId('calendar-event-dock');
+
+    const sourceBlock = within(dock).getByTestId('calendar-event-source-note');
+    expect(sourceBlock).toHaveTextContent('Confirmar demo de lanzamiento el miércoles a las 11');
+
+    const sourceLink = within(sourceBlock).getByRole('link', { name: 'Ver nota de origen' });
+    expect(sourceLink).toHaveAttribute('href', '/notes?note=note-origin-42');
+
+    fireEvent.click(sourceLink);
+    expect(screen.getByTestId('router-route')).toHaveTextContent('/notes');
+    expect(screen.getByTestId('router-search')).toHaveTextContent('?note=note-origin-42');
+  });
+
+  it('supports keyboard Alt+Arrow nudge and Shift+Arrow resize with Undo, live announcements, and <= 1365m all-day guard', async () => {
+    writeStoredWorkspaceEvents('local', [
+      {
+        id: 'evt-kb-1',
+        title: 'Bloque de enfoque',
+        dateIso: FIXED_TODAY_ISO,
+        startHour: 10,
+        startMinute: 0,
+        durationMinutes: 60,
+        colorTone: 'accent',
+        createdAt: '2026-12-09T08:00:00.000Z',
+        updatedAt: '2026-12-09T08:00:00.000Z',
+      },
+      {
+        id: 'evt-kb-max',
+        title: 'Guardia extensa',
+        dateIso: FIXED_TODAY_ISO,
+        startHour: 0,
+        startMinute: 0,
+        durationMinutes: 1365,
+        colorTone: 'warning',
+        createdAt: '2026-12-09T08:05:00.000Z',
+        updatedAt: '2026-12-09T08:05:00.000Z',
+      },
+    ]);
+
+    await renderCalendarWorkspace();
+
+    const focusBlock = screen.getByRole('button', { name: /Bloque de enfoque/ });
+    focusBlock.focus();
+
+    // Alt+ArrowDown -> +15m (10:00 -> 10:15)
+    fireEvent.keyDown(focusBlock, { key: 'ArrowDown', altKey: true });
+    let stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.startHour).toBe(10);
+    expect(stored?.startMinute).toBe(15);
+    expect(screen.getByTestId('calendar-drag-live-region')).toHaveTextContent(/10:15 – 11:15/);
+    expect(screen.getByText('Evento reprogramado')).toBeInTheDocument();
+
+    // Alt+ArrowUp -> -15m (10:15 -> 10:00)
+    fireEvent.keyDown(screen.getByRole('button', { name: /Bloque de enfoque/ }), {
+      key: 'ArrowUp',
+      altKey: true,
+    });
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.startHour).toBe(10);
+    expect(stored?.startMinute).toBe(0);
+
+    // Alt+ArrowRight -> +1 day (Dec 9 -> Dec 10) preserving time & duration
+    fireEvent.keyDown(screen.getByRole('button', { name: /Bloque de enfoque/ }), {
+      key: 'ArrowRight',
+      altKey: true,
+    });
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.dateIso).toBe(FIXED_TOMORROW_ISO);
+    expect(stored?.startHour).toBe(10);
+    expect(stored?.startMinute).toBe(0);
+    expect(stored?.durationMinutes).toBe(60);
+
+    // Alt+ArrowLeft -> -1 day (Dec 10 -> Dec 9)
+    fireEvent.keyDown(screen.getByRole('button', { name: /Bloque de enfoque/ }), {
+      key: 'ArrowLeft',
+      altKey: true,
+    });
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.dateIso).toBe(FIXED_TODAY_ISO);
+
+    // Shift+ArrowDown -> extend duration +15m (60 -> 75m)
+    fireEvent.keyDown(screen.getByRole('button', { name: /Bloque de enfoque/ }), {
+      key: 'ArrowDown',
+      shiftKey: true,
+    });
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.durationMinutes).toBe(75);
+    expect(screen.getByTestId('calendar-drag-live-region')).toHaveTextContent(/10:00 – 11:15/);
+    expect(screen.getByText('Duración actualizada')).toBeInTheDocument();
+
+    // Undo restores 60m duration
+    const undoButtons = screen.getAllByRole('button', { name: 'Deshacer' });
+    fireEvent.click(undoButtons[undoButtons.length - 1] as HTMLButtonElement);
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.durationMinutes).toBe(60);
+
+    // Shift+ArrowUp -> shrink duration -15m (60 -> 45m)
+    fireEvent.keyDown(screen.getByRole('button', { name: /Bloque de enfoque/ }), {
+      key: 'ArrowUp',
+      shiftKey: true,
+    });
+    stored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-1');
+    expect(stored?.durationMinutes).toBe(45);
+
+    // Shift+ArrowDown on 00:00 event already at 1365m MUST stay <= 1365m and never flip allDay
+    const maxBlock = screen.getByRole('button', { name: /Guardia extensa/ });
+    maxBlock.focus();
+    fireEvent.keyDown(maxBlock, { key: 'ArrowDown', shiftKey: true });
+    const maxStored = readStoredWorkspaceEvents('local').find((e) => e.id === 'evt-kb-max');
+    expect(maxStored?.durationMinutes).toBe(1365);
+    expect(maxStored?.allDay).toBeFalsy();
+    expect(screen.queryByTestId('calendar-allday-strip')).not.toBeInTheDocument();
+  });
+
+  it('shows the Overdue strip in Week view and supports inline task completion toggle without opening the dock', async () => {
+    const tasks: WorkspaceTaskItem[] = [
+      {
+        id: 'task-week-overdue',
+        noteId: null,
+        title: 'Cerrar factura vencida',
+        status: 'pending',
+        dueLabel: 'Ayer',
+        dueTime: null,
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-07T08:00:00.000Z',
+        updatedAt: '2026-12-07T08:00:00.000Z',
+      },
+      {
+        id: 'task-grid-inline',
+        noteId: null,
+        title: 'Revisar PR de calendario',
+        status: 'pending',
+        dueLabel: 'Hoy',
+        dueTime: '11:00',
+        archived: false,
+        subtasks: [],
+        createdAt: '2026-12-09T08:00:00.000Z',
+        updatedAt: '2026-12-09T08:00:00.000Z',
+      },
+    ];
+    writeStoredWorkspaceTasks('local', tasks);
+
+    await renderCalendarWorkspace({ props: { initialView: 'week' } });
+
+    expect(screen.getByTestId('calendar-surface')).toHaveAttribute('data-view', 'week');
+
+    // Overdue strip renders directly in Week view
+    const overdueStrip = screen.getByTestId('calendar-overdue-strip');
+    expect(within(overdueStrip).getByText('Cerrar factura vencida')).toBeInTheDocument();
+
+    // Inline completion checkbox toggles task done without opening the dock
+    const toggle = screen.getByTestId('calendar-task-toggle-task-grid-inline');
+    expect(toggle).toHaveAttribute('type', 'checkbox');
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toBeChecked();
+    expect(screen.getByRole('button', { name: /Revisar PR de calendario/ })).toHaveAttribute(
+      'data-done',
+      'true',
+    );
+    expect(screen.getByTestId('calendar-route')).not.toHaveAttribute('data-dock-open');
+    expect(
+      readStoredWorkspaceTasks('local').find((item) => item.id === 'task-grid-inline')?.status,
+    ).toBe('done');
+  });
+
+  it('serializes and round-trips all-day events at canonical UTC midnight with zero 1-day shift and supports lazy month jump popover', async () => {
+    const windowSpec = buildEventIsoWindow('2026-12-31', 0, 0, 1440, true);
+    expect(windowSpec).toEqual({
+      startAt: '2026-12-31T00:00:00.000Z',
+      endAt: '2027-01-01T00:00:00.000Z',
+      timezone: 'UTC',
+    });
+
+    // Round-trip both canonical UTC timezone AND non-UTC calendar timezone (e.g., Google Calendar sync)
+    for (const tz of ['UTC', 'America/Mexico_City', 'Asia/Tokyo']) {
+      const mapped = mapApiEventToWorkspaceEvent({
+        id: `evt-allday-${tz}`,
+        userId: SAMPLE_USER.id,
+        title: 'Año Nuevo',
+        description: 'Feriado',
+        startAt: '2026-12-31T00:00:00.000Z',
+        endAt: '2027-01-01T00:00:00.000Z',
+        allDay: true,
+        timezone: tz,
+        location: null,
+        status: 'confirmed',
+        syncStatus: 'synced',
+        providerId: 'google',
+        externalCalendarId: 'primary',
+        externalEventId: 'g-evt-1',
+        externalEtag: null,
+        recurrenceRule: 'RRULE:FREQ=YEARLY',
+        sourceNoteId: 'note-99',
+        sourceQuote: 'Feriado del 31 de diciembre',
+        reminderMinutesBefore: 1440,
+        version: 1,
+        syncSeq: 1,
+        createdAt: '2026-12-09T08:00:00.000Z',
+        updatedAt: '2026-12-09T08:00:00.000Z',
+        deletedAt: null,
+      });
+
+      expect(mapped).toMatchObject({
+        dateIso: '2026-12-31',
+        allDay: true,
+        startHour: 0,
+        startMinute: 0,
+        durationMinutes: 1440,
+        reminderMinutesBefore: 1440,
+        recurrenceRule: 'RRULE:FREQ=YEARLY',
+        sourceNoteId: 'note-99',
+        sourceQuote: 'Feriado del 31 de diciembre',
+      });
+    }
+
+    // Lazy month-jump Popover mounts cleanly on click and jumps calendar anchor
+    await renderCalendarWorkspace();
+    const periodBtn = screen.getByTestId('calendar-period-label');
+    fireEvent.click(periodBtn);
+
+    const daysGrid = await screen.findByTestId('calendar-days-grid');
+    const targetDay = daysGrid.querySelector<HTMLButtonElement>('button[data-date="2026-12-22"]');
+    expect(targetDay).not.toBeNull();
+    if (targetDay) {
+      fireEvent.click(targetDay);
+    }
+
+    expect(await screen.findByTestId('calendar-slot-2026-12-22-09')).toBeInTheDocument();
+  });
+
+  it('preserves reminder, recurrence, sourceNoteId, sourceQuote, and UTC-midnight all-day dates in offline queue entries', async () => {
+    const apiClient = createCedarApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/auth/get-session')) {
+          return jsonResponse({
+            session: {
+              id: 'sess-cal-off',
+              userId: SAMPLE_USER.id,
+              expiresAt: '2026-12-20T00:00:00.000Z',
+            },
+            user: SAMPLE_USER,
+          });
+        }
+        if (url.includes('/v1/calendar/events')) {
+          return jsonResponse({ events: [], nextCursor: null, hasMore: false });
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+    const syncEngine = createWebSyncEngine(apiClient, new InMemorySyncStorage());
+
+    let hookRef: ReturnType<typeof useWorkspaceEvents> | null = null;
+    function OfflineEventsProbe(): ReactNode {
+      const auth = useOptionalAuth();
+      const uid = auth?.user?.id ?? 'local';
+      const hook = useWorkspaceEvents(uid);
+      hookRef = hook;
+      return <span data-testid="offline-events-count">{hook.events.length}</span>;
+    }
+
+    render(
+      <ClientsProvider apiClient={apiClient} syncEngine={syncEngine}>
+        <AuthProvider syncWebSocket={false}>
+          <OfflineEventsProbe />
+        </AuthProvider>
+      </ClientsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(hookRef).not.toBeNull();
+    });
+    await new Promise((resolve) => window.setTimeout(resolve, 25));
+
+    const onlineSpy = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      let created: WorkspaceCalendarEvent | null = null;
+      act(() => {
+        created =
+          hookRef?.addEvent({
+            title: 'Entrega offline todo el día',
+            dateIso: '2026-12-20',
+            startHour: 0,
+            allDay: true,
+            reminderMinutesBefore: 30,
+            recurrenceRule: 'RRULE:FREQ=WEEKLY',
+            sourceNoteId: 'note-off-1',
+            sourceQuote: 'Enviar paquete el 20 de diciembre',
+          }) ?? null;
+      });
+      expect(created).not.toBeNull();
+
+      act(() => {
+        if (created) {
+          hookRef?.updateEvent(created.id, {
+            reminderMinutesBefore: 60,
+            recurrenceRule: 'RRULE:FREQ=MONTHLY',
+          });
+        }
+      });
+
+      const queue = readOfflineEntityQueue(SAMPLE_USER.id).filter(
+        (entry) => entry.domain === 'event',
+      );
+      const createEntry = queue.find((entry) => entry.op === 'create');
+      const updateEntry = queue.find((entry) => entry.op === 'update');
+
+      expect(createEntry && createEntry.op === 'create' ? createEntry.payload : null).toMatchObject(
+        {
+          startAt: '2026-12-20T00:00:00.000Z',
+          endAt: '2026-12-21T00:00:00.000Z',
+          allDay: true,
+          timezone: 'UTC',
+          reminderMinutesBefore: 30,
+          recurrenceRule: 'RRULE:FREQ=WEEKLY',
+          sourceNoteId: 'note-off-1',
+          sourceQuote: 'Enviar paquete el 20 de diciembre',
+        },
+      );
+      expect(updateEntry && updateEntry.op === 'update' ? updateEntry.patch : null).toMatchObject({
+        reminderMinutesBefore: 60,
+        recurrenceRule: 'RRULE:FREQ=MONTHLY',
+      });
+    } finally {
+      onlineSpy.mockRestore();
+    }
   });
 });

@@ -18,7 +18,7 @@ import { readStoredWorkspaceTasks } from '../src/features/notes/useWorkspaceTask
 import { AuthProvider } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
-import { RouterProvider } from '../src/lib/router';
+import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider } from '../src/lib/theme';
 
 const FIXED_NOW = new Date('2026-12-07T09:00:00.000Z');
@@ -255,7 +255,10 @@ describe('Live AI note-to-task workflow (all 4 phases)', () => {
 
     await waitFor(() => {
       expect(
-        within(tasksPanel).getByRole('button', { name: /^revisar facturación$/i }),
+        within(tasksPanel).getByRole('button', {
+          name: /^revisar facturación$/i,
+          hidden: true,
+        }),
       ).toBeInTheDocument();
     });
 
@@ -268,14 +271,20 @@ describe('Live AI note-to-task workflow (all 4 phases)', () => {
     const confirmBar = await within(agentPanel).findByTestId('agent-confirm-bar');
     expect(confirmBar).toHaveTextContent('¿Confirmas la acción propuesta?');
     expect(
-      within(tasksPanel).getByRole('button', { name: /^revisar facturación$/i }),
+      within(tasksPanel).getByRole('button', {
+        name: /^revisar facturación$/i,
+        hidden: true,
+      }),
     ).toBeInTheDocument();
 
     // Confirm deletion -> deletes the task
     fireEvent.click(within(confirmBar).getByRole('button', { name: 'Confirmar' }));
     await waitFor(() => {
       expect(
-        within(tasksPanel).queryByRole('button', { name: /^revisar facturación$/i }),
+        within(tasksPanel).queryByRole('button', {
+          name: /^revisar facturación$/i,
+          hidden: true,
+        }),
       ).not.toBeInTheDocument();
     });
   });
@@ -355,5 +364,85 @@ describe('Live AI note-to-task workflow (all 4 phases)', () => {
     const modeSwitch = screen.getByTestId('ai-sync-mode-switch');
     fireEvent.click(within(modeSwitch).getByRole('button', { name: 'Revisar' }));
     expect(onModeChange).toHaveBeenCalledWith('review');
+  });
+
+  it('writes back accepted AI tags to activeNote.tagSlugs (deduplicated) and navigates on event and in_mind source-quote Ctrl+click', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeNote({
+        id: 'note-tags-quotes',
+        tagSlugs: ['equipo'],
+        body: [
+          '# Plan trimestral',
+          '- Enviar presupuesto al cliente hoy a las 15:00 #finanzas #equipo',
+          '- Reunión de diseño mañana a las 10:00 en Sala Norte',
+          '- En mente: explorar nueva tipografía editorial',
+        ].join('\n'),
+      }),
+    );
+
+    function LocationProbe(): React.ReactNode {
+      const router = useRouter();
+      return (
+        <span data-testid="router-location">
+          {router.pathname}
+          {router.search}
+        </span>
+      );
+    }
+
+    renderWithProviders(
+      <>
+        <NotesWorkspace defaultAiEnabled defaultAiSyncMode="review" />
+        <LocationProbe />
+      </>,
+      storage,
+    );
+
+    // Wait for proposal tray in review mode and accept all proposals
+    const tray = await screen.findByTestId('ai-proposal-tray');
+    fireEvent.click(within(tray).getByRole('button', { name: 'Aceptar todo' }));
+
+    // AI tags written back and deduplicated alongside existing 'equipo' tag
+    await waitFor(() => {
+      expect(screen.getByTestId('note-tag-chip-equipo')).toBeInTheDocument();
+      expect(screen.getByTestId('note-tag-chip-finanzas')).toBeInTheDocument();
+      expect(screen.getAllByTestId('note-tag-chip-equipo')).toHaveLength(1);
+    });
+
+    // Wait for inline source-quote decorations for event & in_mind
+    const richEditor = screen.getByTestId('note-rich-editor');
+    await waitFor(() => {
+      expect(
+        richEditor.querySelector('.cedar-source-quote[data-linked-kind="event"]'),
+      ).not.toBeNull();
+      expect(
+        richEditor.querySelector('.cedar-source-quote[data-linked-kind="in_mind"]'),
+      ).not.toBeNull();
+    });
+
+    // Ctrl+click event quote navigates to /calendar?event=<id>
+    const eventSpan = richEditor.querySelector(
+      '.cedar-source-quote[data-linked-kind="event"]',
+    ) as HTMLElement;
+    const eventId = eventSpan.getAttribute('data-linked-id');
+    expect(eventId).toBeTruthy();
+    fireEvent.click(eventSpan, { ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('router-location')).toHaveTextContent(`/calendar?event=${eventId}`);
+    });
+
+    // Ctrl+click in_mind quote navigates to /tasks?view=in_mind&nudge=<id>
+    const inMindSpan = richEditor.querySelector(
+      '.cedar-source-quote[data-linked-kind="in_mind"]',
+    ) as HTMLElement;
+    const inMindId = inMindSpan.getAttribute('data-linked-id');
+    expect(inMindId).toBeTruthy();
+    fireEvent.click(inMindSpan, { ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('router-location')).toHaveTextContent(
+        `/tasks?view=in_mind&nudge=${inMindId}`,
+      );
+    });
   });
 });

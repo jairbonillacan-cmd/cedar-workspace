@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import { HUB_SESSION_EXPIRES_AT_HEADER } from '../src/lib/sync-hint';
+import { createSearchService } from '../src/modules/search';
 import { createSyncRoutes, createSyncService } from '../src/modules/sync';
 
 vi.mock('cloudflare:workers', () => {
@@ -2015,5 +2016,489 @@ describe('Cedar Sync Service, Routes, and UserHubDO', () => {
     await harness.hub.alarm();
     expect(expiredAlarmSocket.closedWith).toEqual({ code: 4401, reason: 'Session expired' });
     expect(liveHintSocket.closedWith).toBeNull();
+  });
+
+  it('reclaims storage quota, soft-deletes attachments, and schedules R2 deletion via waitUntil on sync note delete', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-r2', 'r2sync@cedar.local', 'R2 Sync');
+
+    const nowIso = '2026-12-08T10:00:00.000Z';
+    const periodYm = currentUtcPeriodYm(new Date(nowIso));
+
+    await d1
+      .prepare(
+        `INSERT INTO notes (id, user_id, title, body, version, sync_seq, created_at, updated_at)
+         VALUES ('note-r2', 'user-r2', 'Con adjuntos', 'Texto', 1, 1, ?, ?)`,
+      )
+      .bind(nowIso, nowIso)
+      .run();
+
+    await d1
+      .prepare(
+        `INSERT INTO credit_balances (
+           user_id, period_ym, monthly_allowance, monthly_used, topup_balance, storage_bytes_used, updated_at
+         ) VALUES ('user-r2', ?, 100, 0, 0, 10000, ?)`,
+      )
+      .bind(periodYm, nowIso)
+      .run();
+
+    // Seed uploaded (4000B), processed (3000B), and pending (5000B — must NOT decrement storage_bytes_used)
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key, upload_status, created_at, updated_at
+         ) VALUES
+         ('att-u', 'note-r2', 'user-r2', 'image', 'image/png', 'a.png', 4000, 'users/user-r2/notes/note-r2/a.png', 'uploaded', ?, ?),
+         ('att-p', 'note-r2', 'user-r2', 'pdf', 'application/pdf', 'b.pdf', 3000, 'users/user-r2/notes/note-r2/b.pdf', 'processed', ?, ?),
+         ('att-pend', 'note-r2', 'user-r2', 'audio', 'audio/webm', 'c.webm', 5000, 'users/user-r2/notes/note-r2/c.webm', 'pending', ?, ?)`,
+      )
+      .bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso)
+      .run();
+
+    const deletedKeyBatches: string[][] = [];
+    const mediaBucket = {
+      delete: vi.fn(async (keys: string | string[]) => {
+        deletedKeyBatches.push(Array.isArray(keys) ? keys : [keys]);
+      }),
+    } as unknown as R2Bucket;
+
+    const app = createMountedSyncApp('user-r2');
+    const hub = createMockUserHubBinding();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    const env = {
+      DB: d1,
+      MEDIA_BUCKET: mediaBucket,
+      USER_HUB: hub.binding,
+    } as unknown as AppEnv;
+
+    const delRes = await app.fetch(
+      new Request('http://localhost/v1/sync/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mutations: [
+            {
+              mutationId: 'mut-del-r2-note',
+              entityType: 'note',
+              entityId: 'note-r2',
+              op: 'delete',
+              clientUpdatedAt: nowIso,
+            },
+          ],
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(delRes.status).toBe(200);
+    const delPayload = SyncPushResponseSchema.parse(await delRes.json());
+    expect(delPayload.results[0]?.status).toBe('applied');
+
+    await Promise.all(waitUntilPromises);
+
+    // Storage reclaimed strictly by uploaded + processed (4000 + 3000 = 7000 -> 10000 - 7000 = 3000)
+    const balanceRow = await d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ? AND period_ym = ?')
+      .bind('user-r2', periodYm)
+      .first<{ storage_bytes_used: number }>();
+    expect(balanceRow?.storage_bytes_used).toBe(3000);
+
+    // All 3 attachments soft-deleted in D1
+    const activeCount = await d1
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM note_attachments WHERE note_id = ? AND deleted_at IS NULL',
+      )
+      .bind('note-r2')
+      .first<{ cnt: number }>();
+    expect(activeCount?.cnt).toBe(0);
+
+    // All 3 R2 keys scheduled for deletion via waitUntil
+    expect(deletedKeyBatches).toHaveLength(1);
+    expect(deletedKeyBatches[0]?.sort()).toEqual([
+      'users/user-r2/notes/note-r2/a.png',
+      'users/user-r2/notes/note-r2/b.pdf',
+      'users/user-r2/notes/note-r2/c.webm',
+    ]);
+
+    // Duplicate retry of the same mutationId must NOT re-delete R2 or double-decrement quota
+    deletedKeyBatches.length = 0;
+    const dupRes = await app.fetch(
+      new Request('http://localhost/v1/sync/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mutations: [
+            {
+              mutationId: 'mut-del-r2-note',
+              entityType: 'note',
+              entityId: 'note-r2',
+              op: 'delete',
+              clientUpdatedAt: nowIso,
+            },
+          ],
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(dupRes.status).toBe(200);
+    expect(deletedKeyBatches).toHaveLength(0);
+    const balanceAfterDup = await d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ? AND period_ym = ?')
+      .bind('user-r2', periodYm)
+      .first<{ storage_bytes_used: number }>();
+    expect(balanceAfterDup?.storage_bytes_used).toBe(3000);
+
+    // Clamping >= 0 and safe error handling when R2 delete rejects
+    await d1
+      .prepare(
+        `INSERT INTO notes (id, user_id, title, body, version, sync_seq, created_at, updated_at)
+         VALUES ('note-r2-clamp', 'user-r2', 'Clamp', 'Body', 1, 2, ?, ?)`,
+      )
+      .bind(nowIso, nowIso)
+      .run();
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key, upload_status, created_at, updated_at
+         ) VALUES ('att-big', 'note-r2-clamp', 'user-r2', 'pdf', 'application/pdf', 'big.pdf', 99999, 'users/user-r2/notes/note-r2-clamp/big.pdf', 'uploaded', ?, ?)`,
+      )
+      .bind(nowIso, nowIso)
+      .run();
+
+    const failingBucket = {
+      delete: vi.fn(async () => {
+        throw new Error('R2 temporary outage');
+      }),
+    } as unknown as R2Bucket;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const clampService = createSyncService(d1, {
+      mediaBucket: failingBucket,
+      now: () => new Date(nowIso),
+    });
+    const clampResp = await clampService.pushMutations('user-r2', {
+      mutations: [
+        {
+          mutationId: 'mut-del-r2-clamp',
+          entityType: 'note',
+          entityId: 'note-r2-clamp',
+          op: 'delete',
+          clientUpdatedAt: nowIso,
+        },
+      ],
+    });
+    errorSpy.mockRestore();
+    expect(clampResp.results[0]?.status).toBe('applied');
+    const clampedBalance = await d1
+      .prepare('SELECT storage_bytes_used FROM credit_balances WHERE user_id = ? AND period_ym = ?')
+      .bind('user-r2', periodYm)
+      .first<{ storage_bytes_used: number }>();
+    expect(clampedBalance?.storage_bytes_used).toBe(0);
+  });
+
+  it('signals deleted: true and deletedAt on tombstone conflict_resolved results across all entity types', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-tomb-signal', 'tombsignal@cedar.local');
+
+    let currentIso = '2026-12-08T10:00:00.000Z';
+    const service = createSyncService(d1, { now: () => new Date(currentIso) });
+
+    await service.pushMutations('user-tomb-signal', {
+      mutations: [
+        {
+          mutationId: 'm-c-n',
+          entityType: 'note',
+          entityId: 'n-sig',
+          op: 'upsert',
+          payload: { title: 'Note', body: 'Initial' },
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-c-t',
+          entityType: 'task',
+          entityId: 't-sig',
+          op: 'upsert',
+          payload: { title: 'Task' },
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-c-s',
+          entityType: 'subtask',
+          entityId: 's-sig',
+          op: 'upsert',
+          payload: { taskId: 't-sig', title: 'Sub' },
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-c-e',
+          entityType: 'calendar_event',
+          entityId: 'e-sig',
+          op: 'upsert',
+          payload: {
+            title: 'Event',
+            startAt: '2026-12-09T10:00:00.000Z',
+            endAt: '2026-12-09T11:00:00.000Z',
+          },
+          clientUpdatedAt: currentIso,
+        },
+        {
+          mutationId: 'm-c-i',
+          entityType: 'in_mind',
+          entityId: 'i-sig',
+          op: 'upsert',
+          payload: { title: 'Idea' },
+          clientUpdatedAt: currentIso,
+        },
+      ],
+    });
+
+    const deletedIso = '2026-12-08T10:05:00.000Z';
+    currentIso = deletedIso;
+    await service.pushMutations('user-tomb-signal', {
+      mutations: [
+        {
+          mutationId: 'm-d-n',
+          entityType: 'note',
+          entityId: 'n-sig',
+          op: 'delete',
+          clientUpdatedAt: deletedIso,
+        },
+        {
+          mutationId: 'm-d-t',
+          entityType: 'task',
+          entityId: 't-sig',
+          op: 'delete',
+          clientUpdatedAt: deletedIso,
+        },
+        {
+          mutationId: 'm-d-e',
+          entityType: 'calendar_event',
+          entityId: 'e-sig',
+          op: 'delete',
+          clientUpdatedAt: deletedIso,
+        },
+        {
+          mutationId: 'm-d-i',
+          entityType: 'in_mind',
+          entityId: 'i-sig',
+          op: 'delete',
+          clientUpdatedAt: deletedIso,
+        },
+      ],
+    });
+
+    const staleResp = await service.pushMutations('user-tomb-signal', {
+      mutations: [
+        {
+          mutationId: 'm-z-n',
+          entityType: 'note',
+          entityId: 'n-sig',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { body: 'Stale edit' },
+          clientUpdatedAt: '2026-12-08T10:02:00.000Z',
+        },
+        {
+          mutationId: 'm-z-t',
+          entityType: 'task',
+          entityId: 't-sig',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { title: 'Stale task' },
+          clientUpdatedAt: '2026-12-08T10:02:00.000Z',
+        },
+        {
+          mutationId: 'm-z-s',
+          entityType: 'subtask',
+          entityId: 's-sig',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { title: 'Stale sub' },
+          clientUpdatedAt: '2026-12-08T10:02:00.000Z',
+        },
+        {
+          mutationId: 'm-z-e',
+          entityType: 'calendar_event',
+          entityId: 'e-sig',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { title: 'Stale event' },
+          clientUpdatedAt: '2026-12-08T10:02:00.000Z',
+        },
+        {
+          mutationId: 'm-z-i',
+          entityType: 'in_mind',
+          entityId: 'i-sig',
+          op: 'upsert',
+          baseVersion: 1,
+          payload: { title: 'Stale idea' },
+          clientUpdatedAt: '2026-12-08T10:02:00.000Z',
+        },
+      ],
+    });
+
+    const parsed = SyncPushResponseSchema.parse(staleResp);
+    for (const item of parsed.results) {
+      expect(item.status).toBe('conflict_resolved');
+      expect(item.deleted).toBe(true);
+      expect(item.deletedAt).toBe(deletedIso);
+    }
+  });
+
+  it('maintains FTS5 parity for synced tasks, subtasks, and calendar events and cascades task soft-delete to subtasks with monotonic sync_seq', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-fts-sync', 'ftssync@cedar.local');
+
+    const service = createSyncService(d1);
+    const search = createSearchService({ d1 });
+
+    // 1. Create task + 2 subtasks + calendar_event via sync push
+    await service.pushMutations('user-fts-sync', {
+      mutations: [
+        {
+          mutationId: 'fts-t-1',
+          entityType: 'task',
+          entityId: 'task-fts-1',
+          op: 'upsert',
+          payload: {
+            title: 'Preparar arquitectura trimestral',
+            description: 'Revisar presupuestos de nube',
+          },
+          clientUpdatedAt: '2026-12-08T10:00:00.000Z',
+        },
+        {
+          mutationId: 'fts-s-1',
+          entityType: 'subtask',
+          entityId: 'sub-fts-1',
+          op: 'upsert',
+          payload: { taskId: 'task-fts-1', title: 'Auditar certificados TLS', sortOrder: 0 },
+          clientUpdatedAt: '2026-12-08T10:00:01.000Z',
+        },
+        {
+          mutationId: 'fts-s-2',
+          entityType: 'subtask',
+          entityId: 'sub-fts-2',
+          op: 'upsert',
+          payload: { taskId: 'task-fts-1', title: 'Validar respaldos nocturnos', sortOrder: 1 },
+          clientUpdatedAt: '2026-12-08T10:00:02.000Z',
+        },
+        {
+          mutationId: 'fts-e-1',
+          entityType: 'calendar_event',
+          entityId: 'evt-fts-1',
+          op: 'upsert',
+          payload: {
+            title: 'Revisión de lanzamiento',
+            location: 'Auditorio Poniente',
+            startAt: '2026-12-09T15:00:00.000Z',
+            endAt: '2026-12-09T16:00:00.000Z',
+          },
+          clientUpdatedAt: '2026-12-08T10:00:03.000Z',
+        },
+      ],
+    });
+
+    // Search matches task title, subtask title, and calendar event location
+    const byTaskTitle = await search.search('user-fts-sync', { q: 'arquitectura', type: 'task' });
+    expect(byTaskTitle.results.map((r) => r.entityId)).toEqual(['task-fts-1']);
+
+    const bySubtaskTitle = await search.search('user-fts-sync', {
+      q: 'certificados',
+      type: 'task',
+    });
+    expect(bySubtaskTitle.results.map((r) => r.entityId)).toEqual(['task-fts-1']);
+
+    const byEventLocation = await search.search('user-fts-sync', {
+      q: 'Poniente',
+      type: 'event',
+    });
+    expect(byEventLocation.results.map((r) => r.entityId)).toEqual(['evt-fts-1']);
+
+    // 2. Update subtask & event -> FTS index updates cleanly
+    await service.pushMutations('user-fts-sync', {
+      mutations: [
+        {
+          mutationId: 'fts-s-1-upd',
+          entityType: 'subtask',
+          entityId: 'sub-fts-1',
+          op: 'upsert',
+          payload: { title: 'Renovar llaves criptográficas' },
+          clientUpdatedAt: '2026-12-08T10:05:00.000Z',
+        },
+        {
+          mutationId: 'fts-e-1-upd',
+          entityType: 'calendar_event',
+          entityId: 'evt-fts-1',
+          op: 'upsert',
+          payload: { location: 'Sala Cibeles' },
+          clientUpdatedAt: '2026-12-08T10:05:01.000Z',
+        },
+      ],
+    });
+
+    expect(
+      (await search.search('user-fts-sync', { q: 'certificados', type: 'task' })).results,
+    ).toHaveLength(0);
+    expect(
+      (await search.search('user-fts-sync', { q: 'criptográficas', type: 'task' })).results.map(
+        (r) => r.entityId,
+      ),
+    ).toEqual(['task-fts-1']);
+    expect(
+      (await search.search('user-fts-sync', { q: 'Poniente', type: 'event' })).results,
+    ).toHaveLength(0);
+    expect(
+      (await search.search('user-fts-sync', { q: 'Cibeles', type: 'event' })).results.map(
+        (r) => r.entityId,
+      ),
+    ).toEqual(['evt-fts-1']);
+
+    // 3. Soft-delete task -> cascades to active child subtasks with distinct monotonic sync_seq & removes FTS row
+    const seqBeforeDelete = await service.getCurrentSeq('user-fts-sync');
+    const delTaskResp = await service.pushMutations('user-fts-sync', {
+      mutations: [
+        {
+          mutationId: 'fts-t-1-del',
+          entityType: 'task',
+          entityId: 'task-fts-1',
+          op: 'delete',
+          clientUpdatedAt: '2026-12-08T10:10:00.000Z',
+        },
+        {
+          mutationId: 'fts-e-1-del',
+          entityType: 'calendar_event',
+          entityId: 'evt-fts-1',
+          op: 'delete',
+          clientUpdatedAt: '2026-12-08T10:10:01.000Z',
+        },
+      ],
+    });
+    expect(delTaskResp.results.every((r) => r.status === 'applied')).toBe(true);
+
+    // Pull deltas after seqBeforeDelete -> parent task + both cascaded subtasks + event all have unique sync_seq
+    const pullAfterDelete = await service.pullChanges('user-fts-sync', { cursor: seqBeforeDelete });
+    const deletedIds = pullAfterDelete.changes.map((c) => `${c.entityType}:${c.entityId}:${c.op}`);
+    expect(deletedIds).toEqual([
+      'task:task-fts-1:delete',
+      'subtask:sub-fts-1:delete',
+      'subtask:sub-fts-2:delete',
+      'calendar_event:evt-fts-1:delete',
+    ]);
+    const deleteSeqs = pullAfterDelete.changes.map((c) => c.syncSeq);
+    expect(new Set(deleteSeqs).size).toBe(4);
+    expect(deleteSeqs).toEqual([...deleteSeqs].sort((a, b) => a - b));
+
+    // FTS5 rows removed for both deleted task and deleted calendar event
+    const remainingFts = await d1
+      .prepare('SELECT entity_id, entity_type FROM search_fts WHERE user_id = ?')
+      .bind('user-fts-sync')
+      .all<{ entity_id: string; entity_type: string }>();
+    expect(remainingFts.results).toHaveLength(0);
   });
 });

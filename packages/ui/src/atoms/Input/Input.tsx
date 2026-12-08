@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './Input.css';
 
 export type InputSize = 'sm' | 'md' | 'lg';
@@ -60,7 +61,7 @@ export function Input({
   rightElement,
   clearable = false,
   onClear,
-  clearLabel = 'Limpiar campo',
+  clearLabel,
   size = 'md',
   variant = 'default',
   className,
@@ -173,6 +174,8 @@ export function Input({
   ].filter((part): part is string => Boolean(part));
 
   const resolvedAriaInvalid = ariaInvalid ?? hasError;
+  const resolvedClearLabel =
+    clearLabel ?? (resolveDefaultUiLocale() === 'en' ? 'Clear field' : 'Limpiar campo');
   const isFloating = variant === 'floating';
   const hasLabel = Boolean(label);
 
@@ -257,7 +260,7 @@ export function Input({
           <button
             type="button"
             className="cedar-input-clear"
-            aria-label={clearLabel}
+            aria-label={resolvedClearLabel}
             data-visible={showClear ? 'true' : 'false'}
             disabled={!showClear}
             tabIndex={showClear ? 0 : -1}

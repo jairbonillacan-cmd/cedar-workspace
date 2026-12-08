@@ -443,10 +443,33 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
       .bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso)
       .run();
 
+    const pdfBytes = new Uint8Array(32000).fill(0x25);
+    const mockAi = createMockWorkersAi({
+      toMarkdown: async () => [
+        {
+          id: 'conv-media-1',
+          name: 'spec.pdf',
+          mimeType: 'application/pdf',
+          format: 'markdown',
+          tokens: 120,
+          data: '# Spec\nRevisar presupuesto Q3.',
+        },
+      ],
+    });
     const fetchMock: typeof globalThis.fetch = async () =>
       buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
 
-    const client = createMountedAiApp({ d1, userId: 'user-media', fetchMock });
+    const client = createMountedAiApp({
+      d1,
+      userId: 'user-media',
+      fetchMock,
+      envOverrides: {
+        AI: mockAi,
+        MEDIA_BUCKET: createR2BucketWithObjects({
+          'user-media/note-media/spec.pdf': pdfBytes,
+        }),
+      },
+    });
     const response = await client.request('/v1/ai/extract', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2537,5 +2560,259 @@ describe('Cedar AI extraction, reconciliation, quick actions, and activity modul
     // Credits were refunded after mid-flight abort
     const creditsAfterAbort = await createCreditsService(d1).getCreditSummary('user-cache');
     expect(creditsAfterAbort.totalRemaining).toBe(97);
+  });
+
+  it('never charges PDF credits when env.AI.toMarkdown is unavailable', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-no-pdf-ai', 'nopdfai@cedar.local');
+    await seedNote(d1, {
+      id: 'note-no-pdf-ai',
+      userId: 'user-no-pdf-ai',
+      body: 'Adjunto PDF pero Workers AI toMarkdown no está disponible.',
+    });
+
+    const nowIso = '2026-12-08T10:00:00.000Z';
+    await d1
+      .prepare(
+        `INSERT INTO note_attachments (
+           id, note_id, user_id, kind, mime_type, file_name, size_bytes, r2_key, upload_status, created_at, updated_at
+         ) VALUES ('att-pdf-noai', 'note-no-pdf-ai', 'user-no-pdf-ai', 'pdf', 'application/pdf', 'doc.pdf', 8192, 'users/u/n/doc.pdf', 'uploaded', ?, ?)`,
+      )
+      .bind(nowIso, nowIso)
+      .run();
+
+    const fetchMock: typeof globalThis.fetch = async () =>
+      buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+
+    // env.AI is undefined -> must charge only 1 base text_extract credit (0 for PDF)
+    const client = createMountedAiApp({ d1, userId: 'user-no-pdf-ai', fetchMock });
+    const res = await client.request('/v1/ai/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ noteId: 'note-no-pdf-ai' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      actionType: string;
+      creditsRemaining: number;
+      extraction: { creditsCharged: number };
+    };
+    expect(body.actionType).toBe('text_extract');
+    expect(body.extraction.creditsCharged).toBe(1);
+    expect(body.creditsRemaining).toBe(99);
+  });
+
+  it('pins refund/rollback to ctx.waitUntil on client abort and dispatches SYNC_HINT when AI routes bump notes.sync_seq', async () => {
+    const d1 = openDb();
+    await seedUser(d1, 'user-wait-hint', 'waithint@cedar.local');
+    await seedNote(d1, {
+      id: 'note-wait-hint',
+      userId: 'user-wait-hint',
+      body: 'Revisar entrega del viernes.',
+    });
+
+    const notifySyncHint = vi.fn(async (seq: number, _entityType?: string) => ({
+      delivered: 1,
+      seq,
+    }));
+    const getByName = vi.fn(() => ({ notifySyncHint }));
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const app = new Hono<AppContextEnv>();
+    app.use('*', async (c, next) => {
+      c.set('requestId', 'req-wait-hint');
+      c.set('userId', 'user-wait-hint');
+      await next();
+    });
+
+    let shouldFail = false;
+    app.route(
+      '/v1/ai',
+      createAiRoutes({
+        now: () => new Date('2026-12-08T12:00:00.000Z'),
+        fetch: async () => {
+          if (shouldFail) {
+            throw new DOMException('Client disconnected', 'AbortError');
+          }
+          return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+        },
+      }),
+    );
+
+    const env = createTestEnv(d1, {
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    });
+
+    // 1. Successful extraction dispatches SYNC_HINT via USER_HUB
+    const okRes = await app.fetch(
+      new Request('http://localhost/v1/ai/extract', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ noteId: 'note-wait-hint' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(okRes.status).toBe(200);
+    await Promise.all(waitUntilPromises);
+    expect(getByName).toHaveBeenCalledWith('user-wait-hint');
+    expect(notifySyncHint).toHaveBeenCalledWith(expect.any(Number), 'note');
+
+    // 2. Client disconnect / abort registers refund + rollback via ctx.waitUntil and dispatches SYNC_HINT
+    shouldFail = true;
+    waitUntilPromises.length = 0;
+    notifySyncHint.mockClear();
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failRes = await app.fetch(
+      new Request('http://localhost/v1/ai/extract', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ noteId: 'note-wait-hint', forceReanalyze: true }),
+      }),
+      env,
+      ctx,
+    );
+    errorSpy.mockRestore();
+
+    expect(failRes.status).toBe(502);
+    // At least one waitUntil promise was registered for refund/rollback + sync hints
+    expect(waitUntilPromises.length).toBeGreaterThanOrEqual(2);
+    await Promise.all(waitUntilPromises);
+
+    const noteAfterFail = await d1
+      .prepare('SELECT ai_status, sync_seq FROM notes WHERE id = ?')
+      .bind('note-wait-hint')
+      .first<{ ai_status: string; sync_seq: number }>();
+    expect(noteAfterFail?.ai_status).toBe('failed');
+    expect(notifySyncHint).toHaveBeenCalledWith(noteAfterFail?.sync_seq, 'note');
+
+    const creditsAfterFail = await createCreditsService(d1).getCreditSummary(
+      'user-wait-hint',
+      new Date('2026-12-08T12:00:00.000Z'),
+    );
+    expect(creditsAfterFail.totalRemaining).toBe(99);
+  });
+
+  it('computes OpenRouter dayOfWeek in user timezone with UTC fallback, strips base64 images on repair, and shares deadline across attempts', async () => {
+    const capturedBodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    let attempt = 0;
+
+    const provider = new OpenRouterExtractionProvider({
+      apiKey: TEST_OPENROUTER_KEY,
+      timeoutMs: 5_000,
+      fetch: async (_input, init) => {
+        attempt += 1;
+        capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        if (attempt === 1) {
+          // Invalid JSON schema triggers repair turn
+          return buildOpenRouterJsonResponse('{"broken": true}');
+        }
+        return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+      },
+    });
+
+    // 2026-12-07T02:00:00.000Z is Monday in UTC, but Sunday 20:00 in America/Mexico_City!
+    const result = await provider.extract({
+      noteId: 'note-tz',
+      title: 'Foto',
+      body: 'Ver recibo adjunto',
+      transcript: null,
+      existingTagSlugs: [],
+      existingTasks: [],
+      attachments: [
+        {
+          id: 'img-1',
+          kind: 'image',
+          fileName: 'receipt.png',
+          mimeType: 'image/png',
+          pageCount: null,
+          extractedText: null,
+          imageDataUrl: 'data:image/png;base64,AAAAABBBBBCCCCC',
+        },
+      ],
+      currentDateTimeIso: '2026-12-07T02:00:00.000Z',
+      timezone: 'America/Mexico_City',
+      locale: 'es',
+    });
+
+    expect(result.repaired).toBe(true);
+    expect(capturedBodies).toHaveLength(2);
+
+    // Primary attempt includes America/Mexico_City dayOfWeek ('Sunday') AND base64 image_url part
+    const primaryUserContent = capturedBodies[0]?.messages[1]?.content as Array<{
+      type: string;
+      text?: string;
+      image_url?: { url: string };
+    }>;
+    expect(Array.isArray(primaryUserContent)).toBe(true);
+    expect(JSON.parse(primaryUserContent[0]?.text ?? '{}').dayOfWeek).toBe('Sunday');
+    expect(primaryUserContent.some((part) => part.type === 'image_url')).toBe(true);
+
+    // Repair attempt strips bulky base64 image_url data URIs completely
+    const repairUserContent = capturedBodies[1]?.messages[1]?.content;
+    expect(typeof repairUserContent).toBe('string');
+    expect(String(repairUserContent)).not.toContain('data:image/png;base64,');
+
+    // Invalid timezone falls back cleanly to UTC ('Monday' for 2026-12-07T02:00:00.000Z)
+    let fallbackPayloadText = '';
+    const invalidTzProvider = new OpenRouterExtractionProvider({
+      apiKey: TEST_OPENROUTER_KEY,
+      fetch: async (_input, init) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+          messages: Array<{ content: string }>;
+        };
+        fallbackPayloadText = parsed.messages[1]?.content ?? '';
+        return buildOpenRouterJsonResponse(JSON.stringify(buildSampleExtractionPayload()));
+      },
+    });
+    await invalidTzProvider.extract({
+      noteId: 'note-bad-tz',
+      title: null,
+      body: 'Check fallback timezone',
+      transcript: null,
+      existingTagSlugs: [],
+      existingTasks: [],
+      attachments: [],
+      currentDateTimeIso: '2026-12-07T02:00:00.000Z',
+      timezone: 'Invalid/Nonexistent_Timezone',
+      locale: 'en',
+    });
+    expect(JSON.parse(fallbackPayloadText).dayOfWeek).toBe('Monday');
+
+    // Shared total deadline budget: if primary attempt consumes the entire timeoutMs returning
+    // invalid JSON, the repair retry is NOT launched (throws timeout immediately).
+    let budgetCalls = 0;
+    const tightBudgetProvider = new OpenRouterExtractionProvider({
+      apiKey: TEST_OPENROUTER_KEY,
+      timeoutMs: 35,
+      fetch: async () => {
+        budgetCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 45));
+        return buildOpenRouterJsonResponse('{"invalid": true}');
+      },
+    });
+    await expect(
+      tightBudgetProvider.extract({
+        noteId: 'note-budget',
+        title: null,
+        body: 'Budget test',
+        transcript: null,
+        existingTagSlugs: [],
+        existingTasks: [],
+        attachments: [],
+        currentDateTimeIso: '2026-12-07T12:00:00.000Z',
+        timezone: 'UTC',
+        locale: 'en',
+      }),
+    ).rejects.toThrow(/timed out/i);
+    expect(budgetCalls).toBe(1);
   });
 });

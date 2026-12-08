@@ -535,6 +535,237 @@
       flex-direction: row;
       align-items: center;
     }
+
+    .cedar-settings__integration-item--calendar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+
+  .cedar-settings__integration-main {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__integration-main {
+      flex-direction: row;
+      align-items: center;
+    }
+  }
+
+  .cedar-settings__calendar-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding-block-start: var(--space-3);
+    border-block-start: 1px solid var(--border-subtle);
+    min-width: 0;
+  }
+
+  @media (min-width: 640px) {
+    .cedar-settings__calendar-picker {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+    }
+  }
+
+  .cedar-settings__calendar-picker-status {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .cedar-settings__select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: min(100%, 14rem);
+    max-width: 100%;
+  }
+
+  .cedar-settings__select {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    min-block-size: var(--control-height-md);
+    padding-block: var(--space-2);
+    padding-inline: var(--space-3) 2.25rem;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-control);
+    background-color: var(--bg-surface);
+    background-image: none;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    cursor: pointer;
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-settings__select:disabled {
+    opacity: 0.56;
+    cursor: default;
+  }
+
+  .cedar-settings__select:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    @supports (appearance: base-select) {
+      .cedar-settings__select,
+      .cedar-settings__select::picker(select) {
+        appearance: base-select;
+      }
+
+      .cedar-settings__select {
+        align-items: center;
+      }
+
+      .cedar-settings__select::picker-icon {
+        display: none;
+      }
+
+      .cedar-settings__select::picker(select) {
+        padding: var(--space-1);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-control);
+        background-color: var(--bg-surface);
+        color: var(--text-primary);
+        box-shadow: var(--shadow-popover);
+      }
+
+      .cedar-settings__select option {
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-sm);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: var(--text-sm);
+        cursor: pointer;
+      }
+
+      .cedar-settings__select option:hover {
+        background-color: var(--bg-surface-high);
+      }
+
+      .cedar-settings__select option::checkmark {
+        color: var(--text-secondary);
+      }
+    }
+  }
+
+  .cedar-settings__select-chevron {
+    position: absolute;
+    inset-inline-end: var(--space-3);
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  .cedar-settings__ios-push-guide {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    min-width: 0;
+  }
+
+  .cedar-settings__ios-push-guide-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .cedar-settings__ios-push-guide-summary {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__ios-push-steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .cedar-settings__ios-push-step {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    line-height: var(--leading-sm);
+    color: var(--text-secondary);
+  }
+
+  .cedar-settings__ios-push-step-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .cedar-settings__digest-time-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .cedar-settings__time-input {
+    min-block-size: var(--control-height-md);
+    min-inline-size: 7.5rem;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-control);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-variant-numeric: tabular-nums;
+    box-sizing: border-box;
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast)
+      var(--ease-out);
+  }
+
+  .cedar-settings__time-input:disabled {
+    opacity: 0.56;
+    cursor: default;
+  }
+
+  .cedar-settings__time-input:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .cedar-settings__tab-fallback {
+    gap: var(--space-3);
   }
 
   .cedar-settings__integration-info {
@@ -939,6 +1170,12 @@
   [data-theme="dark"] .cedar-settings__status-banner--neutral,
   :root[data-theme="dark"] .cedar-settings__time-picker-trigger,
   [data-theme="dark"] .cedar-settings__time-picker-trigger,
+  :root[data-theme="dark"] .cedar-settings__time-input,
+  [data-theme="dark"] .cedar-settings__time-input,
+  :root[data-theme="dark"] .cedar-settings__select,
+  [data-theme="dark"] .cedar-settings__select,
+  :root[data-theme="dark"] .cedar-settings__ios-push-guide,
+  [data-theme="dark"] .cedar-settings__ios-push-guide,
   :root[data-theme="dark"] .cedar-settings__time-clear,
   [data-theme="dark"] .cedar-settings__time-clear {
     background-color: var(--bg-surface-low);
@@ -946,7 +1183,11 @@
   }
 
   :root[data-theme="dark"] .cedar-settings__time-picker-trigger,
-  [data-theme="dark"] .cedar-settings__time-picker-trigger {
+  [data-theme="dark"] .cedar-settings__time-picker-trigger,
+  :root[data-theme="dark"] .cedar-settings__time-input,
+  [data-theme="dark"] .cedar-settings__time-input,
+  :root[data-theme="dark"] .cedar-settings__select,
+  [data-theme="dark"] .cedar-settings__select {
     border-color: var(--border-control);
   }
 
@@ -977,12 +1218,17 @@
     :root:not([data-theme="light"]) .cedar-settings__privacy-note,
     :root:not([data-theme="light"]) .cedar-settings__status-banner--neutral,
     :root:not([data-theme="light"]) .cedar-settings__time-picker-trigger,
+    :root:not([data-theme="light"]) .cedar-settings__time-input,
+    :root:not([data-theme="light"]) .cedar-settings__select,
+    :root:not([data-theme="light"]) .cedar-settings__ios-push-guide,
     :root:not([data-theme="light"]) .cedar-settings__time-clear {
       background-color: var(--bg-surface-low);
       border-color: var(--border-subtle);
     }
 
-    :root:not([data-theme="light"]) .cedar-settings__time-picker-trigger {
+    :root:not([data-theme="light"]) .cedar-settings__time-picker-trigger,
+    :root:not([data-theme="light"]) .cedar-settings__time-input,
+    :root:not([data-theme="light"]) .cedar-settings__select {
       border-color: var(--border-control);
     }
   }
@@ -1000,7 +1246,9 @@
       background-color: color-mix(in srgb, currentColor 12%, transparent);
     }
 
-    .cedar-settings__time-picker-trigger:hover {
+    .cedar-settings__time-picker-trigger:hover,
+    .cedar-settings__time-input:hover:not(:disabled),
+    .cedar-settings__select:hover:not(:disabled) {
       border-color: var(--border-strong);
       background-color: var(--bg-surface-hover);
       color: var(--text-primary);
@@ -1117,7 +1365,9 @@
 
   @media (pointer: coarse) {
     .cedar-settings__signin-link,
-    .cedar-settings__time-picker-trigger {
+    .cedar-settings__time-picker-trigger,
+    .cedar-settings__time-input,
+    .cedar-settings__select {
       min-height: var(--tap-target-min);
     }
 
@@ -1133,6 +1383,8 @@
     .cedar-settings__table tbody tr,
     .cedar-settings__banner-dismiss,
     .cedar-settings__time-picker-trigger,
+    .cedar-settings__time-input,
+    .cedar-settings__select,
     .cedar-settings__time-clear {
       transition: none;
     }
@@ -1142,6 +1394,8 @@
   [data-reduce-motion="true"] .cedar-settings__table tbody tr,
   [data-reduce-motion="true"] .cedar-settings__banner-dismiss,
   [data-reduce-motion="true"] .cedar-settings__time-picker-trigger,
+  [data-reduce-motion="true"] .cedar-settings__time-input,
+  [data-reduce-motion="true"] .cedar-settings__select,
   [data-reduce-motion="true"] .cedar-settings__time-clear {
     transition: none;
   }
@@ -1156,7 +1410,11 @@
     .cedar-settings__guest-row,
     .cedar-settings__privacy-note,
     .cedar-settings__status-banner,
+    .cedar-settings__ios-push-guide,
+    .cedar-settings__ios-push-step-icon,
     .cedar-settings__time-picker-trigger,
+    .cedar-settings__time-input,
+    .cedar-settings__select,
     .cedar-settings__time-clear {
       border: 1px solid CanvasText;
     }

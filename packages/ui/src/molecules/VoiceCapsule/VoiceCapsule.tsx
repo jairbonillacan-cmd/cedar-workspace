@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS } from '@cedar/domain';
+import { ATTACHMENT_LIMITS } from '@cedar/domain/constants';
 import { DEFAULT_LOCALE, type SupportedLocale, formatDuration } from '@cedar/i18n';
 import {
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './VoiceCapsule.css';
 
 export type VoiceCapsuleState =
@@ -201,7 +202,7 @@ export function VoiceCapsule({
   levels,
   audioUrl,
   renderAudioElement,
-  locale = DEFAULT_LOCALE,
+  locale,
   errorMessage,
   disabled = false,
   onStart,
@@ -227,8 +228,9 @@ export function VoiceCapsule({
   const [internalPlaybackRate, setInternalPlaybackRate] =
     useState<VoicePlaybackRate>(defaultPlaybackRate);
 
+  const resolvedLocale = locale ?? resolveDefaultUiLocale();
   const defaultLabels =
-    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
+    DEFAULT_LABELS_BY_LOCALE[resolvedLocale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
   const labels: VoiceCapsuleLabels = {
     ...defaultLabels,
     ...labelOverrides,

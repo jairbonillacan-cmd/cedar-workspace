@@ -2,12 +2,13 @@ import {
   type CalendarConnectionStatus,
   type CalendarConnectionSummary,
   type CalendarEvent,
-  type CalendarProviderId,
   type CalendarSyncStatus,
+  type ExternalCalendarListItem,
   PLAN_DEFAULTS,
   type PlanCode,
+  type UpdateCalendarConnectionInput,
 } from '@cedar/domain';
-import { and, asc, desc, eq, isNull, lte, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { type CedarDb, createDb } from '../../db/client';
 import {
@@ -23,6 +24,8 @@ import {
   type CalendarProviderConnection,
   type ExternalCalendarEvent,
   type FetchLike,
+  GOOGLE_RESYNC_FUTURE_DAYS,
+  GOOGLE_RESYNC_PAST_DAYS,
   type GoogleCalendarAdapter,
   OAUTH_STATE_TTL_MS,
   buildGoogleCalendarAuthUrl,
@@ -37,7 +40,7 @@ import {
   verifyChannelTokenHash,
   verifyOAuthState,
 } from '../../integrations/calendar';
-import { chunkArray } from '../../lib/d1-utils';
+import { D1_SAFE_IN_CHUNK_SIZE, chunkArray } from '../../lib/d1-utils';
 import { dispatchSyncHintToHub } from '../../lib/sync-hint';
 import { CalendarError } from './service';
 
@@ -53,6 +56,7 @@ const WATCH_RENEWAL_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 const FALLBACK_EVENT_DURATION_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RETURN_URL_LENGTH = 512;
+const SYNC_WRITE_BATCH_MAX_STATEMENTS = 50;
 
 const EmailSchema = z.string().email();
 
@@ -84,6 +88,10 @@ export interface CalendarConnectionsServiceDeps {
 export interface ListCalendarConnectionsResult {
   connections: CalendarConnectionSummary[];
   googleConfigured: boolean;
+}
+
+export interface ListConnectionCalendarsResult {
+  calendars: ExternalCalendarListItem[];
 }
 
 export interface StartGoogleConnectResult {
@@ -308,6 +316,15 @@ function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
 function normalizePath(path: string): string {
   const trimmed = path.trim();
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function nextMonotonicTimestamp(previousIso: string, nowDate: Date): string {
+  const nowMs = nowDate.getTime();
+  const prevMs = Date.parse(previousIso);
+  if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+    return new Date(prevMs + 1).toISOString();
+  }
+  return nowDate.toISOString();
 }
 
 export class CalendarConnectionsService {
@@ -594,9 +611,324 @@ export class CalendarConnectionsService {
   }
 
   /**
-   * Runs an incremental (or 410-fallback bounded full) sync for a user's Google Calendar connection.
-   * Refreshes access tokens expiring within 60s, applies loop-safe event upserts/cancellations,
-   * and marks the connection `needs_reauth` cleanly when Google responds with `invalid_grant` / 401.
+   * Lists writable Google Calendars accessible via an owned connection (`minAccessRole=writer`).
+   * Proactively refreshes expiring tokens and retries once on HTTP 401.
+   */
+  async listConnectionCalendars(
+    userId: string,
+    connectionId: string,
+  ): Promise<ListConnectionCalendarsResult> {
+    const connection = await this.getOwnedConnection(userId, connectionId);
+    if (!connection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+    if (connection.providerId !== 'google') {
+      throw new CalendarError('VALIDATION_ERROR', 400, 'Unsupported calendar provider');
+    }
+
+    const config = this.requireGoogleConfig();
+    let expectedUpdatedAt = connection.updatedAt;
+
+    let tokenState: {
+      accessToken: string;
+      refreshToken: string | null;
+      refreshed: boolean;
+      updatedAt: string;
+    };
+    try {
+      tokenState = await this.resolveActiveAccessToken(connection, config, { forceRefresh: false });
+      expectedUpdatedAt = tokenState.updatedAt;
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        await this.markConnectionNeedsReauth(userId, connection.id, expectedUpdatedAt);
+        throw new CalendarError(
+          'UNAUTHORIZED',
+          401,
+          'Google Calendar connection requires re-authentication',
+          { status: 'needs_reauth' },
+        );
+      }
+      throw error;
+    }
+
+    const fetchCalendars = (accessToken: string) =>
+      this.googleAdapter.listCalendars(
+        {
+          id: connection.id,
+          userId: connection.userId,
+          providerId: 'google',
+          externalCalendarId: connection.externalCalendarId,
+          accessToken,
+          refreshToken: tokenState.refreshToken,
+          tokenExpiresAt: connection.tokenExpiresAt,
+        },
+        { minAccessRole: 'writer' },
+      );
+
+    let externalCalendars: Awaited<ReturnType<GoogleCalendarAdapter['listCalendars']>>;
+    try {
+      externalCalendars = await fetchCalendars(tokenState.accessToken);
+    } catch (error) {
+      if (error instanceof CalendarProviderAuthError) {
+        if (!tokenState.refreshed && tokenState.refreshToken) {
+          try {
+            tokenState = await this.resolveActiveAccessToken(
+              { ...connection, updatedAt: expectedUpdatedAt },
+              config,
+              { forceRefresh: true },
+            );
+            expectedUpdatedAt = tokenState.updatedAt;
+            externalCalendars = await fetchCalendars(tokenState.accessToken);
+          } catch (retryError) {
+            if (retryError instanceof CalendarProviderAuthError) {
+              await this.markConnectionNeedsReauth(userId, connection.id, expectedUpdatedAt);
+              throw new CalendarError(
+                'UNAUTHORIZED',
+                401,
+                'Google Calendar connection requires re-authentication',
+                { status: 'needs_reauth' },
+              );
+            }
+            if (retryError instanceof CalendarProviderApiError) {
+              throw new CalendarError(
+                'INTERNAL_ERROR',
+                502,
+                'Failed to fetch Google Calendar list',
+              );
+            }
+            throw retryError;
+          }
+        } else {
+          await this.markConnectionNeedsReauth(userId, connection.id, expectedUpdatedAt);
+          throw new CalendarError(
+            'UNAUTHORIZED',
+            401,
+            'Google Calendar connection requires re-authentication',
+            { status: 'needs_reauth' },
+          );
+        }
+      } else if (error instanceof CalendarProviderApiError) {
+        throw new CalendarError('INTERNAL_ERROR', 502, 'Failed to fetch Google Calendar list');
+      } else {
+        throw error;
+      }
+    }
+
+    const calendars: ExternalCalendarListItem[] = externalCalendars
+      .map((cal) => {
+        const item: ExternalCalendarListItem = {
+          id: clampString(cal.id, 255),
+          summary: clampString(cal.summary.trim() || cal.id, 200),
+          primary: Boolean(cal.primary),
+          accessRole: cal.accessRole?.trim() || (cal.primary ? 'owner' : 'writer'),
+        };
+        if (cal.timeZone) {
+          item.timeZone = clampString(cal.timeZone, 64);
+        }
+        if (cal.backgroundColor) {
+          item.backgroundColor = clampString(cal.backgroundColor, 32);
+        }
+        return item;
+      })
+      .sort((a, b) => {
+        if (a.primary !== b.primary) {
+          return a.primary ? -1 : 1;
+        }
+        return a.summary.localeCompare(b.summary);
+      });
+
+    return { calendars };
+  }
+
+  /**
+   * Switches the selected Google calendar for an owned connection, clears `sync_token`,
+   * soft-deletes previously synced events from the old calendar, re-registers the watch channel
+   * best-effort, and runs a clean `bounded_full` re-sync.
+   */
+  async updateConnection(
+    userId: string,
+    connectionId: string,
+    input: UpdateCalendarConnectionInput,
+  ): Promise<CalendarConnectionSummary> {
+    const connection = await this.getOwnedConnection(userId, connectionId);
+    if (!connection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+    if (connection.providerId !== 'google') {
+      throw new CalendarError('VALIDATION_ERROR', 400, 'Unsupported calendar provider');
+    }
+
+    const externalCalendarId = clampString(input.externalCalendarId.trim(), 255);
+    const calendarName = clampString(input.calendarName.trim(), 200);
+    if (externalCalendarId.length === 0 || calendarName.length === 0) {
+      throw new CalendarError(
+        'VALIDATION_ERROR',
+        400,
+        'externalCalendarId and calendarName are required',
+      );
+    }
+
+    const [duplicate] = await this.db
+      .select({ id: calendarConnections.id })
+      .from(calendarConnections)
+      .where(
+        and(
+          eq(calendarConnections.userId, userId),
+          eq(calendarConnections.providerId, 'google'),
+          eq(calendarConnections.externalCalendarId, externalCalendarId),
+          ne(calendarConnections.id, connection.id),
+          isNull(calendarConnections.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (duplicate) {
+      throw new CalendarError('CONFLICT', 409, 'This calendar is already connected');
+    }
+
+    const calendarChanged = connection.externalCalendarId !== externalCalendarId;
+    const nowIso = this.now().toISOString();
+    const nextConnUpdatedAt = nextMonotonicTimestamp(connection.updatedAt, this.now());
+
+    if (calendarChanged) {
+      const encryptionKey = this.env.TOKEN_ENCRYPTION_KEY?.trim();
+      if (
+        encryptionKey &&
+        connection.watchChannelId &&
+        connection.watchResourceId &&
+        typeof this.googleAdapter.stopWatch === 'function' &&
+        connection.accessTokenEncrypted
+      ) {
+        try {
+          const plaintextAccess = await decryptSecretToken(
+            connection.accessTokenEncrypted,
+            encryptionKey,
+          );
+          await this.googleAdapter.stopWatch(
+            {
+              id: connection.id,
+              userId: connection.userId,
+              providerId: 'google',
+              externalCalendarId: connection.externalCalendarId,
+              accessToken: plaintextAccess,
+            },
+            {
+              channelId: connection.watchChannelId,
+              resourceId: connection.watchResourceId,
+            },
+          );
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: 'calendar.google.watch_stop_best_effort_failed',
+              userId,
+              connectionId: connection.id,
+              errorName: error instanceof Error ? error.name : 'Error',
+            }),
+          );
+        }
+      }
+
+      const staleEvents = await this.db
+        .select({ id: calendarEvents.id })
+        .from(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.connectionId, connection.id),
+            eq(calendarEvents.providerId, 'google'),
+            isNull(calendarEvents.deletedAt),
+          ),
+        );
+
+      if (staleEvents.length > 0) {
+        const deleteGroups: D1PreparedStatement[][] = staleEvents.map((row) =>
+          this.buildSoftDeleteEventStatements(userId, row.id, nowIso),
+        );
+        const latestDeleteSeq = await this.executeStatementGroupsInBatches(deleteGroups);
+        if (latestDeleteSeq > 0 && this.userHub !== undefined) {
+          const hintPromise = dispatchSyncHintToHub(
+            this.userHub,
+            userId,
+            latestDeleteSeq,
+            'calendar_event',
+          );
+          if (this.waitUntil) {
+            this.waitUntil(hintPromise);
+          } else {
+            await hintPromise;
+          }
+        }
+      }
+    }
+
+    await this.db
+      .update(calendarConnections)
+      .set({
+        externalCalendarId,
+        calendarName,
+        syncToken: null,
+        ...(calendarChanged
+          ? {
+              watchChannelId: null,
+              watchResourceId: null,
+              watchChannelTokenHash: null,
+              watchExpiresAt: null,
+            }
+          : {}),
+        updatedAt: nextConnUpdatedAt,
+      })
+      .where(
+        and(
+          eq(calendarConnections.id, connection.id),
+          eq(calendarConnections.userId, userId),
+          isNull(calendarConnections.deletedAt),
+        ),
+      );
+
+    if (isGoogleCalendarConfigured(this.env) && connection.status === 'active') {
+      if (calendarChanged && this.getGoogleWebhookUrl().startsWith('https://')) {
+        try {
+          await this.registerWatchChannel(userId, connection.id);
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: 'calendar.google.watch_register_best_effort_failed',
+              userId,
+              connectionId: connection.id,
+              errorName: error instanceof Error ? error.name : 'Error',
+            }),
+          );
+        }
+      }
+
+      try {
+        await this.syncConnection(userId, connection.id);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'calendar.google.update_connection_resync_failed',
+            userId,
+            connectionId: connection.id,
+            errorName: error instanceof Error ? error.name : 'Error',
+          }),
+        );
+      }
+    }
+
+    const updatedConnection = await this.getOwnedConnection(userId, connection.id);
+    if (!updatedConnection) {
+      throw new CalendarError('NOT_FOUND', 404, 'Calendar connection not found');
+    }
+
+    return mapConnectionSummary(updatedConnection);
+  }
+
+  /**
+   * Runs an incremental (or 400/410-fallback bounded full) sync for a user's Google Calendar connection.
+   * Refreshes access tokens expiring within 60s, applies loop-safe event upserts/cancellations in
+   * batched D1 writes, reconciles remote deletions on bounded full sync, and marks the connection
+   * `needs_reauth` cleanly when Google responds with `invalid_grant` / 401.
    */
   async syncConnection(userId: string, connectionId: string): Promise<SyncConnectionResult> {
     const connection = await this.getOwnedConnection(userId, connectionId);
@@ -608,16 +940,27 @@ export class CalendarConnectionsService {
     }
 
     const config = this.requireGoogleConfig();
+    let expectedUpdatedAt = connection.updatedAt;
 
-    let tokenState: { accessToken: string; refreshToken: string | null; refreshed: boolean };
+    let tokenState: {
+      accessToken: string;
+      refreshToken: string | null;
+      refreshed: boolean;
+      updatedAt: string;
+    };
     try {
       tokenState = await this.resolveActiveAccessToken(connection, config, { forceRefresh: false });
+      expectedUpdatedAt = tokenState.updatedAt;
     } catch (error) {
       if (error instanceof CalendarProviderAuthError) {
-        await this.markConnectionNeedsReauth(userId, connection.id);
+        const markedNeedsReauth = await this.markConnectionNeedsReauth(
+          userId,
+          connection.id,
+          expectedUpdatedAt,
+        );
         return {
           connectionId: connection.id,
-          status: 'needs_reauth',
+          status: markedNeedsReauth ? 'needs_reauth' : 'active',
           created: 0,
           updated: 0,
           cancelled: 0,
@@ -650,19 +993,26 @@ export class CalendarConnectionsService {
         // Attempt a single token refresh retry if we haven't already refreshed in this call.
         if (!tokenState.refreshed && tokenState.refreshToken) {
           try {
-            tokenState = await this.resolveActiveAccessToken(connection, config, {
-              forceRefresh: true,
-            });
+            tokenState = await this.resolveActiveAccessToken(
+              { ...connection, updatedAt: expectedUpdatedAt },
+              config,
+              { forceRefresh: true },
+            );
+            expectedUpdatedAt = tokenState.updatedAt;
             syncResult = await this.googleAdapter.incrementalSync(
               buildProviderConn(tokenState.accessToken),
               connection.syncToken,
             );
           } catch (retryError) {
             if (retryError instanceof CalendarProviderAuthError) {
-              await this.markConnectionNeedsReauth(userId, connection.id);
+              const markedNeedsReauth = await this.markConnectionNeedsReauth(
+                userId,
+                connection.id,
+                expectedUpdatedAt,
+              );
               return {
                 connectionId: connection.id,
-                status: 'needs_reauth',
+                status: markedNeedsReauth ? 'needs_reauth' : 'active',
                 created: 0,
                 updated: 0,
                 cancelled: 0,
@@ -674,10 +1024,14 @@ export class CalendarConnectionsService {
             throw retryError;
           }
         } else {
-          await this.markConnectionNeedsReauth(userId, connection.id);
+          const markedNeedsReauth = await this.markConnectionNeedsReauth(
+            userId,
+            connection.id,
+            expectedUpdatedAt,
+          );
           return {
             connectionId: connection.id,
-            status: 'needs_reauth',
+            status: markedNeedsReauth ? 'needs_reauth' : 'active',
             created: 0,
             updated: 0,
             cancelled: 0,
@@ -691,19 +1045,121 @@ export class CalendarConnectionsService {
       }
     }
 
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
     let created = 0;
     let updated = 0;
     let cancelled = 0;
     let skipped = 0;
-    let latestSyncSeq = 0;
+
+    // Bulk-load existing matching local events via batched IN (...) queries to avoid N+1 reads.
+    const uniqueCedarEventIds = Array.from(
+      new Set(
+        syncResult.events
+          .map((evt) => evt.cedarEventId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    );
+    const uniqueExternalEventIds = Array.from(
+      new Set(
+        syncResult.events
+          .map((evt) => evt.externalEventId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    );
+
+    const existingById = new Map<string, EventRow>();
+    const existingByExternalId = new Map<string, EventRow>();
+    const indexExistingRow = (row: EventRow): void => {
+      existingById.set(row.id, row);
+      if (row.providerId === 'google' && row.externalEventId) {
+        const prev = existingByExternalId.get(row.externalEventId);
+        if (!prev || (row.connectionId === connection.id && prev.connectionId !== connection.id)) {
+          existingByExternalId.set(row.externalEventId, row);
+        }
+      }
+    };
+
+    for (const chunk of chunkArray(uniqueCedarEventIds, D1_SAFE_IN_CHUNK_SIZE)) {
+      const rows = await this.db
+        .select()
+        .from(calendarEvents)
+        .where(and(eq(calendarEvents.userId, userId), inArray(calendarEvents.id, chunk)));
+      for (const row of rows) {
+        indexExistingRow(row);
+      }
+    }
+
+    for (const chunk of chunkArray(uniqueExternalEventIds, D1_SAFE_IN_CHUNK_SIZE)) {
+      const rows = await this.db
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.providerId, 'google'),
+            inArray(calendarEvents.externalEventId, chunk),
+          ),
+        );
+      for (const row of rows) {
+        indexExistingRow(row);
+      }
+    }
+
+    const shouldReconcileFullWindow = syncResult.fullResyncPerformed && !syncResult.truncated;
+    let windowExistingRows: EventRow[] = [];
+    if (shouldReconcileFullWindow) {
+      const syncWindowStart =
+        syncResult.timeMin ??
+        new Date(nowDate.getTime() - GOOGLE_RESYNC_PAST_DAYS * DAY_MS).toISOString();
+      const syncWindowEnd =
+        syncResult.timeMax ??
+        new Date(nowDate.getTime() + GOOGLE_RESYNC_FUTURE_DAYS * DAY_MS).toISOString();
+
+      windowExistingRows = await this.db
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.connectionId, connection.id),
+            eq(calendarEvents.providerId, 'google'),
+            isNotNull(calendarEvents.externalEventId),
+            isNull(calendarEvents.deletedAt),
+            gt(calendarEvents.endAt, syncWindowStart),
+            lt(calendarEvents.startAt, syncWindowEnd),
+          ),
+        );
+      for (const row of windowExistingRows) {
+        indexExistingRow(row);
+      }
+    }
+
+    const seenExternalEventIds = new Set<string>();
+    const seenLocalEventIds = new Set<string>();
+    const mutationGroups: D1PreparedStatement[][] = [];
 
     for (const extEvent of syncResult.events) {
-      const result = await this.applyPulledEvent(userId, connection, extEvent, nowIso);
-      if (result.syncSeq !== undefined && result.syncSeq > latestSyncSeq) {
-        latestSyncSeq = result.syncSeq;
+      seenExternalEventIds.add(extEvent.externalEventId);
+      const existing =
+        (extEvent.cedarEventId ? existingById.get(extEvent.cedarEventId) : undefined) ??
+        existingByExternalId.get(extEvent.externalEventId) ??
+        null;
+
+      if (existing) {
+        seenLocalEventIds.add(existing.id);
       }
-      switch (result.outcome) {
+
+      const staged = this.stagePulledEvent(userId, connection, extEvent, existing, nowIso);
+      if (staged.statements) {
+        mutationGroups.push(staged.statements);
+      }
+      if (staged.updatedRow) {
+        indexExistingRow(staged.updatedRow);
+        seenLocalEventIds.add(staged.updatedRow.id);
+      }
+
+      switch (staged.outcome) {
         case 'created':
           created += 1;
           break;
@@ -719,14 +1175,30 @@ export class CalendarConnectionsService {
       }
     }
 
+    if (shouldReconcileFullWindow) {
+      for (const localRow of windowExistingRows) {
+        if (
+          localRow.externalEventId &&
+          !seenExternalEventIds.has(localRow.externalEventId) &&
+          !seenLocalEventIds.has(localRow.id)
+        ) {
+          mutationGroups.push(this.buildSoftDeleteEventStatements(userId, localRow.id, nowIso));
+          cancelled += 1;
+        }
+      }
+    }
+
+    const latestSyncSeq = await this.executeStatementGroupsInBatches(mutationGroups);
+
     const nextSyncToken = syncResult.nextSyncToken ?? connection.syncToken;
+    const nextConnUpdatedAt = nextMonotonicTimestamp(expectedUpdatedAt, this.now());
     await this.db
       .update(calendarConnections)
       .set({
         syncToken: nextSyncToken,
         lastSyncedAt: nowIso,
         status: 'active',
-        updatedAt: nowIso,
+        updatedAt: nextConnUpdatedAt,
       })
       .where(
         and(eq(calendarConnections.id, connection.id), eq(calendarConnections.userId, userId)),
@@ -876,10 +1348,12 @@ export class CalendarConnectionsService {
       };
     };
 
+    let expectedUpdatedAt = connection.updatedAt;
     try {
       let tokenState = await this.resolveActiveAccessToken(connection, config, {
         forceRefresh: false,
       });
+      expectedUpdatedAt = tokenState.updatedAt;
 
       try {
         return await executeWithToken(tokenState.accessToken);
@@ -889,23 +1363,30 @@ export class CalendarConnectionsService {
           !tokenState.refreshed &&
           tokenState.refreshToken
         ) {
-          tokenState = await this.resolveActiveAccessToken(connection, config, {
-            forceRefresh: true,
-          });
+          tokenState = await this.resolveActiveAccessToken(
+            { ...connection, updatedAt: expectedUpdatedAt },
+            config,
+            { forceRefresh: true },
+          );
+          expectedUpdatedAt = tokenState.updatedAt;
           return await executeWithToken(tokenState.accessToken);
         }
         throw error;
       }
     } catch (error) {
       if (error instanceof CalendarProviderAuthError) {
-        await this.markConnectionNeedsReauth(userId, connection.id);
+        const markedNeedsReauth = await this.markConnectionNeedsReauth(
+          userId,
+          connection.id,
+          expectedUpdatedAt,
+        );
         await this.db
           .update(calendarEvents)
           .set({ syncStatus: 'failed', updatedAt: nowIso })
           .where(and(eq(calendarEvents.id, event.id), eq(calendarEvents.userId, userId)));
         return {
           pushed: false,
-          status: 'needs_reauth',
+          status: markedNeedsReauth ? 'needs_reauth' : 'failed',
           connectionId: connection.id,
         };
       }
@@ -1088,10 +1569,12 @@ export class CalendarConnectionsService {
     };
 
     let watch: Awaited<ReturnType<GoogleCalendarAdapter['registerWatch']>>;
+    let expectedUpdatedAt = connection.updatedAt;
     try {
       let tokenState = await this.resolveActiveAccessToken(connection, config, {
         forceRefresh: false,
       });
+      expectedUpdatedAt = tokenState.updatedAt;
 
       // Best-effort stop any previous Google watch channel before replacing it with a new one.
       if (
@@ -1134,9 +1617,12 @@ export class CalendarConnectionsService {
           !tokenState.refreshed &&
           tokenState.refreshToken
         ) {
-          tokenState = await this.resolveActiveAccessToken(connection, config, {
-            forceRefresh: true,
-          });
+          tokenState = await this.resolveActiveAccessToken(
+            { ...connection, updatedAt: expectedUpdatedAt },
+            config,
+            { forceRefresh: true },
+          );
+          expectedUpdatedAt = tokenState.updatedAt;
           watch = await invokeWatch(tokenState.accessToken);
         } else {
           throw error;
@@ -1144,16 +1630,20 @@ export class CalendarConnectionsService {
       }
     } catch (error) {
       if (error instanceof CalendarProviderAuthError) {
-        await this.markConnectionNeedsReauth(userId, connection.id);
+        const markedNeedsReauth = await this.markConnectionNeedsReauth(
+          userId,
+          connection.id,
+          expectedUpdatedAt,
+        );
         return {
           connectionId: connection.id,
-          status: 'needs_reauth',
+          status: markedNeedsReauth ? 'needs_reauth' : 'active',
         };
       }
       throw error;
     }
 
-    const nowIso = this.now().toISOString();
+    const nextWatchUpdatedAt = nextMonotonicTimestamp(expectedUpdatedAt, this.now());
     await this.db
       .update(calendarConnections)
       .set({
@@ -1161,7 +1651,7 @@ export class CalendarConnectionsService {
         watchResourceId: watch.resourceId,
         watchChannelTokenHash: channelTokenHash,
         watchExpiresAt: watch.expiresAt,
-        updatedAt: nowIso,
+        updatedAt: nextWatchUpdatedAt,
       })
       .where(
         and(eq(calendarConnections.id, connection.id), eq(calendarConnections.userId, userId)),
@@ -1447,7 +1937,12 @@ export class CalendarConnectionsService {
     connection: ConnectionRow,
     config: ResolvedGoogleConfig,
     options: { forceRefresh: boolean },
-  ): Promise<{ accessToken: string; refreshToken: string | null; refreshed: boolean }> {
+  ): Promise<{
+    accessToken: string;
+    refreshToken: string | null;
+    refreshed: boolean;
+    updatedAt: string;
+  }> {
     const accessToken = connection.accessTokenEncrypted
       ? await decryptSecretToken(connection.accessTokenEncrypted, config.tokenEncryptionKey)
       : '';
@@ -1463,7 +1958,7 @@ export class CalendarConnectionsService {
       Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs + TOKEN_REFRESH_BUFFER_MS;
 
     if (!options.forceRefresh && accessToken.length > 0 && !expiringSoon) {
-      return { accessToken, refreshToken, refreshed: false };
+      return { accessToken, refreshToken, refreshed: false, updatedAt: connection.updatedAt };
     }
 
     if (!refreshToken) {
@@ -1492,80 +1987,167 @@ export class CalendarConnectionsService {
       ? await encryptSecretToken(refreshed.refreshToken, config.tokenEncryptionKey)
       : connection.refreshTokenEncrypted;
 
-    const nowIso = this.now().toISOString();
-    await this.db
-      .update(calendarConnections)
-      .set({
-        accessTokenEncrypted: nextAccessEncrypted,
-        refreshTokenEncrypted: nextRefreshEncrypted,
-        tokenExpiresAt: refreshed.expiresAt,
-        status: 'active',
-        updatedAt: nowIso,
-      })
-      .where(
-        and(
-          eq(calendarConnections.id, connection.id),
-          eq(calendarConnections.userId, connection.userId),
-        ),
+    const nextUpdatedAt = nextMonotonicTimestamp(connection.updatedAt, this.now());
+    const updateRes = await this.d1
+      .prepare(
+        `UPDATE calendar_connections
+         SET access_token_encrypted = ?,
+             refresh_token_encrypted = ?,
+             token_expires_at = ?,
+             status = 'active',
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND updated_at = ? AND deleted_at IS NULL
+         RETURNING updated_at`,
+      )
+      .bind(
+        nextAccessEncrypted,
+        nextRefreshEncrypted,
+        refreshed.expiresAt,
+        nextUpdatedAt,
+        connection.id,
+        connection.userId,
+        connection.updatedAt,
+      )
+      .all<{ updated_at: string }>();
+
+    const updatedRow = updateRes.results[0];
+    if (updatedRow) {
+      return {
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken ?? refreshToken,
+        refreshed: true,
+        updatedAt: updatedRow.updated_at,
+      };
+    }
+
+    // 0 rows affected: another concurrent worker already updated or disconnected this row.
+    const latest = await this.getOwnedConnection(connection.userId, connection.id);
+    if (!latest) {
+      throw new CalendarProviderAuthError(
+        'google',
+        'unauthorized',
+        'Google Calendar connection was disconnected',
       );
+    }
+    if (latest.status === 'active' && latest.accessTokenEncrypted) {
+      const latestAccess = await decryptSecretToken(
+        latest.accessTokenEncrypted,
+        config.tokenEncryptionKey,
+      );
+      const latestRefresh = latest.refreshTokenEncrypted
+        ? await decryptSecretToken(latest.refreshTokenEncrypted, config.tokenEncryptionKey)
+        : null;
+      return {
+        accessToken: latestAccess,
+        refreshToken: latestRefresh,
+        refreshed: true,
+        updatedAt: latest.updatedAt,
+      };
+    }
 
     return {
       accessToken: refreshed.accessToken,
       refreshToken: refreshed.refreshToken ?? refreshToken,
       refreshed: true,
+      updatedAt: latest.updatedAt,
     };
   }
 
-  private async markConnectionNeedsReauth(userId: string, connectionId: string): Promise<void> {
-    const nowIso = this.now().toISOString();
-    await this.db
-      .update(calendarConnections)
-      .set({
-        status: 'needs_reauth',
-        updatedAt: nowIso,
-      })
-      .where(and(eq(calendarConnections.id, connectionId), eq(calendarConnections.userId, userId)));
-  }
-
-  private async findMatchingLocalEvent(
+  private async markConnectionNeedsReauth(
     userId: string,
-    providerId: CalendarProviderId,
-    extEvent: ExternalCalendarEvent,
-  ): Promise<EventRow | null> {
-    if (extEvent.cedarEventId) {
-      const [byCedarId] = await this.db
-        .select()
-        .from(calendarEvents)
-        .where(and(eq(calendarEvents.id, extEvent.cedarEventId), eq(calendarEvents.userId, userId)))
-        .limit(1);
-      if (byCedarId) {
-        return byCedarId;
-      }
+    connectionId: string,
+    expectedUpdatedAt?: string,
+  ): Promise<boolean> {
+    if (expectedUpdatedAt === undefined) {
+      const nowIso = this.now().toISOString();
+      await this.db
+        .update(calendarConnections)
+        .set({
+          status: 'needs_reauth',
+          updatedAt: nowIso,
+        })
+        .where(
+          and(
+            eq(calendarConnections.id, connectionId),
+            eq(calendarConnections.userId, userId),
+            isNull(calendarConnections.deletedAt),
+          ),
+        );
+      return true;
     }
 
-    const [byExternalId] = await this.db
-      .select()
-      .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          eq(calendarEvents.providerId, providerId),
-          eq(calendarEvents.externalEventId, extEvent.externalEventId),
-        ),
+    const nextUpdatedAt = nextMonotonicTimestamp(expectedUpdatedAt, this.now());
+    const updateRes = await this.d1
+      .prepare(
+        `UPDATE calendar_connections
+         SET status = 'needs_reauth',
+             updated_at = ?
+         WHERE id = ? AND user_id = ? AND updated_at = ? AND deleted_at IS NULL
+         RETURNING id`,
       )
-      .limit(1);
+      .bind(nextUpdatedAt, connectionId, userId, expectedUpdatedAt)
+      .all<{ id: string }>();
 
-    return byExternalId ?? null;
+    if (updateRes.results.length > 0) {
+      return true;
+    }
+
+    // 0 rows affected: re-read to distinguish a concurrent token refresh from a stale error.
+    const current = await this.d1
+      .prepare(
+        `SELECT status, updated_at, deleted_at
+         FROM calendar_connections
+         WHERE id = ? AND user_id = ?
+         LIMIT 1`,
+      )
+      .bind(connectionId, userId)
+      .first<{ status: CalendarConnectionStatus; updated_at: string; deleted_at: string | null }>();
+
+    if (!current || current.deleted_at !== null) {
+      return false;
+    }
+    if (current.updated_at !== expectedUpdatedAt && current.status === 'active') {
+      // Another concurrent worker already refreshed the token; preserve active status.
+      return false;
+    }
+    return current.status === 'needs_reauth';
   }
 
-  private async applyPulledEvent(
+  private buildSoftDeleteEventStatements(
+    userId: string,
+    eventId: string,
+    nowIso: string,
+  ): D1PreparedStatement[] {
+    const statements: D1PreparedStatement[] = [
+      this.prepareBumpSyncCursor(userId, nowIso),
+      this.d1
+        .prepare(
+          `UPDATE calendar_events
+           SET status = 'cancelled',
+               sync_status = 'synced',
+               deleted_at = COALESCE(deleted_at, ?),
+               version = version + 1,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+        )
+        .bind(nowIso, userId, nowIso, eventId, userId),
+    ];
+    this.appendEventFtsDelete(statements, userId, eventId);
+    return statements;
+  }
+
+  private stagePulledEvent(
     userId: string,
     connection: ConnectionRow,
     extEvent: ExternalCalendarEvent,
+    existing: EventRow | null,
     nowIso: string,
-  ): Promise<{ outcome: 'created' | 'updated' | 'cancelled' | 'skipped'; syncSeq?: number }> {
-    const existing = await this.findMatchingLocalEvent(userId, 'google', extEvent);
-
+  ): {
+    outcome: 'created' | 'updated' | 'cancelled' | 'skipped';
+    statements?: D1PreparedStatement[];
+    updatedRow?: EventRow;
+  } {
     // Loop prevention: skip when external etag matches and cancellation state already matches.
     if (
       existing &&
@@ -1614,15 +2196,25 @@ export class CalendarConnectionsService {
             existing.id,
             userId,
           ),
-        this.d1
-          .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
-          .bind(existing.id, userId, 'event'),
       ];
-      const batchResults = await this.d1.batch(statements);
-      const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
+      this.appendEventFtsDelete(statements, userId, existing.id);
+
       return {
         outcome: 'cancelled',
-        syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+        statements,
+        updatedRow: {
+          ...existing,
+          connectionId: connection.id,
+          providerId: 'google',
+          externalCalendarId: extEvent.externalCalendarId,
+          externalEventId: extEvent.externalEventId,
+          externalEtag: extEvent.etag ?? existing.externalEtag,
+          status: 'cancelled',
+          syncStatus: 'synced',
+          deletedAt: existing.deletedAt ?? nowIso,
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        },
       };
     }
 
@@ -1690,11 +2282,30 @@ export class CalendarConnectionsService {
         title,
         buildEventFtsBody(description, location, existing.sourceQuote),
       );
-      const batchResults = await this.d1.batch(statements);
-      const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
       return {
         outcome: 'updated',
-        syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+        statements,
+        updatedRow: {
+          ...existing,
+          connectionId: connection.id,
+          title,
+          description,
+          startAt: interval.startAt,
+          endAt: interval.endAt,
+          allDay: extEvent.allDay,
+          timezone,
+          location,
+          status: 'confirmed',
+          syncStatus: 'synced',
+          providerId: 'google',
+          externalCalendarId: extEvent.externalCalendarId,
+          externalEventId: extEvent.externalEventId,
+          externalEtag: extEvent.etag,
+          recurrenceRule,
+          deletedAt: null,
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        },
       };
     }
 
@@ -1746,12 +2357,77 @@ export class CalendarConnectionsService {
       title,
       buildEventFtsBody(description, location, null),
     );
-    const batchResults = await this.d1.batch(statements);
-    const seqRow = batchResults[0]?.results[0] as { current_seq?: number } | undefined;
     return {
       outcome: 'created',
-      syncSeq: typeof seqRow?.current_seq === 'number' ? seqRow.current_seq : undefined,
+      statements,
+      updatedRow: {
+        id: eventId,
+        userId,
+        connectionId: connection.id,
+        title,
+        description,
+        startAt: interval.startAt,
+        endAt: interval.endAt,
+        allDay: extEvent.allDay,
+        timezone,
+        location,
+        status: 'confirmed',
+        syncStatus: 'synced',
+        providerId: 'google',
+        externalCalendarId: extEvent.externalCalendarId,
+        externalEventId: extEvent.externalEventId,
+        externalEtag: extEvent.etag,
+        recurrenceRule,
+        sourceNoteId: null,
+        sourceQuote: null,
+        reminderMinutesBefore: null,
+        version: 1,
+        syncSeq: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      },
     };
+  }
+
+  private async executeStatementGroupsInBatches(
+    groups: readonly D1PreparedStatement[][],
+  ): Promise<number> {
+    let latestSyncSeq = 0;
+    let pendingBatch: D1PreparedStatement[] = [];
+    let bumpIndices: number[] = [];
+
+    const flush = async (): Promise<void> => {
+      if (pendingBatch.length === 0) {
+        return;
+      }
+      const batchResults = await this.d1.batch(pendingBatch);
+      for (const idx of bumpIndices) {
+        const seqRow = batchResults[idx]?.results[0] as { current_seq?: number } | undefined;
+        if (typeof seqRow?.current_seq === 'number' && seqRow.current_seq > latestSyncSeq) {
+          latestSyncSeq = seqRow.current_seq;
+        }
+      }
+      pendingBatch = [];
+      bumpIndices = [];
+    };
+
+    for (const group of groups) {
+      if (group.length === 0) {
+        continue;
+      }
+      if (
+        pendingBatch.length > 0 &&
+        pendingBatch.length + group.length > SYNC_WRITE_BATCH_MAX_STATEMENTS
+      ) {
+        await flush();
+      }
+      bumpIndices.push(pendingBatch.length);
+      pendingBatch.push(...group);
+    }
+
+    await flush();
+    return latestSyncSeq;
   }
 
   private prepareBumpSyncCursor(userId: string, nowIso: string): D1PreparedStatement {
@@ -1767,6 +2443,18 @@ export class CalendarConnectionsService {
       .bind(userId, nowIso);
   }
 
+  private appendEventFtsDelete(
+    statements: D1PreparedStatement[],
+    userId: string,
+    eventId: string,
+  ): void {
+    statements.push(
+      this.d1
+        .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
+        .bind(eventId, userId, 'event'),
+    );
+  }
+
   private appendEventFtsUpsert(
     statements: D1PreparedStatement[],
     userId: string,
@@ -1774,10 +2462,8 @@ export class CalendarConnectionsService {
     title: string,
     body: string,
   ): void {
+    this.appendEventFtsDelete(statements, userId, eventId);
     statements.push(
-      this.d1
-        .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
-        .bind(eventId, userId, 'event'),
       this.d1
         .prepare(
           `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)

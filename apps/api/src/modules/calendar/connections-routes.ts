@@ -1,4 +1,8 @@
-import type { ApiErrorCode, ApiErrorResponse } from '@cedar/domain';
+import {
+  type ApiErrorCode,
+  type ApiErrorResponse,
+  UpdateCalendarConnectionInputSchema,
+} from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
@@ -190,6 +194,8 @@ async function parseOptionalJsonBody(
  * Routes:
  * - `GET /` — list connections without exposing encrypted or plaintext tokens
  * - `POST /google/connect` — create HMAC-signed Google OAuth incremental-consent URL
+ * - `GET /:id/calendars` — list writable Google Calendars for an owned connection
+ * - `PATCH /:id` — switch selected calendar, clear sync_token, and re-sync
  * - `POST /:id/sync` — run incremental sync for an owned connection
  * - `DELETE /:id` — revoke token best-effort and soft-delete an owned connection
  */
@@ -281,6 +287,86 @@ export function createCalendarConnectionRoutes(
         }
       }
       return c.json(result, 200);
+    } catch (error) {
+      return handleCalendarConnectionError(c, error);
+    }
+  });
+
+  app.get('/:id/calendars', async (c) => {
+    const userId = requireUserId(c);
+    if (!userId) {
+      return errorResponse(c, 401, 'UNAUTHORIZED', 'Authentication required');
+    }
+
+    const connectionId = c.req.param('id').trim();
+    if (connectionId.length === 0) {
+      return errorResponse(c, 400, 'VALIDATION_ERROR', 'Calendar connection id is required');
+    }
+
+    try {
+      const service = createCalendarConnectionsService({
+        d1: c.env.DB,
+        env: c.env,
+        fetch: options.fetch,
+        googleAdapter: options.googleAdapter,
+        now: options.now,
+        callbackPath: options.callbackPath,
+        webhookPath: options.webhookPath,
+        googleRedirectUri: options.googleRedirectUri,
+        googleWebhookUrl: options.googleWebhookUrl,
+      });
+      const result = await service.listConnectionCalendars(userId, connectionId);
+      return c.json(result, 200);
+    } catch (error) {
+      return handleCalendarConnectionError(c, error);
+    }
+  });
+
+  app.patch('/:id', async (c) => {
+    const userId = requireUserId(c);
+    if (!userId) {
+      return errorResponse(c, 401, 'UNAUTHORIZED', 'Authentication required');
+    }
+
+    const connectionId = c.req.param('id').trim();
+    if (connectionId.length === 0) {
+      return errorResponse(c, 400, 'VALIDATION_ERROR', 'Calendar connection id is required');
+    }
+
+    const rawBody = await parseOptionalJsonBody(c);
+    if (rawBody === 'invalid_json' || rawBody === 'empty') {
+      return errorResponse(c, 400, 'VALIDATION_ERROR', 'Invalid JSON request body');
+    }
+
+    const parsed = UpdateCalendarConnectionInputSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return errorResponse(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        'Invalid calendar connection update payload',
+        {
+          issues: parsed.error.flatten(),
+        },
+      );
+    }
+
+    try {
+      const service = createCalendarConnectionsService({
+        d1: c.env.DB,
+        env: c.env,
+        userHub: c.env.USER_HUB,
+        waitUntil: (promise) => safeWaitUntil(c, promise),
+        fetch: options.fetch,
+        googleAdapter: options.googleAdapter,
+        now: options.now,
+        callbackPath: options.callbackPath,
+        webhookPath: options.webhookPath,
+        googleRedirectUri: options.googleRedirectUri,
+        googleWebhookUrl: options.googleWebhookUrl,
+      });
+      const updated = await service.updateConnection(userId, connectionId, parsed.data);
+      return c.json(updated, 200);
     } catch (error) {
       return handleCalendarConnectionError(c, error);
     }

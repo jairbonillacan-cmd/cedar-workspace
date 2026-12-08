@@ -12,7 +12,7 @@ interface ShortcutRow {
 }
 
 interface ShortcutSection {
-  readonly id: 'global' | 'notes' | 'calendar';
+  readonly id: 'global' | 'notes' | 'tasks' | 'calendar';
   readonly title: string;
   readonly items: readonly ShortcutRow[];
 }
@@ -25,6 +25,7 @@ interface ShortcutsCopy {
   readonly dismissSuffix: string;
   readonly sectionGlobal: string;
   readonly sectionNotes: string;
+  readonly sectionTasks: string;
   readonly sectionCalendar: string;
   readonly globalSearch: string;
   readonly globalShortcuts: string;
@@ -32,10 +33,17 @@ interface ShortcutsCopy {
   readonly notesNewNote: string;
   readonly notesAiQuick: string;
   readonly notesNavigateList: string;
+  readonly tasksQuickAdd: string;
+  readonly tasksViews: string;
+  readonly tasksNavigate: string;
+  readonly tasksToggleDone: string;
   readonly calendarToday: string;
   readonly calendarViews: string;
   readonly calendarNewEvent: string;
   readonly calendarPeriod: string;
+  readonly calendarNudgeTime: string;
+  readonly calendarNudgeDay: string;
+  readonly calendarResizeDuration: string;
 }
 
 const SHORTCUTS_COPY: Readonly<Record<SupportedLocale, ShortcutsCopy>> = {
@@ -47,6 +55,7 @@ const SHORTCUTS_COPY: Readonly<Record<SupportedLocale, ShortcutsCopy>> = {
     dismissSuffix: 'para cerrar',
     sectionGlobal: 'Global',
     sectionNotes: 'Notas',
+    sectionTasks: 'Tareas',
     sectionCalendar: 'Calendario',
     globalSearch: 'Buscar / Paleta de comandos',
     globalShortcuts: 'Atajos de teclado',
@@ -54,10 +63,17 @@ const SHORTCUTS_COPY: Readonly<Record<SupportedLocale, ShortcutsCopy>> = {
     notesNewNote: 'Nueva nota',
     notesAiQuick: 'Ajuste rápido IA en editor',
     notesNavigateList: 'Navegar lista de notas',
+    tasksQuickAdd: 'Nueva tarea rápida',
+    tasksViews: 'Lista / Tablero / En mente',
+    tasksNavigate: 'Navegar tareas',
+    tasksToggleDone: 'Completar tarea seleccionada',
     calendarToday: 'Hoy',
     calendarViews: 'Día / Semana / Agenda',
     calendarNewEvent: 'Nuevo evento',
     calendarPeriod: 'Período anterior / siguiente',
+    calendarNudgeTime: 'Mover evento ±15 min',
+    calendarNudgeDay: 'Mover evento ±1 día',
+    calendarResizeDuration: 'Ajustar duración ±15 min',
   },
   en: {
     title: 'Keyboard shortcuts',
@@ -67,6 +83,7 @@ const SHORTCUTS_COPY: Readonly<Record<SupportedLocale, ShortcutsCopy>> = {
     dismissSuffix: 'to close',
     sectionGlobal: 'Global',
     sectionNotes: 'Notes',
+    sectionTasks: 'Tasks',
     sectionCalendar: 'Calendar',
     globalSearch: 'Search / Command palette',
     globalShortcuts: 'Keyboard shortcuts',
@@ -74,10 +91,17 @@ const SHORTCUTS_COPY: Readonly<Record<SupportedLocale, ShortcutsCopy>> = {
     notesNewNote: 'New note',
     notesAiQuick: 'AI quick action in editor',
     notesNavigateList: 'Navigate notes list',
+    tasksQuickAdd: 'Quick-add task',
+    tasksViews: 'List / Board / In mind',
+    tasksNavigate: 'Navigate tasks',
+    tasksToggleDone: 'Toggle selected task',
     calendarToday: 'Today',
     calendarViews: 'Day / Week / Agenda',
     calendarNewEvent: 'New event',
     calendarPeriod: 'Previous / next period',
+    calendarNudgeTime: 'Move event ±15 min',
+    calendarNudgeDay: 'Move event ±1 day',
+    calendarResizeDuration: 'Resize duration ±15 min',
   },
 };
 
@@ -136,6 +160,34 @@ function buildShortcutSections(copy: ShortcutsCopy, isApple: boolean): readonly 
       ],
     },
     {
+      id: 'tasks',
+      title: copy.sectionTasks,
+      items: [
+        {
+          id: 'tasks-quick-add',
+          label: copy.tasksQuickAdd,
+          keys: ['N'],
+        },
+        {
+          id: 'tasks-views',
+          label: copy.tasksViews,
+          keys: ['1', '2', '3'],
+          separator: '/',
+        },
+        {
+          id: 'tasks-navigate',
+          label: copy.tasksNavigate,
+          keys: ['J', 'K'],
+          separator: '/',
+        },
+        {
+          id: 'tasks-toggle-done',
+          label: copy.tasksToggleDone,
+          keys: ['X'],
+        },
+      ],
+    },
+    {
       id: 'calendar',
       title: copy.sectionCalendar,
       items: [
@@ -160,6 +212,24 @@ function buildShortcutSections(copy: ShortcutsCopy, isApple: boolean): readonly 
           label: copy.calendarPeriod,
           keys: ['[', ']'],
           separator: '/',
+        },
+        {
+          id: 'calendar-nudge-time',
+          label: copy.calendarNudgeTime,
+          keys: isApple ? ['⌥', '↑/↓'] : ['Alt', '↑/↓'],
+          separator: isApple ? undefined : '+',
+        },
+        {
+          id: 'calendar-nudge-day',
+          label: copy.calendarNudgeDay,
+          keys: isApple ? ['⌥', '←/→'] : ['Alt', '←/→'],
+          separator: isApple ? undefined : '+',
+        },
+        {
+          id: 'calendar-resize-duration',
+          label: copy.calendarResizeDuration,
+          keys: isApple ? ['⇧', '↑/↓'] : ['Shift', '↑/↓'],
+          separator: isApple ? undefined : '+',
         },
       ],
     },

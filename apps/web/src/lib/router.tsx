@@ -206,6 +206,10 @@ export function RouterProvider({ initialUrl, children }: RouterProviderProps): R
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>;
 }
 
+export function useOptionalRouter(): RouterContextValue | null {
+  return useContext(RouterContext);
+}
+
 export function useRouter(): RouterContextValue {
   const context = useContext(RouterContext);
   if (!context) {

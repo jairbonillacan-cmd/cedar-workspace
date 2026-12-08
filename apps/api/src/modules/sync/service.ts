@@ -27,6 +27,7 @@ import {
   calendarEvents,
   creditBalances,
   inMindItems,
+  noteAttachments,
   noteTags,
   notes,
   planDefinitions,
@@ -46,6 +47,8 @@ const MAX_PULL_LIMIT = 200;
 export interface SyncServiceOptions {
   now?: () => Date;
   generateId?: () => string;
+  mediaBucket?: R2Bucket;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export interface PullChangesOptions {
@@ -440,10 +443,32 @@ function serializeInMindRow(row: typeof inMindItems.$inferSelect): Record<string
   };
 }
 
+function buildTaskFtsBody(
+  description: string | null,
+  embeddedNote: string | null,
+  sourceQuote: string | null,
+): string {
+  return [description, embeddedNote, sourceQuote]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n');
+}
+
+function buildEventFtsBody(
+  description: string | null,
+  location: string | null,
+  sourceQuote: string | null,
+): string {
+  return [description, location, sourceQuote]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n');
+}
+
 export function createSyncService(d1: D1Database, options: SyncServiceOptions = {}): SyncService {
   const db = createDb(d1);
   const nowFn = options.now ?? (() => new Date());
   const generateId = options.generateId ?? (() => crypto.randomUUID());
+  const mediaBucket = options.mediaBucket;
+  const waitUntil = options.waitUntil;
 
   async function getCurrentSeq(userId: string): Promise<number> {
     const row = await db
@@ -592,6 +617,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     clientId: string | null;
     existingVersion: number;
     existingSyncSeq: number;
+    existingDeletedAt: string | null;
     nowIso: string;
   }): Promise<SyncPushServiceItemResult> {
     try {
@@ -622,7 +648,109 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       status: 'conflict_resolved',
       serverVersion: input.existingVersion,
       syncSeq: input.existingSyncSeq,
+      deleted: true,
+      deletedAt: input.existingDeletedAt,
     };
+  }
+
+  function appendTaskFtsDelete(
+    statements: D1PreparedStatement[],
+    userId: string,
+    taskId: string,
+  ): void {
+    statements.push(
+      d1
+        .prepare('DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type = ?')
+        .bind(taskId, userId, 'task'),
+    );
+  }
+
+  function appendTaskFtsUpsert(
+    statements: D1PreparedStatement[],
+    userId: string,
+    taskId: string,
+    title: string,
+    body: string,
+    transcript: string,
+  ): void {
+    appendTaskFtsDelete(statements, userId, taskId);
+    statements.push(
+      d1
+        .prepare(
+          `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)
+           VALUES (?, ?, 'task', ?, ?, ?)`,
+        )
+        .bind(taskId, userId, title, body, transcript),
+    );
+  }
+
+  function appendEventFtsDelete(
+    statements: D1PreparedStatement[],
+    userId: string,
+    eventId: string,
+  ): void {
+    statements.push(
+      d1
+        .prepare(
+          "DELETE FROM search_fts WHERE entity_id = ? AND user_id = ? AND entity_type IN ('event', 'calendar_event')",
+        )
+        .bind(eventId, userId),
+    );
+  }
+
+  function appendEventFtsUpsert(
+    statements: D1PreparedStatement[],
+    userId: string,
+    eventId: string,
+    title: string,
+    body: string,
+  ): void {
+    appendEventFtsDelete(statements, userId, eventId);
+    statements.push(
+      d1
+        .prepare(
+          `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)
+           VALUES (?, ?, 'event', ?, ?, '')`,
+        )
+        .bind(eventId, userId, title, body),
+    );
+  }
+
+  async function findTargetCreditBalancePeriod(
+    userId: string,
+    currentPeriodYm: string,
+  ): Promise<string | null> {
+    const currentRow = await db
+      .select({ periodYm: creditBalances.periodYm })
+      .from(creditBalances)
+      .where(and(eq(creditBalances.userId, userId), eq(creditBalances.periodYm, currentPeriodYm)))
+      .get();
+    if (currentRow !== undefined) {
+      return currentRow.periodYm;
+    }
+
+    const latestRow = await db
+      .select({ periodYm: creditBalances.periodYm })
+      .from(creditBalances)
+      .where(eq(creditBalances.userId, userId))
+      .orderBy(desc(creditBalances.periodYm))
+      .limit(1)
+      .get();
+
+    return latestRow?.periodYm ?? null;
+  }
+
+  async function loadActiveSubtasksForTask(
+    userId: string,
+    taskId: string,
+  ): Promise<Array<{ id: string; title: string }>> {
+    return db
+      .select({ id: subtasks.id, title: subtasks.title })
+      .from(subtasks)
+      .where(
+        and(eq(subtasks.taskId, taskId), eq(subtasks.userId, userId), isNull(subtasks.deletedAt)),
+      )
+      .orderBy(asc(subtasks.sortOrder), asc(subtasks.createdAt), asc(subtasks.id));
   }
 
   async function getAvailableCredits(userId: string, now: Date): Promise<number> {
@@ -769,8 +897,70 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         return makeRejectedResult(mutation, 'NOT_FOUND', 'Note not found');
       }
 
+      const activeAttachments = await db
+        .select({
+          r2Key: noteAttachments.r2Key,
+          sizeBytes: noteAttachments.sizeBytes,
+          uploadStatus: noteAttachments.uploadStatus,
+        })
+        .from(noteAttachments)
+        .where(
+          and(
+            eq(noteAttachments.noteId, existing.id),
+            eq(noteAttachments.userId, userId),
+            isNull(noteAttachments.deletedAt),
+          ),
+        );
+
       const nextVersion = existing.version + 1;
       const deletedAt = existing.deletedAt ?? nowIso;
+      const entityStatements: D1PreparedStatement[] = [];
+
+      if (activeAttachments.length > 0) {
+        const targetPeriodYm = await findTargetCreditBalancePeriod(userId, getCurrentPeriodYm(now));
+        if (targetPeriodYm !== null) {
+          entityStatements.push(
+            d1
+              .prepare(
+                `UPDATE credit_balances
+                 SET storage_bytes_used = MAX(
+                       0,
+                       storage_bytes_used - COALESCE((
+                         SELECT SUM(size_bytes)
+                         FROM note_attachments
+                         WHERE note_id = ?
+                           AND user_id = ?
+                           AND deleted_at IS NULL
+                           AND upload_status IN ('uploaded', 'processed')
+                       ), 0)
+                     ),
+                     updated_at = ?
+                 WHERE user_id = ? AND period_ym = ?`,
+              )
+              .bind(existing.id, userId, nowIso, userId, targetPeriodYm),
+          );
+        }
+      }
+
+      entityStatements.push(
+        d1
+          .prepare(
+            `UPDATE note_attachments
+             SET deleted_at = ?, updated_at = ?
+             WHERE note_id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(deletedAt, nowIso, existing.id, userId),
+        d1
+          .prepare(
+            `UPDATE notes
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+      );
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -779,21 +969,36 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: nextVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `UPDATE notes
-               SET deleted_at = ?,
-                   updated_at = ?,
-                   version = ?,
-                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
-               WHERE id = ? AND user_id = ?`,
-            )
-            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
+      }
+
+      const r2Keys = activeAttachments.map((item) => item.r2Key);
+      if (mediaBucket && r2Keys.length > 0) {
+        const cleanupPromise = Promise.allSettled(
+          chunkArray(r2Keys, 1000).map((keyChunk) => mediaBucket.delete(keyChunk)),
+        ).then((outcomes) => {
+          const failedChunks = outcomes.filter((outcome) => outcome.status === 'rejected').length;
+          if (failedChunks > 0) {
+            console.error(
+              JSON.stringify({
+                level: 'error',
+                event: 'sync.note_delete.r2_cleanup_failed',
+                userId,
+                noteId: existing.id,
+                keyCount: r2Keys.length,
+                failedChunks,
+              }),
+            );
+          }
+        });
+        if (waitUntil) {
+          waitUntil(cleanupPromise);
+        } else {
+          await cleanupPromise;
+        }
       }
 
       return {
@@ -925,6 +1130,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         clientId,
         existingVersion: existing.version,
         existingSyncSeq: existing.syncSeq,
+        existingDeletedAt: existing.deletedAt,
         nowIso,
       });
     }
@@ -1132,8 +1338,81 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         return makeRejectedResult(mutation, 'NOT_FOUND', 'Task not found');
       }
 
+      const activeSubtasks = await loadActiveSubtasksForTask(userId, existing.id);
       const nextVersion = existing.version + 1;
       const deletedAt = existing.deletedAt ?? nowIso;
+
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `UPDATE tasks
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+      ];
+
+      // Cascade soft-delete active child subtasks with distinct monotonic sync_seq values
+      // so /v1/sync/pull pagination never sees shared sync_seq collisions across entities.
+      for (const sub of activeSubtasks) {
+        entityStatements.push(
+          d1
+            .prepare(
+              `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+               SELECT ?, 1, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM subtasks
+                 WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL
+               )
+               ON CONFLICT(user_id) DO UPDATE SET
+                 current_seq = user_sync_cursors.current_seq + 1,
+                 updated_at = excluded.updated_at`,
+            )
+            .bind(userId, nowIso, sub.id, existing.id, userId),
+          d1
+            .prepare(
+              `UPDATE subtasks
+               SET deleted_at = ?,
+                   updated_at = ?,
+                   version = version + 1,
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+               WHERE id = ? AND task_id = ? AND user_id = ? AND deleted_at IS NULL`,
+            )
+            .bind(deletedAt, nowIso, userId, sub.id, existing.id, userId),
+        );
+      }
+
+      // Safety net for any subtask inserted concurrently between the SELECT and this batch.
+      entityStatements.push(
+        d1
+          .prepare(
+            `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+             SELECT ?, 1, ?
+             WHERE EXISTS (
+               SELECT 1 FROM subtasks
+               WHERE task_id = ? AND user_id = ? AND deleted_at IS NULL
+             )
+             ON CONFLICT(user_id) DO UPDATE SET
+               current_seq = user_sync_cursors.current_seq + 1,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(userId, nowIso, existing.id, userId),
+        d1
+          .prepare(
+            `UPDATE subtasks
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = version + 1,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE task_id = ? AND user_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(deletedAt, nowIso, userId, existing.id, userId),
+      );
+
+      appendTaskFtsDelete(entityStatements, userId, existing.id);
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1142,18 +1421,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: nextVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `UPDATE tasks
-               SET deleted_at = ?,
-                   updated_at = ?,
-                   version = ?,
-                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
-               WHERE id = ? AND user_id = ?`,
-            )
-            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1193,6 +1461,57 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       const completedAt =
         payload.completedAt !== undefined ? payload.completedAt : status === 'done' ? nowIso : null;
       const serverVersion = 1;
+      const description = payload.description ?? null;
+      const sourceQuote = payload.sourceQuote ?? null;
+      const embeddedNote = payload.embeddedNote ?? null;
+
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `INSERT INTO tasks (
+               id, user_id, title, description, status, priority,
+               due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
+               source_note_id, source_quote, embedded_note, sort_order, completed_at,
+               version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?,
+               ?, ?, ?, ?, ?,
+               ?,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )`,
+          )
+          .bind(
+            mutation.entityId,
+            userId,
+            payload.title,
+            description,
+            status,
+            payload.priority ?? 'medium',
+            payload.dueAt ?? null,
+            payload.scheduledStartAt ?? null,
+            payload.scheduledEndAt ?? null,
+            payload.estimatedMinutes ?? null,
+            payload.sourceNoteId ?? null,
+            sourceQuote,
+            embeddedNote,
+            payload.sortOrder ?? 0,
+            completedAt,
+            serverVersion,
+            userId,
+            nowIso,
+            nowIso,
+          ),
+      ];
+      appendTaskFtsUpsert(
+        entityStatements,
+        userId,
+        mutation.entityId,
+        payload.title,
+        buildTaskFtsBody(description, embeddedNote, sourceQuote),
+        '',
+      );
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1201,45 +1520,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: serverVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `INSERT INTO tasks (
-                 id, user_id, title, description, status, priority,
-                 due_at, scheduled_start_at, scheduled_end_at, estimated_minutes,
-                 source_note_id, source_quote, embedded_note, sort_order, completed_at,
-                 version, sync_seq, created_at, updated_at, deleted_at
-               ) VALUES (
-                 ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?,
-                 ?, ?, ?, ?, ?,
-                 ?,
-                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 ?, ?, NULL
-               )`,
-            )
-            .bind(
-              mutation.entityId,
-              userId,
-              payload.title,
-              payload.description ?? null,
-              status,
-              payload.priority ?? 'medium',
-              payload.dueAt ?? null,
-              payload.scheduledStartAt ?? null,
-              payload.scheduledEndAt ?? null,
-              payload.estimatedMinutes ?? null,
-              payload.sourceNoteId ?? null,
-              payload.sourceQuote ?? null,
-              payload.embeddedNote ?? null,
-              payload.sortOrder ?? 0,
-              completedAt,
-              serverVersion,
-              userId,
-              nowIso,
-              nowIso,
-            ),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1263,6 +1544,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         clientId,
         existingVersion: existing.version,
         existingSyncSeq: existing.syncSeq,
+        existingDeletedAt: existing.deletedAt,
         nowIso,
       });
     }
@@ -1278,6 +1560,71 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const nextVersion = existing.version + 1;
+    const nextTitle = payload.title ?? existing.title;
+    const nextDescription =
+      payload.description !== undefined ? payload.description : existing.description;
+    const nextSourceQuote =
+      payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote;
+    const nextEmbeddedNote =
+      payload.embeddedNote !== undefined ? payload.embeddedNote : existing.embeddedNote;
+    const activeSubtasks = await loadActiveSubtasksForTask(userId, existing.id);
+
+    const entityStatements: D1PreparedStatement[] = [
+      d1
+        .prepare(
+          `UPDATE tasks
+           SET title = ?,
+               description = ?,
+               status = ?,
+               priority = ?,
+               due_at = ?,
+               scheduled_start_at = ?,
+               scheduled_end_at = ?,
+               estimated_minutes = ?,
+               source_note_id = ?,
+               source_quote = ?,
+               embedded_note = ?,
+               sort_order = ?,
+               completed_at = ?,
+               version = ?,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?,
+               deleted_at = NULL
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(
+          nextTitle,
+          nextDescription,
+          nextStatus,
+          payload.priority ?? existing.priority,
+          payload.dueAt !== undefined ? payload.dueAt : existing.dueAt,
+          payload.scheduledStartAt !== undefined
+            ? payload.scheduledStartAt
+            : existing.scheduledStartAt,
+          payload.scheduledEndAt !== undefined ? payload.scheduledEndAt : existing.scheduledEndAt,
+          payload.estimatedMinutes !== undefined
+            ? payload.estimatedMinutes
+            : existing.estimatedMinutes,
+          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+          nextSourceQuote,
+          nextEmbeddedNote,
+          payload.sortOrder ?? existing.sortOrder,
+          nextCompletedAt,
+          nextVersion,
+          userId,
+          nowIso,
+          existing.id,
+          userId,
+        ),
+    ];
+    appendTaskFtsUpsert(
+      entityStatements,
+      userId,
+      existing.id,
+      nextTitle,
+      buildTaskFtsBody(nextDescription, nextEmbeddedNote, nextSourceQuote),
+      activeSubtasks.map((sub) => sub.title).join('\n'),
+    );
 
     const batchOutcome = await executeAtomicMutationBatch({
       userId,
@@ -1286,54 +1633,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       status: 'applied',
       resultVersion: nextVersion,
       nowIso,
-      entityStatements: [
-        d1
-          .prepare(
-            `UPDATE tasks
-             SET title = ?,
-                 description = ?,
-                 status = ?,
-                 priority = ?,
-                 due_at = ?,
-                 scheduled_start_at = ?,
-                 scheduled_end_at = ?,
-                 estimated_minutes = ?,
-                 source_note_id = ?,
-                 source_quote = ?,
-                 embedded_note = ?,
-                 sort_order = ?,
-                 completed_at = ?,
-                 version = ?,
-                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 updated_at = ?,
-                 deleted_at = NULL
-             WHERE id = ? AND user_id = ?`,
-          )
-          .bind(
-            payload.title ?? existing.title,
-            payload.description !== undefined ? payload.description : existing.description,
-            nextStatus,
-            payload.priority ?? existing.priority,
-            payload.dueAt !== undefined ? payload.dueAt : existing.dueAt,
-            payload.scheduledStartAt !== undefined
-              ? payload.scheduledStartAt
-              : existing.scheduledStartAt,
-            payload.scheduledEndAt !== undefined ? payload.scheduledEndAt : existing.scheduledEndAt,
-            payload.estimatedMinutes !== undefined
-              ? payload.estimatedMinutes
-              : existing.estimatedMinutes,
-            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-            payload.embeddedNote !== undefined ? payload.embeddedNote : existing.embeddedNote,
-            payload.sortOrder ?? existing.sortOrder,
-            nextCompletedAt,
-            nextVersion,
-            userId,
-            nowIso,
-            existing.id,
-            userId,
-          ),
-      ],
+      entityStatements,
     });
     if (batchOutcome.duplicate) {
       return batchOutcome.result;
@@ -1372,6 +1672,48 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
 
       const nextVersion = existing.version + 1;
       const deletedAt = existing.deletedAt ?? nowIso;
+      const parentTask = await db
+        .select({
+          id: tasks.id,
+          title: tasks.title,
+          description: tasks.description,
+          embeddedNote: tasks.embeddedNote,
+          sourceQuote: tasks.sourceQuote,
+          deletedAt: tasks.deletedAt,
+        })
+        .from(tasks)
+        .where(and(eq(tasks.id, existing.taskId), eq(tasks.userId, userId)))
+        .get();
+
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `UPDATE subtasks
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+      ];
+
+      if (parentTask !== undefined && parentTask.deletedAt === null) {
+        const siblingSubtasks = await loadActiveSubtasksForTask(userId, parentTask.id);
+        const remainingTitles = siblingSubtasks
+          .filter((item) => item.id !== existing.id)
+          .map((item) => item.title);
+        appendTaskFtsUpsert(
+          entityStatements,
+          userId,
+          parentTask.id,
+          parentTask.title,
+          buildTaskFtsBody(parentTask.description, parentTask.embeddedNote, parentTask.sourceQuote),
+          remainingTitles.join('\n'),
+        );
+      } else {
+        appendTaskFtsDelete(entityStatements, userId, existing.taskId);
+      }
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1380,18 +1722,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: nextVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `UPDATE subtasks
-               SET deleted_at = ?,
-                   updated_at = ?,
-                   version = ?,
-                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
-               WHERE id = ? AND user_id = ?`,
-            )
-            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1423,7 +1754,15 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const parentTask = await db
-      .select({ id: tasks.id, userId: tasks.userId })
+      .select({
+        id: tasks.id,
+        userId: tasks.userId,
+        title: tasks.title,
+        description: tasks.description,
+        embeddedNote: tasks.embeddedNote,
+        sourceQuote: tasks.sourceQuote,
+        deletedAt: tasks.deletedAt,
+      })
       .from(tasks)
       .where(eq(tasks.id, targetTaskId))
       .get();
@@ -1445,6 +1784,44 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const serverVersion = 1;
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `INSERT INTO subtasks (
+               id, task_id, user_id, title, completed, sort_order,
+               version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?, ?,
+               ?,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )`,
+          )
+          .bind(
+            mutation.entityId,
+            targetTaskId,
+            userId,
+            payload.title,
+            payload.completed ? 1 : 0,
+            payload.sortOrder ?? 0,
+            serverVersion,
+            userId,
+            nowIso,
+            nowIso,
+          ),
+      ];
+
+      if (parentTask.deletedAt === null) {
+        const siblingSubtasks = await loadActiveSubtasksForTask(userId, targetTaskId);
+        appendTaskFtsUpsert(
+          entityStatements,
+          userId,
+          parentTask.id,
+          parentTask.title,
+          buildTaskFtsBody(parentTask.description, parentTask.embeddedNote, parentTask.sourceQuote),
+          [...siblingSubtasks.map((item) => item.title), payload.title].join('\n'),
+        );
+      }
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1453,32 +1830,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: serverVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `INSERT INTO subtasks (
-                 id, task_id, user_id, title, completed, sort_order,
-                 version, sync_seq, created_at, updated_at, deleted_at
-               ) VALUES (
-                 ?, ?, ?, ?, ?, ?,
-                 ?,
-                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 ?, ?, NULL
-               )`,
-            )
-            .bind(
-              mutation.entityId,
-              targetTaskId,
-              userId,
-              payload.title,
-              payload.completed ? 1 : 0,
-              payload.sortOrder ?? 0,
-              serverVersion,
-              userId,
-              nowIso,
-              nowIso,
-            ),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1502,11 +1854,88 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         clientId,
         existingVersion: existing.version,
         existingSyncSeq: existing.syncSeq,
+        existingDeletedAt: existing.deletedAt,
         nowIso,
       });
     }
 
     const nextVersion = existing.version + 1;
+    const nextTitle = payload.title ?? existing.title;
+    const entityStatements: D1PreparedStatement[] = [
+      d1
+        .prepare(
+          `UPDATE subtasks
+           SET task_id = ?,
+               title = ?,
+               completed = ?,
+               sort_order = ?,
+               version = ?,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?,
+               deleted_at = NULL
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(
+          targetTaskId,
+          nextTitle,
+          (payload.completed ?? existing.completed) ? 1 : 0,
+          payload.sortOrder ?? existing.sortOrder,
+          nextVersion,
+          userId,
+          nowIso,
+          existing.id,
+          userId,
+        ),
+    ];
+
+    if (parentTask.deletedAt === null) {
+      const siblingSubtasks = await loadActiveSubtasksForTask(userId, targetTaskId);
+      const foundExisting = siblingSubtasks.some((item) => item.id === existing.id);
+      const updatedTitles = foundExisting
+        ? siblingSubtasks.map((item) => (item.id === existing.id ? nextTitle : item.title))
+        : [...siblingSubtasks.map((item) => item.title), nextTitle];
+      appendTaskFtsUpsert(
+        entityStatements,
+        userId,
+        parentTask.id,
+        parentTask.title,
+        buildTaskFtsBody(parentTask.description, parentTask.embeddedNote, parentTask.sourceQuote),
+        updatedTitles.join('\n'),
+      );
+    }
+
+    if (existing.taskId !== targetTaskId) {
+      const previousParent = await db
+        .select({
+          id: tasks.id,
+          title: tasks.title,
+          description: tasks.description,
+          embeddedNote: tasks.embeddedNote,
+          sourceQuote: tasks.sourceQuote,
+          deletedAt: tasks.deletedAt,
+        })
+        .from(tasks)
+        .where(and(eq(tasks.id, existing.taskId), eq(tasks.userId, userId)))
+        .get();
+      if (previousParent !== undefined && previousParent.deletedAt === null) {
+        const previousSiblings = await loadActiveSubtasksForTask(userId, previousParent.id);
+        const remainingPreviousTitles = previousSiblings
+          .filter((item) => item.id !== existing.id)
+          .map((item) => item.title);
+        appendTaskFtsUpsert(
+          entityStatements,
+          userId,
+          previousParent.id,
+          previousParent.title,
+          buildTaskFtsBody(
+            previousParent.description,
+            previousParent.embeddedNote,
+            previousParent.sourceQuote,
+          ),
+          remainingPreviousTitles.join('\n'),
+        );
+      }
+    }
 
     const batchOutcome = await executeAtomicMutationBatch({
       userId,
@@ -1515,32 +1944,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       status: 'applied',
       resultVersion: nextVersion,
       nowIso,
-      entityStatements: [
-        d1
-          .prepare(
-            `UPDATE subtasks
-             SET task_id = ?,
-                 title = ?,
-                 completed = ?,
-                 sort_order = ?,
-                 version = ?,
-                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 updated_at = ?,
-                 deleted_at = NULL
-             WHERE id = ? AND user_id = ?`,
-          )
-          .bind(
-            targetTaskId,
-            payload.title ?? existing.title,
-            (payload.completed ?? existing.completed) ? 1 : 0,
-            payload.sortOrder ?? existing.sortOrder,
-            nextVersion,
-            userId,
-            nowIso,
-            existing.id,
-            userId,
-          ),
-      ],
+      entityStatements,
     });
     if (batchOutcome.duplicate) {
       return batchOutcome.result;
@@ -1579,6 +1983,19 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
 
       const nextVersion = existing.version + 1;
       const deletedAt = existing.deletedAt ?? nowIso;
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `UPDATE calendar_events
+             SET deleted_at = ?,
+                 updated_at = ?,
+                 version = ?,
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
+      ];
+      appendEventFtsDelete(entityStatements, userId, existing.id);
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1587,18 +2004,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: nextVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `UPDATE calendar_events
-               SET deleted_at = ?,
-                   updated_at = ?,
-                   version = ?,
-                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?)
-               WHERE id = ? AND user_id = ?`,
-            )
-            .bind(deletedAt, nowIso, nextVersion, userId, existing.id, userId),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1656,6 +2062,57 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       }
 
       const serverVersion = 1;
+      const description = payload.description ?? null;
+      const location = payload.location ?? null;
+      const sourceQuote = payload.sourceQuote ?? null;
+      const entityStatements: D1PreparedStatement[] = [
+        d1
+          .prepare(
+            `INSERT INTO calendar_events (
+               id, user_id, connection_id, title, description, start_at, end_at,
+               all_day, timezone, location, status, sync_status,
+               provider_id, external_calendar_id, external_event_id, external_etag,
+               recurrence_rule, source_note_id, source_quote, reminder_minutes_before,
+               version, sync_seq, created_at, updated_at, deleted_at
+             ) VALUES (
+               ?, ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?, 'local_only',
+               NULL, NULL, NULL, NULL,
+               ?, ?, ?, ?,
+               ?,
+               (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               ?, ?, NULL
+             )`,
+          )
+          .bind(
+            mutation.entityId,
+            userId,
+            payload.connectionId ?? null,
+            payload.title,
+            description,
+            payload.startAt,
+            payload.endAt,
+            payload.allDay ? 1 : 0,
+            payload.timezone ?? 'UTC',
+            location,
+            payload.status ?? 'confirmed',
+            payload.recurrenceRule ?? null,
+            payload.sourceNoteId ?? null,
+            sourceQuote,
+            payload.reminderMinutesBefore ?? null,
+            serverVersion,
+            userId,
+            nowIso,
+            nowIso,
+          ),
+      ];
+      appendEventFtsUpsert(
+        entityStatements,
+        userId,
+        mutation.entityId,
+        payload.title,
+        buildEventFtsBody(description, location, sourceQuote),
+      );
 
       const batchOutcome = await executeAtomicMutationBatch({
         userId,
@@ -1664,47 +2121,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         status: 'applied',
         resultVersion: serverVersion,
         nowIso,
-        entityStatements: [
-          d1
-            .prepare(
-              `INSERT INTO calendar_events (
-                 id, user_id, connection_id, title, description, start_at, end_at,
-                 all_day, timezone, location, status, sync_status,
-                 provider_id, external_calendar_id, external_event_id, external_etag,
-                 recurrence_rule, source_note_id, source_quote, reminder_minutes_before,
-                 version, sync_seq, created_at, updated_at, deleted_at
-               ) VALUES (
-                 ?, ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, 'local_only',
-                 NULL, NULL, NULL, NULL,
-                 ?, ?, ?, ?,
-                 ?,
-                 (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 ?, ?, NULL
-               )`,
-            )
-            .bind(
-              mutation.entityId,
-              userId,
-              payload.connectionId ?? null,
-              payload.title,
-              payload.description ?? null,
-              payload.startAt,
-              payload.endAt,
-              payload.allDay ? 1 : 0,
-              payload.timezone ?? 'UTC',
-              payload.location ?? null,
-              payload.status ?? 'confirmed',
-              payload.recurrenceRule ?? null,
-              payload.sourceNoteId ?? null,
-              payload.sourceQuote ?? null,
-              payload.reminderMinutesBefore ?? null,
-              serverVersion,
-              userId,
-              nowIso,
-              nowIso,
-            ),
-        ],
+        entityStatements,
       });
       if (batchOutcome.duplicate) {
         return batchOutcome.result;
@@ -1728,6 +2145,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         clientId,
         existingVersion: existing.version,
         existingSyncSeq: existing.syncSeq,
+        existingDeletedAt: existing.deletedAt,
         nowIso,
       });
     }
@@ -1743,6 +2161,66 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
     }
 
     const nextVersion = existing.version + 1;
+    const nextTitle = payload.title ?? existing.title;
+    const nextDescription =
+      payload.description !== undefined ? payload.description : existing.description;
+    const nextLocation = payload.location !== undefined ? payload.location : existing.location;
+    const nextSourceQuote =
+      payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote;
+
+    const entityStatements: D1PreparedStatement[] = [
+      d1
+        .prepare(
+          `UPDATE calendar_events
+           SET connection_id = ?,
+               title = ?,
+               description = ?,
+               start_at = ?,
+               end_at = ?,
+               all_day = ?,
+               timezone = ?,
+               location = ?,
+               status = ?,
+               recurrence_rule = ?,
+               source_note_id = ?,
+               source_quote = ?,
+               reminder_minutes_before = ?,
+               version = ?,
+               sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+               updated_at = ?,
+               deleted_at = NULL
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(
+          payload.connectionId !== undefined ? payload.connectionId : existing.connectionId,
+          nextTitle,
+          nextDescription,
+          nextStartAt,
+          nextEndAt,
+          (payload.allDay ?? existing.allDay) ? 1 : 0,
+          payload.timezone ?? existing.timezone,
+          nextLocation,
+          payload.status ?? existing.status,
+          payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule,
+          payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
+          nextSourceQuote,
+          payload.reminderMinutesBefore !== undefined
+            ? payload.reminderMinutesBefore
+            : existing.reminderMinutesBefore,
+          nextVersion,
+          userId,
+          nowIso,
+          existing.id,
+          userId,
+        ),
+    ];
+    appendEventFtsUpsert(
+      entityStatements,
+      userId,
+      existing.id,
+      nextTitle,
+      buildEventFtsBody(nextDescription, nextLocation, nextSourceQuote),
+    );
 
     // Server-managed Google Calendar sync columns (sync_status, provider_id, external_calendar_id,
     // external_event_id, external_etag) are intentionally excluded from client sync upserts.
@@ -1753,52 +2231,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
       status: 'applied',
       resultVersion: nextVersion,
       nowIso,
-      entityStatements: [
-        d1
-          .prepare(
-            `UPDATE calendar_events
-             SET connection_id = ?,
-                 title = ?,
-                 description = ?,
-                 start_at = ?,
-                 end_at = ?,
-                 all_day = ?,
-                 timezone = ?,
-                 location = ?,
-                 status = ?,
-                 recurrence_rule = ?,
-                 source_note_id = ?,
-                 source_quote = ?,
-                 reminder_minutes_before = ?,
-                 version = ?,
-                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
-                 updated_at = ?,
-                 deleted_at = NULL
-             WHERE id = ? AND user_id = ?`,
-          )
-          .bind(
-            payload.connectionId !== undefined ? payload.connectionId : existing.connectionId,
-            payload.title ?? existing.title,
-            payload.description !== undefined ? payload.description : existing.description,
-            nextStartAt,
-            nextEndAt,
-            (payload.allDay ?? existing.allDay) ? 1 : 0,
-            payload.timezone ?? existing.timezone,
-            payload.location !== undefined ? payload.location : existing.location,
-            payload.status ?? existing.status,
-            payload.recurrenceRule !== undefined ? payload.recurrenceRule : existing.recurrenceRule,
-            payload.sourceNoteId !== undefined ? payload.sourceNoteId : existing.sourceNoteId,
-            payload.sourceQuote !== undefined ? payload.sourceQuote : existing.sourceQuote,
-            payload.reminderMinutesBefore !== undefined
-              ? payload.reminderMinutesBefore
-              : existing.reminderMinutesBefore,
-            nextVersion,
-            userId,
-            nowIso,
-            existing.id,
-            userId,
-          ),
-      ],
+      entityStatements,
     });
     if (batchOutcome.duplicate) {
       return batchOutcome.result;
@@ -1962,6 +2395,7 @@ export function createSyncService(d1: D1Database, options: SyncServiceOptions = 
         clientId,
         existingVersion: existing.version,
         existingSyncSeq: existing.syncSeq,
+        existingDeletedAt: existing.deletedAt,
         nowIso,
       });
     }

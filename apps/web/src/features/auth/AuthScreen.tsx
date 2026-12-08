@@ -4,7 +4,7 @@ import { Button, Input } from '@cedar/ui';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Globe, Moon, Sun, X } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { CedarMark } from '../../components/CedarMark';
-import { useAuth } from '../../lib/auth-context';
+import { useAuthState } from '../../lib/auth-context';
 import { appEnv } from '../../lib/env';
 import { useI18n } from '../../lib/i18n';
 import { Link, useRouter } from '../../lib/router';
@@ -133,7 +133,7 @@ export function AuthScreen({
   const { locale, setLocale, t } = useI18n();
   const resolvedTheme = useResolvedTheme();
   const { setMode } = useThemeActions();
-  const { signInEmail, signUpEmail, signInWithGoogle } = useAuth();
+  const { signInEmail, signUpEmail, signInWithGoogle } = useAuthState();
   const { replace } = useRouter();
 
   const copy = AUTH_LOCAL_COPY[locale];

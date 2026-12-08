@@ -1,6 +1,7 @@
 import type {
   AiExtractionOutput,
   ApiErrorCode,
+  FreeBusySlot,
   ProposedEvent,
   ProposedInMind,
   ProposedTag,
@@ -141,6 +142,30 @@ function formatEventTimeRange(
   return dayPart ? `${dayPart} · ${range}` : range;
 }
 
+function formatAlternativeSlotClockRange(slot: FreeBusySlot | null | undefined): string | null {
+  if (!slot) {
+    return null;
+  }
+  const start = new Date(slot.startAt);
+  const end = new Date(slot.endAt);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return null;
+  }
+  const startClock = `${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`;
+  const endClock = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+  return `${startClock}–${endClock}`;
+}
+
+function getNextTaskPriority(current: TaskPriority): TaskPriority {
+  if (current === 'low') {
+    return 'medium';
+  }
+  if (current === 'medium') {
+    return 'high';
+  }
+  return 'low';
+}
+
 function formatPriorityLabel(priority: TaskPriority, locale: SupportedLocale): string {
   if (locale === 'en') {
     if (priority === 'high') {
@@ -198,6 +223,12 @@ export function AiProposalTray({
 
   const [resolvedKeys, setResolvedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [editedTitles, setEditedTitles] = useState<Readonly<Record<string, string>>>({});
+  const [editedPriorities, setEditedPriorities] = useState<Readonly<Record<string, TaskPriority>>>(
+    {},
+  );
+  const [appliedEventSlots, setAppliedEventSlots] = useState<
+    Readonly<Record<string, { readonly startAt: string; readonly endAt: string }>>
+  >({});
   const [statusMessage, setStatusMessage] = useState('');
   const lastEmittedQuoteRef = useRef<string | null>(null);
 
@@ -206,6 +237,8 @@ export function AiProposalTray({
     if (extraction !== undefined) {
       setResolvedKeys(new Set());
       setEditedTitles({});
+      setEditedPriorities({});
+      setAppliedEventSlots({});
       lastEmittedQuoteRef.current = null;
     }
   }, [extraction]);
@@ -241,6 +274,10 @@ export function AiProposalTray({
             quotaNotice: 'No AI credits available. Your note was saved without AI processing.',
             retryLabel: 'Retry',
             conflictLabel: 'Schedule conflict',
+            useAlternativeSlot: (range: string) => `Use ${range}`,
+            slotAppliedFeedback: (range: string) => `Time updated to ${range}`,
+            priorityButtonAria: (label: string) => `Priority: ${label}. Change priority`,
+            priorityUpdatedFeedback: (label: string) => `Priority set to ${label}`,
             nudgeDays: (days: number) =>
               days === 1 ? 'Remind in 1 day' : `Remind in ${days} days`,
             subtasksCount: (count: number) => (count === 1 ? '1 subtask' : `${count} subtasks`),
@@ -267,6 +304,10 @@ export function AiProposalTray({
             quotaNotice: 'Sin créditos de IA disponibles. Tu nota se guardó sin cambios.',
             retryLabel: 'Reintentar',
             conflictLabel: 'Conflicto de horario',
+            useAlternativeSlot: (range: string) => `Usar ${range}`,
+            slotAppliedFeedback: (range: string) => `Horario actualizado a ${range}`,
+            priorityButtonAria: (label: string) => `Prioridad: ${label}. Cambiar prioridad`,
+            priorityUpdatedFeedback: (label: string) => `Prioridad cambiada a ${label}`,
             nudgeDays: (days: number) =>
               days === 1 ? 'Recordar en 1 día' : `Recordar en ${days} días`,
             subtasksCount: (count: number) => (count === 1 ? '1 subtarea' : `${count} subtareas`),
@@ -347,6 +388,48 @@ export function AiProposalTray({
     setEditedTitles((prev) => ({ ...prev, [key]: value }));
   }, []);
 
+  const getEditedPriority = useCallback(
+    (key: string, fallback: TaskPriority): TaskPriority => editedPriorities[key] ?? fallback,
+    [editedPriorities],
+  );
+
+  const handleCycleTaskPriority = useCallback(
+    (key: string, currentPriority: TaskPriority) => {
+      const nextPriority = getNextTaskPriority(currentPriority);
+      setEditedPriorities((prev) => ({ ...prev, [key]: nextPriority }));
+      setStatusMessage(copy.priorityUpdatedFeedback(formatPriorityLabel(nextPriority, locale)));
+    },
+    [copy, locale],
+  );
+
+  const resolveEffectiveEvent = useCallback(
+    (key: string, event: ProposedEvent): ProposedEvent => {
+      const override = appliedEventSlots[key];
+      if (!override) {
+        return event;
+      }
+      return {
+        ...event,
+        startAt: override.startAt,
+        endAt: override.endAt,
+        conflictDetected: false,
+        suggestedAlternativeSlot: null,
+      };
+    },
+    [appliedEventSlots],
+  );
+
+  const handleApplyAlternativeSlot = useCallback(
+    (key: string, slot: FreeBusySlot, clockRange: string) => {
+      setAppliedEventSlots((prev) => ({
+        ...prev,
+        [key]: { startAt: slot.startAt, endAt: slot.endAt },
+      }));
+      setStatusMessage(copy.slotAppliedFeedback(clockRange));
+    },
+    [copy],
+  );
+
   const markResolved = useCallback((key: string) => {
     setResolvedKeys((prev) => {
       const next = new Set(prev);
@@ -379,23 +462,39 @@ export function AiProposalTray({
   const handleAcceptTaskRow = useCallback(
     (entry: IndexedProposal<ProposedTask>) => {
       const nextTitle = getEditedTitle(entry.key, entry.item.title).trim() || entry.item.title;
+      const nextPriority = getEditedPriority(entry.key, entry.item.priority);
       markResolved(entry.key);
       emitHoverSourceQuote(null);
-      onAcceptTask?.({ ...entry.item, title: nextTitle }, entry.index);
+      onAcceptTask?.({ ...entry.item, title: nextTitle, priority: nextPriority }, entry.index);
       setStatusMessage(copy.acceptedFeedback);
     },
-    [copy.acceptedFeedback, emitHoverSourceQuote, getEditedTitle, markResolved, onAcceptTask],
+    [
+      copy.acceptedFeedback,
+      emitHoverSourceQuote,
+      getEditedPriority,
+      getEditedTitle,
+      markResolved,
+      onAcceptTask,
+    ],
   );
 
   const handleAcceptEventRow = useCallback(
     (entry: IndexedProposal<ProposedEvent>) => {
-      const nextTitle = getEditedTitle(entry.key, entry.item.title).trim() || entry.item.title;
+      const effective = resolveEffectiveEvent(entry.key, entry.item);
+      const nextTitle = getEditedTitle(entry.key, effective.title).trim() || effective.title;
       markResolved(entry.key);
       emitHoverSourceQuote(null);
-      onAcceptEvent?.({ ...entry.item, title: nextTitle }, entry.index);
+      onAcceptEvent?.({ ...effective, title: nextTitle }, entry.index);
       setStatusMessage(copy.acceptedFeedback);
     },
-    [copy.acceptedFeedback, emitHoverSourceQuote, getEditedTitle, markResolved, onAcceptEvent],
+    [
+      copy.acceptedFeedback,
+      emitHoverSourceQuote,
+      getEditedTitle,
+      markResolved,
+      onAcceptEvent,
+      resolveEffectiveEvent,
+    ],
   );
 
   const handleAcceptInMindRow = useCallback(
@@ -427,11 +526,15 @@ export function AiProposalTray({
     const acceptedTasks = pendingTasks.map((entry) => ({
       ...entry.item,
       title: getEditedTitle(entry.key, entry.item.title).trim() || entry.item.title,
+      priority: getEditedPriority(entry.key, entry.item.priority),
     }));
-    const acceptedEvents = pendingEvents.map((entry) => ({
-      ...entry.item,
-      title: getEditedTitle(entry.key, entry.item.title).trim() || entry.item.title,
-    }));
+    const acceptedEvents = pendingEvents.map((entry) => {
+      const effective = resolveEffectiveEvent(entry.key, entry.item);
+      return {
+        ...effective,
+        title: getEditedTitle(entry.key, effective.title).trim() || effective.title,
+      };
+    });
     const acceptedInMind = pendingInMind.map((entry) => ({
       ...entry.item,
       title: getEditedTitle(entry.key, entry.item.title).trim() || entry.item.title,
@@ -484,6 +587,7 @@ export function AiProposalTray({
     copy.acceptedAllFeedback,
     emitHoverSourceQuote,
     extraction?.tags,
+    getEditedPriority,
     getEditedTitle,
     onAcceptAll,
     onAcceptEvent,
@@ -492,6 +596,7 @@ export function AiProposalTray({
     pendingEvents,
     pendingInMind,
     pendingTasks,
+    resolveEffectiveEvent,
     resolvedKeys,
     totalActionableCount,
   ]);
@@ -654,13 +759,14 @@ export function AiProposalTray({
                 <AnimatePresence mode="popLayout" initial={false}>
                   {pendingTasks.map((entry) => {
                     const titleValue = getEditedTitle(entry.key, entry.item.title);
+                    const effectivePriority = getEditedPriority(entry.key, entry.item.priority);
                     const dueText = formatFriendlyDateTime(
                       entry.item.dueAt,
                       locale,
                       referenceNow,
                       false,
                     );
-                    const priorityText = formatPriorityLabel(entry.item.priority, locale);
+                    const priorityText = formatPriorityLabel(effectivePriority, locale);
                     const subtasksLength = entry.item.subtasks?.length ?? 0;
                     const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
 
@@ -726,13 +832,18 @@ export function AiProposalTray({
                         </div>
 
                         <div className="cedar-ai-proposal__meta">
-                          <span
-                            className="cedar-ai-proposal__meta-item"
-                            data-priority={entry.item.priority}
+                          <button
+                            type="button"
+                            className="cedar-ai-proposal__meta-item cedar-ai-proposal__priority-btn cedar-pressable"
+                            data-priority={effectivePriority}
+                            data-testid={`proposal-task-priority-${entry.index}`}
+                            aria-label={copy.priorityButtonAria(priorityText)}
+                            title={copy.priorityButtonAria(priorityText)}
+                            onClick={() => handleCycleTaskPriority(entry.key, effectivePriority)}
                           >
                             <Flag size={11} strokeWidth={1.5} aria-hidden="true" />
                             <span>{priorityText}</span>
-                          </span>
+                          </button>
 
                           {dueText ? (
                             <span className="cedar-ai-proposal__meta-item cedar-tabular">
@@ -779,9 +890,17 @@ export function AiProposalTray({
               <ul className="cedar-ai-tray__list" aria-label={copy.eventsGroup}>
                 <AnimatePresence mode="popLayout" initial={false}>
                   {pendingEvents.map((entry) => {
-                    const titleValue = getEditedTitle(entry.key, entry.item.title);
-                    const rangeText = formatEventTimeRange(entry.item, locale, referenceNow);
-                    const rowQuote = resolveProposalQuote(entry.item.sourceQuote, entry.item.title);
+                    const effectiveEvent = resolveEffectiveEvent(entry.key, entry.item);
+                    const titleValue = getEditedTitle(entry.key, effectiveEvent.title);
+                    const rangeText = formatEventTimeRange(effectiveEvent, locale, referenceNow);
+                    const rowQuote = resolveProposalQuote(
+                      effectiveEvent.sourceQuote,
+                      effectiveEvent.title,
+                    );
+                    const suggestedSlot = effectiveEvent.conflictDetected
+                      ? (effectiveEvent.suggestedAlternativeSlot ?? null)
+                      : null;
+                    const altSlotRange = formatAlternativeSlotClockRange(suggestedSlot);
 
                     return (
                       <m.li
@@ -859,11 +978,30 @@ export function AiProposalTray({
                             </span>
                           ) : null}
 
-                          {entry.item.conflictDetected ? (
-                            <span className="cedar-ai-proposal__meta-item" data-tone="warning">
-                              <AlertCircle size={11} strokeWidth={1.5} aria-hidden="true" />
-                              <span>{copy.conflictLabel}</span>
-                            </span>
+                          {effectiveEvent.conflictDetected ? (
+                            <>
+                              <span className="cedar-ai-proposal__meta-item" data-tone="warning">
+                                <AlertCircle size={11} strokeWidth={1.5} aria-hidden="true" />
+                                <span>{copy.conflictLabel}</span>
+                              </span>
+                              {suggestedSlot && altSlotRange ? (
+                                <button
+                                  type="button"
+                                  data-testid={`proposal-event-alt-slot-${entry.index}`}
+                                  className="cedar-ai-proposal__slot-pill cedar-tabular cedar-pressable"
+                                  onClick={() =>
+                                    handleApplyAlternativeSlot(
+                                      entry.key,
+                                      suggestedSlot,
+                                      altSlotRange,
+                                    )
+                                  }
+                                >
+                                  <Clock size={11} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{copy.useAlternativeSlot(altSlotRange)}</span>
+                                </button>
+                              ) : null}
+                            </>
                           ) : null}
                         </div>
                       </m.li>

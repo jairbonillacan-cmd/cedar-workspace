@@ -29,15 +29,39 @@ import {
 } from 'lucide-react';
 import {
   type ChangeEvent,
+  type FocusEvent,
   type MouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import { useI18n } from '../../lib/i18n';
+
+const TOOLBAR_ITEM_IDS = [
+  'block-format',
+  'undo',
+  'redo',
+  'bold',
+  'italic',
+  'underline',
+  'strike',
+  'bullet-list',
+  'ordered-list',
+  'attach-image',
+  'attach-pdf',
+  'voice',
+] as const;
+
+type ToolbarItemId = (typeof TOOLBAR_ITEM_IDS)[number];
+
+function isToolbarItemId(value: string | null): value is ToolbarItemId {
+  return value !== null && (TOOLBAR_ITEM_IDS as readonly string[]).includes(value);
+}
 
 export type BlockFormatKind = 'paragraph' | 'h1' | 'h2' | 'h3' | 'quote';
 
@@ -107,6 +131,8 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Partial<Record<ToolbarItemId, HTMLButtonElement | null>>>({});
+  const [activeItemId, setActiveItemId] = useState<ToolbarItemId>('block-format');
 
   const copy = useMemo(
     () =>
@@ -242,76 +268,133 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
     };
   }, []);
 
-  // Fallback roving-tabindex keyboard nav for toolbar when native focusgroup is unsupported
+  const supportsNativeFocusgroup =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+
+  const isItemDisabled = useCallback(
+    (id: ToolbarItemId): boolean => {
+      if (id === 'undo') {
+        return !toolbarState.canUndo;
+      }
+      if (id === 'redo') {
+        return !toolbarState.canRedo;
+      }
+      return false;
+    },
+    [toolbarState.canRedo, toolbarState.canUndo],
+  );
+
+  // Deterministically keep exactly ONE enabled toolbar button at tabIndex={0} whenever Undo/Redo disable.
+  const effectiveActiveItemId: ToolbarItemId = isItemDisabled(activeItemId)
+    ? (TOOLBAR_ITEM_IDS.find((id) => !isItemDisabled(id)) ?? 'block-format')
+    : activeItemId;
+
   useEffect(() => {
-    const bar = toolbarRef.current;
-    if (!bar || typeof HTMLElement === 'undefined' || 'focusGroup' in HTMLElement.prototype) {
-      return;
+    if (effectiveActiveItemId !== activeItemId) {
+      setActiveItemId(effectiveActiveItemId);
     }
+  }, [activeItemId, effectiveActiveItemId]);
 
-    const getItems = (): HTMLButtonElement[] =>
-      Array.from(bar.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
+  const setItemRef = useCallback(
+    (id: ToolbarItemId) => (node: HTMLButtonElement | null) => {
+      itemRefs.current[id] = node;
+    },
+    [],
+  );
 
-    const syncInitial = () => {
-      const items = getItems();
-      const hasZero = items.some((btn) => btn.tabIndex === 0);
-      if (!hasZero && items.length > 0) {
-        items.forEach((btn, idx) => {
-          btn.tabIndex = idx === 0 ? 0 : -1;
-        });
-      }
-    };
-    syncInitial();
+  const getItemTabIndex = (id: ToolbarItemId): number | undefined => {
+    if (supportsNativeFocusgroup) {
+      return undefined;
+    }
+    if (isItemDisabled(id)) {
+      return -1;
+    }
+    return effectiveActiveItemId === id ? 0 : -1;
+  };
 
-    const handleFocusIn = (event: FocusEvent) => {
-      const items = getItems();
-      const target = event.target;
-      if (target instanceof HTMLButtonElement && items.includes(target)) {
-        for (const btn of items) {
-          btn.tabIndex = btn === target ? 0 : -1;
-        }
-      }
-    };
-
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      const items = getItems();
-      if (items.length === 0) {
+  const handleToolbarFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (supportsNativeFocusgroup) {
         return;
       }
       const target = event.target;
       if (!(target instanceof HTMLButtonElement)) {
         return;
       }
-      const currentIdx = items.indexOf(target);
+      const id = target.getAttribute('data-toolbar-item');
+      if (isToolbarItemId(id) && !isItemDisabled(id)) {
+        setActiveItemId(id);
+      }
+    },
+    [isItemDisabled, supportsNativeFocusgroup],
+  );
+
+  const handleToolbarKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (supportsNativeFocusgroup) {
+        return;
+      }
+      if (
+        event.key !== 'ArrowRight' &&
+        event.key !== 'ArrowLeft' &&
+        event.key !== 'Home' &&
+        event.key !== 'End'
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof HTMLButtonElement)) {
+        return;
+      }
+      const currentAttr = target.getAttribute('data-toolbar-item');
+      if (!isToolbarItemId(currentAttr)) {
+        return;
+      }
+
+      const enabledIds = TOOLBAR_ITEM_IDS.filter((id) => {
+        if (isItemDisabled(id)) {
+          return false;
+        }
+        const button = itemRefs.current[id];
+        return button !== null && button !== undefined && !button.disabled;
+      });
+      if (enabledIds.length === 0) {
+        return;
+      }
+
+      const currentIdx = enabledIds.indexOf(currentAttr);
       if (currentIdx === -1) {
         return;
       }
 
-      const rtl = getComputedStyle(bar).direction === 'rtl';
-      let nextIdx: number | null = null;
+      const bar = toolbarRef.current;
+      const rtl =
+        bar !== null && typeof window !== 'undefined' && typeof getComputedStyle === 'function'
+          ? getComputedStyle(bar).direction === 'rtl'
+          : false;
+
+      let nextIdx: number;
       if (event.key === 'ArrowRight') {
-        nextIdx = (currentIdx + (rtl ? -1 : 1) + items.length) % items.length;
+        nextIdx = (currentIdx + (rtl ? -1 : 1) + enabledIds.length) % enabledIds.length;
       } else if (event.key === 'ArrowLeft') {
-        nextIdx = (currentIdx + (rtl ? 1 : -1) + items.length) % items.length;
+        nextIdx = (currentIdx + (rtl ? 1 : -1) + enabledIds.length) % enabledIds.length;
       } else if (event.key === 'Home') {
         nextIdx = 0;
-      } else if (event.key === 'End') {
-        nextIdx = items.length - 1;
+      } else {
+        nextIdx = enabledIds.length - 1;
       }
 
-      if (nextIdx !== null) {
-        event.preventDefault();
-        items[nextIdx]?.focus();
+      const nextId = enabledIds[nextIdx];
+      if (!nextId) {
+        return;
       }
-    };
 
-    bar.addEventListener('focusin', handleFocusIn);
-    bar.addEventListener('keydown', handleKeyDown);
-    return () => {
-      bar.removeEventListener('focusin', handleFocusIn);
-      bar.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
+      event.preventDefault();
+      setActiveItemId(nextId);
+      itemRefs.current[nextId]?.focus();
+    },
+    [isItemDisabled, supportsNativeFocusgroup],
+  );
 
   const handleApplyBlockFormat = useCallback(
     (kind: BlockFormatKind) => {
@@ -353,12 +436,17 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
       aria-label={copy.toolbarLabel}
       aria-controls={editorRegionId}
       className="cedar-note-toolbar__start"
+      onFocus={handleToolbarFocus}
+      onKeyDown={handleToolbarKeyDown}
       {...focusgroupAttrs}
     >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
+            ref={setItemRef('block-format')}
             type="button"
+            tabIndex={getItemTabIndex('block-format')}
+            data-toolbar-item="block-format"
             aria-label={copy.blockMenuLabel}
             title={copy.blockMenuLabel}
             className="cedar-note-toolbar__format-trigger cedar-pressable"
@@ -411,15 +499,20 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         className="cedar-note-toolbar__sep cedar-note-toolbar__sep--history"
       />
 
-      <fieldset
+      {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA toolbar groups use role="group" instead of legendless <fieldset> */}
+      <div
+        role="group"
         aria-label={copy.historyGroupLabel}
         className="cedar-note-toolbar__group cedar-note-toolbar__group--history"
       >
         <IconButton
+          ref={setItemRef('undo')}
           variant="ghost"
           size="sm"
           shape="squircle"
           disabled={!toolbarState.canUndo}
+          tabIndex={getItemTabIndex('undo')}
+          data-toolbar-item="undo"
           aria-label={copy.undoEdit}
           title={copy.undoEdit}
           icon={<Undo2 size={15} strokeWidth={1.65} />}
@@ -427,27 +520,34 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().undo().run()}
         />
         <IconButton
+          ref={setItemRef('redo')}
           variant="ghost"
           size="sm"
           shape="squircle"
           disabled={!toolbarState.canRedo}
+          tabIndex={getItemTabIndex('redo')}
+          data-toolbar-item="redo"
           aria-label={copy.redoEdit}
           title={copy.redoEdit}
           icon={<Redo2 size={15} strokeWidth={1.65} />}
           onMouseDown={keepEditorFocusOnMouseDown}
           onClick={() => editor?.chain().focus().redo().run()}
         />
-      </fieldset>
+      </div>
 
       <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
 
-      <fieldset aria-label={copy.formatGroupLabel} className="cedar-note-toolbar__group">
+      {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA toolbar groups use role="group" instead of legendless <fieldset> */}
+      <div role="group" aria-label={copy.formatGroupLabel} className="cedar-note-toolbar__group">
         <IconButton
+          ref={setItemRef('bold')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.bold}
           aria-pressed={toolbarState.bold}
+          tabIndex={getItemTabIndex('bold')}
+          data-toolbar-item="bold"
           aria-label={copy.bold}
           title={copy.bold}
           icon={<Bold size={15} strokeWidth={1.75} />}
@@ -455,11 +555,14 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleBold().run()}
         />
         <IconButton
+          ref={setItemRef('italic')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.italic}
           aria-pressed={toolbarState.italic}
+          tabIndex={getItemTabIndex('italic')}
+          data-toolbar-item="italic"
           aria-label={copy.italic}
           title={copy.italic}
           icon={<Italic size={15} strokeWidth={1.75} />}
@@ -467,11 +570,14 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleItalic().run()}
         />
         <IconButton
+          ref={setItemRef('underline')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.underline}
           aria-pressed={toolbarState.underline}
+          tabIndex={getItemTabIndex('underline')}
+          data-toolbar-item="underline"
           aria-label={copy.underline}
           title={copy.underline}
           icon={<UnderlineIcon size={15} strokeWidth={1.75} />}
@@ -479,11 +585,14 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleUnderline().run()}
         />
         <IconButton
+          ref={setItemRef('strike')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.strike}
           aria-pressed={toolbarState.strike}
+          tabIndex={getItemTabIndex('strike')}
+          data-toolbar-item="strike"
           aria-label={copy.strike}
           title={copy.strike}
           icon={<Strikethrough size={15} strokeWidth={1.75} />}
@@ -491,11 +600,14 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleStrike().run()}
         />
         <IconButton
+          ref={setItemRef('bullet-list')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.bulletList}
           aria-pressed={toolbarState.bulletList}
+          tabIndex={getItemTabIndex('bullet-list')}
+          data-toolbar-item="bullet-list"
           aria-label={copy.bulletList}
           title={copy.bulletList}
           icon={<List size={15} strokeWidth={1.75} />}
@@ -503,27 +615,34 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onClick={() => editor?.chain().focus().toggleBulletList().run()}
         />
         <IconButton
+          ref={setItemRef('ordered-list')}
           variant="ghost"
           size="sm"
           shape="squircle"
           active={toolbarState.orderedList}
           aria-pressed={toolbarState.orderedList}
+          tabIndex={getItemTabIndex('ordered-list')}
+          data-toolbar-item="ordered-list"
           aria-label={copy.numberedList}
           title={copy.numberedList}
           icon={<ListOrdered size={15} strokeWidth={1.75} />}
           onMouseDown={keepEditorFocusOnMouseDown}
           onClick={() => editor?.chain().focus().toggleOrderedList().run()}
         />
-      </fieldset>
+      </div>
 
       <hr aria-orientation="vertical" className="cedar-note-toolbar__sep" />
 
-      <fieldset aria-label={copy.captureGroupLabel} className="cedar-note-toolbar__group">
+      {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA toolbar groups use role="group" instead of legendless <fieldset> */}
+      <div role="group" aria-label={copy.captureGroupLabel} className="cedar-note-toolbar__group">
         <span className="cedar-note-toolbar__attach-wrap">
           <IconButton
+            ref={setItemRef('attach-image')}
             variant="ghost"
             size="sm"
             shape="squircle"
+            tabIndex={getItemTabIndex('attach-image')}
+            data-toolbar-item="attach-image"
             aria-label={t('notes.attachImage')}
             title={t('notes.attachImage')}
             icon={<ImageIcon size={15} strokeWidth={1.5} />}
@@ -537,9 +656,12 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         </span>
 
         <IconButton
+          ref={setItemRef('attach-pdf')}
           variant="ghost"
           size="sm"
           shape="squircle"
+          tabIndex={getItemTabIndex('attach-pdf')}
+          data-toolbar-item="attach-pdf"
           aria-label={t('notes.attachPdf')}
           title={t('notes.attachPdf')}
           icon={<FileText size={15} strokeWidth={1.5} />}
@@ -547,11 +669,14 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
         />
 
         <IconButton
+          ref={setItemRef('voice')}
           variant={isRecordingOrPaused ? 'secondary' : 'ghost'}
           size="sm"
           shape="squircle"
           active={isRecordingOrPaused}
           aria-pressed={isRecordingOrPaused}
+          tabIndex={getItemTabIndex('voice')}
+          data-toolbar-item="voice"
           aria-label={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
           title={isRecordingOrPaused ? t('notes.stopRecording') : t('notes.recordVoice')}
           icon={<Mic size={15} strokeWidth={1.5} />}
@@ -560,7 +685,7 @@ export const NoteFormattingToolbar = memo(function NoteFormattingToolbar({
           onFocus={onPrewarmVoiceDock}
           onClick={onToggleVoiceRecording}
         />
-      </fieldset>
+      </div>
 
       <input
         ref={imageInputRef}

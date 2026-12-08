@@ -53,6 +53,8 @@ export const SyncPushItemResultSchema = z.object({
   status: SyncPushItemStatusSchema,
   serverVersion: z.number().int().nonnegative().optional(),
   syncSeq: z.number().int().nonnegative().optional(),
+  deleted: z.boolean().optional(),
+  deletedAt: IsoDateTimeSchema.nullable().optional(),
   conflictCopySaved: z.boolean().optional(),
   conflictCopyId: IdSchema.optional(),
   conflictCopyBody: z.string().optional(),

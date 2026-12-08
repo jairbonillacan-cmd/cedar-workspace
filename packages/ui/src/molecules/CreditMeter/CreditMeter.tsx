@@ -1,4 +1,5 @@
-import { PLAN_DEFAULTS, type PlanCode } from '@cedar/domain';
+import type { PlanCode } from '@cedar/domain';
+import { PLAN_DEFAULTS } from '@cedar/domain/constants';
 import {
   DEFAULT_LOCALE,
   type SupportedLocale,
@@ -8,6 +9,7 @@ import {
 import { AlertTriangle, ChevronRight, Info } from 'lucide-react';
 import type { ComponentPropsWithoutRef } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './CreditMeter.css';
 
 export type CreditMeterVariant = 'compact' | 'detailed';
@@ -118,13 +120,14 @@ export function CreditMeter({
   showStorage = true,
   resetDateLabel,
   onViewDetails,
-  locale = DEFAULT_LOCALE,
+  locale,
   labels: labelOverrides,
   className,
   ...rest
 }: CreditMeterProps) {
+  const resolvedLocale = locale ?? resolveDefaultUiLocale();
   const defaultLabels =
-    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
+    DEFAULT_LABELS_BY_LOCALE[resolvedLocale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
   const labels: CreditMeterLabels = {
     ...defaultLabels,
     ...labelOverrides,
@@ -147,12 +150,12 @@ export function CreditMeter({
   const clampedStorageNow = Math.min(safeStorageUsed, safeMaxStorage);
   const storageTone = storageRatio >= 1 ? 'danger' : storageRatio >= 0.85 ? 'warning' : 'normal';
 
-  const formattedRemaining = new Intl.NumberFormat(locale, {
+  const formattedRemaining = new Intl.NumberFormat(resolvedLocale, {
     maximumFractionDigits: 1,
   }).format(safeRemaining);
-  const formattedAllowanceWithUnit = formatCredits(safeAllowance, locale);
+  const formattedAllowanceWithUnit = formatCredits(safeAllowance, resolvedLocale);
   const creditsSummary = `${formattedRemaining} / ${formattedAllowanceWithUnit}`;
-  const storageSummary = `${formatStorageBytes(safeStorageUsed, locale)} / ${formatStorageBytes(safeMaxStorage, locale)}`;
+  const storageSummary = `${formatStorageBytes(safeStorageUsed, resolvedLocale)} / ${formatStorageBytes(safeMaxStorage, resolvedLocale)}`;
   const planBadgeText = planCode === 'pro' ? labels.planPro : labels.planBetaFree;
 
   if (variant === 'compact') {
@@ -246,7 +249,7 @@ export function CreditMeter({
           <div className="cedar-credit-meter__topup">
             <span className="cedar-credit-meter__topup-label">{labels.topupLabel}</span>
             <span className="cedar-credit-meter__topup-value">
-              +{formatCredits(safeTopup, locale)}
+              +{formatCredits(safeTopup, resolvedLocale)}
             </span>
           </div>
         ) : null}

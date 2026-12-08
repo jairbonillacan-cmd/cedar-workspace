@@ -15,21 +15,40 @@ import {
   type UpdateTaskPatch,
   isCedarApiError,
 } from '@cedar/api-client/lite';
+import {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  type OfflineEntityDomain,
+  type OfflineEntityQueueSnapshot,
+  hasPendingOfflineEntityMutations,
+  readOfflineEntityQueueSnapshot,
+  useOfflineEntityQueueSnapshot,
+} from './offline-entity-queue-meta';
 
-export const OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX = 'cedar-offline-entity-queue-v1:';
-export const OFFLINE_ENTITY_QUEUE_SYNC_EVENT = 'cedar-offline-entity-queue-updated';
+export {
+  OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
+  OFFLINE_ENTITY_QUEUE_SYNC_EVENT,
+  type OfflineEntityDomain,
+  type OfflineEntityQueueSnapshot,
+  hasPendingOfflineEntityMutations,
+  readOfflineEntityQueueSnapshot,
+  useOfflineEntityQueueSnapshot,
+};
 
 const LIVE_HINT_EVENT_NAME = 'cedar-live-hint';
 const MAX_QUEUE_ENTRIES = 200;
 const MAX_SERVER_ERROR_ATTEMPTS = 10;
 
-export type OfflineEntityDomain = 'task' | 'event' | 'in_mind';
+export type OfflineEntityQueueStatus = 'pending' | 'failed';
 
 interface OfflineQueueEntryBase {
   readonly id: string;
   readonly entityId: string;
   readonly createdAt: string;
   readonly attempts: number;
+  readonly retryCount?: number;
+  readonly status?: OfflineEntityQueueStatus;
+  readonly revision?: number;
   readonly lastError?: string;
 }
 
@@ -144,7 +163,14 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 export type EnqueueOfflineEntityMutationInput = DistributiveOmit<
   OfflineEntityQueueEntry,
-  'id' | 'createdAt' | 'attempts' | 'lastError' | 'supersededEntries'
+  | 'id'
+  | 'createdAt'
+  | 'attempts'
+  | 'retryCount'
+  | 'status'
+  | 'revision'
+  | 'lastError'
+  | 'supersededEntries'
 >;
 
 export interface PendingEntitySets {
@@ -226,6 +252,7 @@ export interface ReplayOfflineEntityQueueResult {
 }
 
 const inFlightReplays = new Map<string, Promise<ReplayOfflineEntityQueueResult>>();
+const inFlightEntryIds = new Set<string>();
 
 function isPersistableUserId(userId: string | null | undefined): userId is string {
   if (typeof userId !== 'string') {
@@ -275,6 +302,15 @@ function sanitizeQueueEntry(raw: unknown, depth = 0): OfflineEntityQueueEntry | 
     typeof raw.attempts === 'number' && Number.isFinite(raw.attempts) && raw.attempts >= 0
       ? Math.trunc(raw.attempts)
       : 0;
+  const retryCount =
+    typeof raw.retryCount === 'number' && Number.isFinite(raw.retryCount) && raw.retryCount >= 0
+      ? Math.trunc(raw.retryCount)
+      : attempts;
+  const status: OfflineEntityQueueStatus = raw.status === 'failed' ? 'failed' : 'pending';
+  const revision =
+    typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 1
+      ? Math.trunc(raw.revision)
+      : 1;
   const lastError = typeof raw.lastError === 'string' ? raw.lastError : undefined;
 
   const base: OfflineQueueEntryBase = {
@@ -282,6 +318,9 @@ function sanitizeQueueEntry(raw: unknown, depth = 0): OfflineEntityQueueEntry | 
     entityId,
     createdAt,
     attempts,
+    retryCount,
+    status,
+    revision,
     ...(lastError !== undefined ? { lastError } : {}),
   };
 
@@ -521,17 +560,6 @@ function writeOfflineEntityQueue(
   }
 }
 
-export function hasPendingOfflineEntityMutations(
-  userId: string | null | undefined,
-  domain?: OfflineEntityDomain,
-): boolean {
-  const queue = readOfflineEntityQueue(userId);
-  if (domain === undefined) {
-    return queue.length > 0;
-  }
-  return queue.some((entry) => entry.domain === domain);
-}
-
 export function hasPendingOfflineEntityCreate(
   userId: string | null | undefined,
   domain: OfflineEntityDomain,
@@ -604,7 +632,14 @@ function createEntryWithMeta(
     id: generateQueueId('oeq'),
     createdAt: now,
     attempts: 0,
+    retryCount: 0,
+    status: 'pending',
+    revision: 1,
   } as OfflineEntityQueueEntry;
+}
+
+function isCoalescableEntry(entry: OfflineEntityQueueEntry): boolean {
+  return !inFlightEntryIds.has(entry.id) && entry.status !== 'failed';
 }
 
 export function enqueueOfflineEntityMutation(
@@ -621,13 +656,20 @@ export function enqueueOfflineEntityMutation(
 
   // Rule 1 & Rule 2: delete coalescing
   if (nextEntry.op === 'delete') {
+    const hasInFlightForEntity = current.some(
+      (entry) =>
+        entry.domain === nextEntry.domain &&
+        entry.entityId === nextEntry.entityId &&
+        inFlightEntryIds.has(entry.id),
+    );
     const hasPendingCreate = current.some(
       (entry) =>
         entry.domain === nextEntry.domain &&
         entry.entityId === nextEntry.entityId &&
-        entry.op === 'create',
+        entry.op === 'create' &&
+        !inFlightEntryIds.has(entry.id),
     );
-    if (hasPendingCreate) {
+    if (hasPendingCreate && !hasInFlightForEntity) {
       // Rule 1: unsent create + delete => remove all ops for this entity (net zero)
       const filtered = current.filter(
         (entry) => !(entry.domain === nextEntry.domain && entry.entityId === nextEntry.entityId),
@@ -636,11 +678,16 @@ export function enqueueOfflineEntityMutation(
       return filtered;
     }
 
-    // Rule 2: existing server entity => strip prior updates/snoozes/subtasks, append delete
+    // Rule 2: existing server entity (or in-flight create/op) => keep in-flight entries untouched,
+    // strip non-in-flight prior updates/snoozes/subtasks, and append delete.
     const superseded: OfflineEntityQueueEntry[] = [];
     const remaining: OfflineEntityQueueEntry[] = [];
     for (const entry of current) {
-      if (entry.domain === nextEntry.domain && entry.entityId === nextEntry.entityId) {
+      if (
+        entry.domain === nextEntry.domain &&
+        entry.entityId === nextEntry.entityId &&
+        !inFlightEntryIds.has(entry.id)
+      ) {
         if (entry.op !== 'delete') {
           superseded.push(entry);
         } else if (entry.supersededEntries && entry.supersededEntries.length > 0) {
@@ -666,7 +713,8 @@ export function enqueueOfflineEntityMutation(
       (entry) =>
         entry.domain === nextEntry.domain &&
         entry.entityId === nextEntry.entityId &&
-        entry.op === 'delete',
+        entry.op === 'delete' &&
+        isCoalescableEntry(entry),
     );
     if (pendingDeleteIndex >= 0) {
       const pendingDelete = current[pendingDeleteIndex] as
@@ -680,15 +728,21 @@ export function enqueueOfflineEntityMutation(
       return next;
     }
 
-    // Deduplicate repeated create for the same entityId
+    // Deduplicate repeated create for the same entityId (only when not in-flight)
     const existingCreateIdx = current.findIndex(
       (entry) =>
         entry.domain === nextEntry.domain &&
         entry.entityId === nextEntry.entityId &&
-        entry.op === 'create',
+        entry.op === 'create' &&
+        isCoalescableEntry(entry),
     );
     if (existingCreateIdx >= 0) {
-      const next = current.map((entry, idx) => (idx === existingCreateIdx ? nextEntry : entry));
+      const prev = current[existingCreateIdx];
+      const replacement: OfflineEntityQueueEntry = {
+        ...nextEntry,
+        revision: (prev?.revision ?? 1) + 1,
+      };
+      const next = current.map((entry, idx) => (idx === existingCreateIdx ? replacement : entry));
       writeOfflineEntityQueue(userId, next);
       return next;
     }
@@ -698,13 +752,14 @@ export function enqueueOfflineEntityMutation(
     return next;
   }
 
-  // Rule 3: merge update after pending update on same entityId
+  // Rule 3: merge update after pending update on same entityId (never coalesce into in-flight entry)
   if (nextEntry.op === 'update') {
     const existingUpdateIdx = current.findIndex(
       (entry) =>
         entry.domain === nextEntry.domain &&
         entry.entityId === nextEntry.entityId &&
-        entry.op === 'update',
+        entry.op === 'update' &&
+        isCoalescableEntry(entry),
     );
     if (existingUpdateIdx >= 0) {
       const prev = current[existingUpdateIdx];
@@ -714,6 +769,9 @@ export function enqueueOfflineEntityMutation(
           patch: { ...prev.patch, ...nextEntry.patch },
           createdAt: now,
           attempts: 0,
+          retryCount: 0,
+          status: 'pending',
+          revision: (prev.revision ?? 1) + 1,
         };
         const next = current.map((entry, idx) => (idx === existingUpdateIdx ? merged : entry));
         writeOfflineEntityQueue(userId, next);
@@ -725,6 +783,9 @@ export function enqueueOfflineEntityMutation(
           patch: { ...prev.patch, ...nextEntry.patch },
           createdAt: now,
           attempts: 0,
+          retryCount: 0,
+          status: 'pending',
+          revision: (prev.revision ?? 1) + 1,
         };
         const next = current.map((entry, idx) => (idx === existingUpdateIdx ? merged : entry));
         writeOfflineEntityQueue(userId, next);
@@ -738,13 +799,15 @@ export function enqueueOfflineEntityMutation(
   }
 
   // Rule 4: merge updateSubtask after pending updateSubtask on same (entityId, subtaskId)
+  // Never coalesce into an entry that is currently in-flight.
   if (nextEntry.domain === 'task' && nextEntry.op === 'updateSubtask') {
     const existingIdx = current.findIndex(
       (entry) =>
         entry.domain === 'task' &&
         entry.op === 'updateSubtask' &&
         entry.entityId === nextEntry.entityId &&
-        entry.subtaskId === nextEntry.subtaskId,
+        entry.subtaskId === nextEntry.subtaskId &&
+        isCoalescableEntry(entry),
     );
     if (existingIdx >= 0) {
       const prev = current[existingIdx] as OfflineTaskUpdateSubtaskEntry;
@@ -753,6 +816,9 @@ export function enqueueOfflineEntityMutation(
         patch: { ...prev.patch, ...nextEntry.patch },
         createdAt: now,
         attempts: 0,
+        retryCount: 0,
+        status: 'pending',
+        revision: (prev.revision ?? 1) + 1,
       };
       const next = current.map((entry, idx) => (idx === existingIdx ? merged : entry));
       writeOfflineEntityQueue(userId, next);
@@ -766,14 +832,25 @@ export function enqueueOfflineEntityMutation(
 
   // Rule 5: deleteSubtask after pending addSubtask on same (entityId, subtaskId) => cancel both
   if (nextEntry.domain === 'task' && nextEntry.op === 'deleteSubtask') {
+    const hasInFlightForSubtask = current.some(
+      (entry) =>
+        entry.domain === 'task' &&
+        entry.entityId === nextEntry.entityId &&
+        (entry.op === 'addSubtask' ||
+          entry.op === 'updateSubtask' ||
+          entry.op === 'deleteSubtask') &&
+        entry.subtaskId === nextEntry.subtaskId &&
+        inFlightEntryIds.has(entry.id),
+    );
     const hasPendingSubCreate = current.some(
       (entry) =>
         entry.domain === 'task' &&
         entry.op === 'addSubtask' &&
         entry.entityId === nextEntry.entityId &&
-        entry.subtaskId === nextEntry.subtaskId,
+        entry.subtaskId === nextEntry.subtaskId &&
+        !inFlightEntryIds.has(entry.id),
     );
-    if (hasPendingSubCreate) {
+    if (hasPendingSubCreate && !hasInFlightForSubtask) {
       const filtered = current.filter(
         (entry) =>
           !(
@@ -795,7 +872,8 @@ export function enqueueOfflineEntityMutation(
           entry.domain === 'task' &&
           entry.entityId === nextEntry.entityId &&
           (entry.op === 'updateSubtask' || entry.op === 'deleteSubtask') &&
-          entry.subtaskId === nextEntry.subtaskId
+          entry.subtaskId === nextEntry.subtaskId &&
+          !inFlightEntryIds.has(entry.id)
         ),
     );
     const next = [...filtered, nextEntry];
@@ -810,10 +888,16 @@ export function enqueueOfflineEntityMutation(
         entry.domain === 'task' &&
         entry.op === 'addSubtask' &&
         entry.entityId === nextEntry.entityId &&
-        entry.subtaskId === nextEntry.subtaskId,
+        entry.subtaskId === nextEntry.subtaskId &&
+        isCoalescableEntry(entry),
     );
     if (existingIdx >= 0) {
-      const next = current.map((entry, idx) => (idx === existingIdx ? nextEntry : entry));
+      const prev = current[existingIdx];
+      const replacement: OfflineEntityQueueEntry = {
+        ...nextEntry,
+        revision: (prev?.revision ?? 1) + 1,
+      };
+      const next = current.map((entry, idx) => (idx === existingIdx ? replacement : entry));
       writeOfflineEntityQueue(userId, next);
       return next;
     }
@@ -829,10 +913,16 @@ export function enqueueOfflineEntityMutation(
         (entry) =>
           entry.domain === 'in_mind' &&
           entry.entityId === nextEntry.entityId &&
-          entry.op === 'snooze',
+          entry.op === 'snooze' &&
+          isCoalescableEntry(entry),
       );
       if (existingIdx >= 0) {
-        const next = current.map((entry, idx) => (idx === existingIdx ? nextEntry : entry));
+        const prev = current[existingIdx];
+        const replacement: OfflineEntityQueueEntry = {
+          ...nextEntry,
+          revision: (prev?.revision ?? 1) + 1,
+        };
+        const next = current.map((entry, idx) => (idx === existingIdx ? replacement : entry));
         writeOfflineEntityQueue(userId, next);
         return next;
       }
@@ -847,7 +937,8 @@ export function enqueueOfflineEntityMutation(
           !(
             entry.domain === 'in_mind' &&
             entry.entityId === nextEntry.entityId &&
-            (entry.op === 'snooze' || entry.op === nextEntry.op)
+            (entry.op === 'snooze' || entry.op === nextEntry.op) &&
+            !inFlightEntryIds.has(entry.id)
           ),
       );
       const next = [...filtered, nextEntry];
@@ -935,6 +1026,19 @@ function rewriteQueuedIds(
         updated = { ...updated, subtaskId: remappedSub };
       }
     }
+    if (
+      updated.op === 'delete' &&
+      updated.supersededEntries &&
+      updated.supersededEntries.length > 0
+    ) {
+      const rewrittenSuperseded = rewriteQueuedIds(
+        updated.supersededEntries,
+        domain,
+        entityRemap,
+        subtaskRemaps,
+      );
+      updated = { ...updated, supersededEntries: rewrittenSuperseded };
+    }
     return updated;
   });
 }
@@ -943,24 +1047,111 @@ function removeEntryAndPersistRemaps(
   userId: string,
   entryId: string,
   domain: OfflineEntityDomain,
+  expectedRevision: number,
   entityRemap?: { readonly from: string; readonly to: string },
   subtaskRemaps?: ReadonlyMap<string, string>,
-): void {
+): boolean {
   const fresh = readOfflineEntityQueue(userId);
-  const withoutCurrent = fresh.filter((item) => item.id !== entryId);
+  const existing = fresh.find((item) => item.id === entryId);
+  const revisionMatches = existing !== undefined && (existing.revision ?? 1) === expectedRevision;
+  const withoutCurrent = revisionMatches ? fresh.filter((item) => item.id !== entryId) : fresh;
   const rewritten =
     entityRemap || (subtaskRemaps && subtaskRemaps.size > 0)
       ? rewriteQueuedIds(withoutCurrent, domain, entityRemap, subtaskRemaps)
       : withoutCurrent;
   writeOfflineEntityQueue(userId, rewritten);
+  return revisionMatches;
 }
 
 function recordEntryRetryAttempt(userId: string, entryId: string, lastError: string): void {
   const fresh = readOfflineEntityQueue(userId);
   const updated = fresh.map((item) =>
-    item.id === entryId ? { ...item, attempts: item.attempts + 1, lastError } : item,
+    item.id === entryId
+      ? {
+          ...item,
+          attempts: item.attempts + 1,
+          retryCount: (item.retryCount ?? item.attempts) + 1,
+          lastError,
+        }
+      : item,
   );
   writeOfflineEntityQueue(userId, updated);
+}
+
+function isDependentOfFailedEntry(
+  candidate: OfflineEntityQueueEntry,
+  failedEntry: OfflineEntityQueueEntry,
+): boolean {
+  if (candidate.id === failedEntry.id || candidate.domain !== failedEntry.domain) {
+    return false;
+  }
+  if (failedEntry.op === 'create' && candidate.entityId === failedEntry.entityId) {
+    return true;
+  }
+  if (
+    failedEntry.domain === 'task' &&
+    failedEntry.op === 'addSubtask' &&
+    candidate.domain === 'task' &&
+    candidate.entityId === failedEntry.entityId &&
+    (candidate.op === 'updateSubtask' || candidate.op === 'deleteSubtask') &&
+    candidate.subtaskId === failedEntry.subtaskId
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function markEntryFailedAndCascade(
+  userId: string,
+  failedEntry: OfflineEntityQueueEntry,
+  lastError: string,
+): number {
+  const fresh = readOfflineEntityQueue(userId);
+  let newlyFailedCount = 0;
+
+  const updated = fresh.map((item) => {
+    if (item.id === failedEntry.id) {
+      if (item.status !== 'failed') {
+        newlyFailedCount += 1;
+      }
+      return {
+        ...item,
+        status: 'failed' as const,
+        attempts: item.attempts + 1,
+        retryCount: (item.retryCount ?? item.attempts) + 1,
+        lastError,
+      };
+    }
+
+    if (item.status !== 'failed' && isDependentOfFailedEntry(item, failedEntry)) {
+      newlyFailedCount += 1;
+      return {
+        ...item,
+        status: 'failed' as const,
+        lastError: `Blocked by failed parent mutation: ${lastError}`,
+      };
+    }
+
+    return item;
+  });
+
+  writeOfflineEntityQueue(userId, updated);
+  return newlyFailedCount;
+}
+
+function dispatchDomainSyncHint(domain: OfflineEntityDomain): void {
+  if (typeof window === 'undefined' || typeof CustomEvent !== 'function') {
+    return;
+  }
+  const entityType = domain === 'task' ? 'task' : domain === 'event' ? 'calendar_event' : 'in_mind';
+  window.dispatchEvent(
+    new CustomEvent(LIVE_HINT_EVENT_NAME, {
+      detail: {
+        type: 'SYNC_HINT',
+        entityType,
+      },
+    }),
+  );
 }
 
 function dispatchLiveTaskHint(seq: number | undefined, taskId: string): void {
@@ -1007,12 +1198,14 @@ async function runReplayPass(
 
   while (true) {
     const currentQueue = readOfflineEntityQueue(userId);
-    const entry = currentQueue.find((item) => item.domain === domain);
+    const entry = currentQueue.find((item) => item.domain === domain && item.status !== 'failed');
     if (!entry) {
       break;
     }
 
     const effectiveEntityId = idAliasMap.get(entry.entityId) ?? entry.entityId;
+    const sentRevision = entry.revision ?? 1;
+    inFlightEntryIds.add(entry.id);
 
     try {
       if (entry.domain === 'task') {
@@ -1042,7 +1235,14 @@ async function runReplayPass(
             });
           }
 
-          removeEntryAndPersistRemaps(userId, entry.id, domain, entityRemap, subtaskRemaps);
+          removeEntryAndPersistRemaps(
+            userId,
+            entry.id,
+            domain,
+            sentRevision,
+            entityRemap,
+            subtaskRemaps,
+          );
 
           if (entityRemap) {
             options.onEntityIdRemapped?.(entry.entityId, created.id);
@@ -1058,7 +1258,7 @@ async function runReplayPass(
           });
         } else if (entry.op === 'update') {
           const updated = await apiClient.tasks.update(effectiveEntityId, entry.patch);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
           options.onTaskReconciled?.(effectiveEntityId, updated, {
             op: 'update',
             ...(entry.patch.clientUpdatedAt !== undefined
@@ -1067,7 +1267,7 @@ async function runReplayPass(
           });
         } else if (entry.op === 'delete') {
           await apiClient.tasks.delete(effectiveEntityId);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         } else if (entry.op === 'addSubtask') {
           const createdSub = await apiClient.tasks.addSubtask(effectiveEntityId, entry.payload);
           const subtaskRemaps = new Map<string, string>();
@@ -1075,7 +1275,14 @@ async function runReplayPass(
             subtaskIdAliasMap.set(entry.subtaskId, createdSub.id);
             subtaskRemaps.set(entry.subtaskId, createdSub.id);
           }
-          removeEntryAndPersistRemaps(userId, entry.id, domain, undefined, subtaskRemaps);
+          removeEntryAndPersistRemaps(
+            userId,
+            entry.id,
+            domain,
+            sentRevision,
+            undefined,
+            subtaskRemaps,
+          );
           if (createdSub.id !== entry.subtaskId) {
             options.onSubtaskIdRemapped?.(effectiveEntityId, entry.subtaskId, createdSub.id);
           }
@@ -1083,7 +1290,7 @@ async function runReplayPass(
         } else if (entry.op === 'updateSubtask') {
           const effectiveSubId = subtaskIdAliasMap.get(entry.subtaskId) ?? entry.subtaskId;
           await apiClient.tasks.updateSubtask(effectiveEntityId, effectiveSubId, entry.patch);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         } else if (entry.op === 'deleteSubtask') {
           const effectiveSubId = subtaskIdAliasMap.get(entry.subtaskId) ?? entry.subtaskId;
           await apiClient.sync.push({
@@ -1097,7 +1304,7 @@ async function runReplayPass(
               },
             ],
           });
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         }
       } else if (entry.domain === 'event') {
         if (entry.op === 'create') {
@@ -1107,7 +1314,7 @@ async function runReplayPass(
           if (entityRemap) {
             idAliasMap.set(entry.entityId, created.id);
           }
-          removeEntryAndPersistRemaps(userId, entry.id, domain, entityRemap);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision, entityRemap);
           if (entityRemap) {
             options.onEntityIdRemapped?.(entry.entityId, created.id);
           }
@@ -1119,7 +1326,7 @@ async function runReplayPass(
           });
         } else if (entry.op === 'update') {
           const updated = await apiClient.calendar.updateEvent(effectiveEntityId, entry.patch);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
           options.onEventReconciled?.(effectiveEntityId, updated, {
             op: 'update',
             ...(entry.patch.clientUpdatedAt !== undefined
@@ -1128,7 +1335,7 @@ async function runReplayPass(
           });
         } else if (entry.op === 'delete') {
           await apiClient.calendar.deleteEvent(effectiveEntityId);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         }
       } else if (entry.domain === 'in_mind') {
         if (entry.op === 'create') {
@@ -1138,7 +1345,7 @@ async function runReplayPass(
           if (entityRemap) {
             idAliasMap.set(entry.entityId, created.id);
           }
-          removeEntryAndPersistRemaps(userId, entry.id, domain, entityRemap);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision, entityRemap);
           if (entityRemap) {
             options.onEntityIdRemapped?.(entry.entityId, created.id);
           }
@@ -1150,7 +1357,7 @@ async function runReplayPass(
           });
         } else if (entry.op === 'snooze') {
           const updated = await apiClient.inMind.snooze(effectiveEntityId, entry.payload);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
           options.onInMindReconciled?.(effectiveEntityId, updated, {
             op: 'snooze',
             ...(entry.clientUpdatedAt !== undefined
@@ -1159,14 +1366,14 @@ async function runReplayPass(
           });
         } else if (entry.op === 'scheduleToday') {
           const response = await apiClient.inMind.scheduleToday(effectiveEntityId, entry.payload);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
           dispatchLiveTaskHint(response.task.syncSeq, response.task.id);
         } else if (entry.op === 'complete') {
           await apiClient.inMind.complete(effectiveEntityId);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         } else if (entry.op === 'delete') {
           await apiClient.inMind.delete(effectiveEntityId);
-          removeEntryAndPersistRemaps(userId, entry.id, domain);
+          removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         }
       }
 
@@ -1177,7 +1384,7 @@ async function runReplayPass(
 
       if (isIdempotentDeleteLike && isNotFoundError(error)) {
         // 404 on delete/complete/deleteSubtask means the resource is already gone -> idempotent success.
-        removeEntryAndPersistRemaps(userId, entry.id, domain);
+        removeEntryAndPersistRemaps(userId, entry.id, domain, sentRevision);
         replayedCount += 1;
         continue;
       }
@@ -1187,9 +1394,11 @@ async function runReplayPass(
         isServerError(error) && nextAttempts >= MAX_SERVER_ERROR_ATTEMPTS;
 
       if (!isRetryableEntityError(error) || exhaustedServerRetries) {
-        // Terminal error (400/403/404/409/422 or >=10 repeated 5xx): drop entry so queue never deadlocks.
-        removeEntryAndPersistRemaps(userId, entry.id, domain);
-        droppedCount += 1;
+        // Terminal error (400/403/404/409/422 or >=10 repeated 5xx): mark failed (plus dependent
+        // child mutations referencing a failed create's localId) so recovery UI can retry or discard
+        // without deadlocking other queued mutations.
+        const newlyFailed = markEntryFailedAndCascade(userId, entry, formatErrorMessage(error));
+        droppedCount += newlyFailed;
         continue;
       }
 
@@ -1197,11 +1406,13 @@ async function runReplayPass(
       recordEntryRetryAttempt(userId, entry.id, formatErrorMessage(error));
       hadRetryableFailure = true;
       break;
+    } finally {
+      inFlightEntryIds.delete(entry.id);
     }
   }
 
   const remainingCount = readOfflineEntityQueue(userId).filter(
-    (item) => item.domain === domain,
+    (item) => item.domain === domain && item.status !== 'failed',
   ).length;
 
   return {
@@ -1210,6 +1421,84 @@ async function runReplayPass(
     remainingCount,
     hadRetryableFailure,
   };
+}
+
+export async function retryFailedOfflineEntityMutations(
+  userId: string | null | undefined,
+  apiClient?: CedarApiClient,
+): Promise<number> {
+  if (!isPersistableUserId(userId)) {
+    return 0;
+  }
+
+  const current = readOfflineEntityQueue(userId);
+  const retriedDomains = new Set<OfflineEntityDomain>();
+  let retriedCount = 0;
+
+  const updated = current.map((entry) => {
+    if (entry.status !== 'failed') {
+      return entry;
+    }
+    retriedCount += 1;
+    retriedDomains.add(entry.domain);
+    const { lastError: _clearedError, ...rest } = entry;
+    return {
+      ...rest,
+      status: 'pending' as const,
+      attempts: 0,
+      retryCount: 0,
+      revision: (entry.revision ?? 1) + 1,
+    } as OfflineEntityQueueEntry;
+  });
+
+  if (retriedCount === 0) {
+    return 0;
+  }
+
+  writeOfflineEntityQueue(userId, updated);
+
+  if (apiClient && !isBrowserOffline()) {
+    for (const domain of retriedDomains) {
+      await replayOfflineEntityQueue({ userId, domain, apiClient });
+    }
+  }
+
+  for (const domain of retriedDomains) {
+    dispatchDomainSyncHint(domain);
+  }
+
+  return retriedCount;
+}
+
+export function discardFailedOfflineEntityMutations(userId: string | null | undefined): number {
+  if (!isPersistableUserId(userId)) {
+    return 0;
+  }
+
+  const current = readOfflineEntityQueue(userId);
+  const affectedDomains = new Set<OfflineEntityDomain>();
+  const remaining: OfflineEntityQueueEntry[] = [];
+  let discardedCount = 0;
+
+  for (const entry of current) {
+    if (entry.status === 'failed') {
+      discardedCount += 1;
+      affectedDomains.add(entry.domain);
+    } else {
+      remaining.push(entry);
+    }
+  }
+
+  if (discardedCount === 0) {
+    return 0;
+  }
+
+  writeOfflineEntityQueue(userId, remaining);
+  for (const domain of affectedDomains) {
+    dispatchDomainSyncHint(domain);
+  }
+
+  return discardedCount;
 }
 
 export function replayOfflineEntityQueue(

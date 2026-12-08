@@ -46,7 +46,8 @@ function createFontPreloadPlugin(): Plugin {
           if (
             fileName.endsWith('.woff2') &&
             (fileName.includes('dm-sans-latin-400-normal') ||
-              fileName.includes('dm-sans-latin-500-normal'))
+              fileName.includes('dm-sans-latin-500-normal') ||
+              fileName.includes('dm-sans-latin-600-normal'))
           ) {
             tags.push({
               tag: 'link',
@@ -81,12 +82,9 @@ function resolveManualChunk(id: string): string | undefined {
     return 'vendor-react';
   }
 
-  // Keep motion/framer-motion un-grouped so Rollup splits async domMax features
-  // out of the eagerly preloaded boot shell chunk.
-  if (normalized.includes('/node_modules/lucide-react/')) {
-    return 'vendor-icons';
-  }
-
+  // Keep motion/framer-motion and lucide-react un-grouped so Rollup splits async
+  // features and tree-shakes icons into each route chunk (inlining boot icons
+  // into index-*.js, which Workbox precaches for offline startup).
   if (normalized.includes('/node_modules/zod/')) {
     return 'vendor-zod';
   }
@@ -156,6 +154,7 @@ export default defineConfig(({ mode }) => {
             'assets/vendor-react-*.js',
             'assets/dm-sans-latin-400-normal-*.woff2',
             'assets/dm-sans-latin-500-normal-*.woff2',
+            'assets/dm-sans-latin-600-normal-*.woff2',
           ],
           globIgnores: [
             '**/sw-push.js',

@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './BottomSheet.css';
 
 const DISMISS_DISTANCE_PX = 96;
@@ -620,12 +621,13 @@ export function BottomSheet({
   footer,
   children,
   showCloseButton = true,
-  closeLabel = 'Cerrar',
+  closeLabel,
   showHandle = true,
   dismissible = true,
   container,
   className,
 }: BottomSheetProps) {
+  const resolvedCloseLabel = closeLabel ?? (resolveDefaultUiLocale() === 'en' ? 'Close' : 'Cerrar');
   const isControlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen ?? false);
   const resolvedOpen = isControlled ? open : uncontrolledOpen;
@@ -658,7 +660,7 @@ export function BottomSheet({
             </div>
             {showCloseButton ? (
               <DialogPrimitive.Close asChild>
-                <button type="button" className="cedar-sheet-close" aria-label={closeLabel}>
+                <button type="button" className="cedar-sheet-close" aria-label={resolvedCloseLabel}>
                   <X size={18} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               </DialogPrimitive.Close>

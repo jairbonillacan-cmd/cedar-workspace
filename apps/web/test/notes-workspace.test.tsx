@@ -1981,3 +1981,265 @@ describe('WorkspacePlaceholderRoute cohesive /tasks and /calendar views', () => 
     expect(screen.getByText('Sesión de enfoque')).toBeInTheDocument();
   });
 });
+
+describe('Notes tags, editable transcript, Markdown export, word stats, and PDF limits', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetWebClients();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('adds, deduplicates, removes tags via Enter/comma/Backspace/Escape and filters NoteList by tag + search + pinned order', async () => {
+    const pinnedWorkNote = makeNote({
+      id: 'note-pinned-work',
+      title: 'Roadmap Q4',
+      body: 'Hitos principales del trimestre',
+      pinned: true,
+      tagSlugs: ['trabajo', 'prioridad', 'producto', 'q4'],
+      updatedAt: '2026-12-06T18:00:00.000Z',
+    });
+    const recentWorkNote = makeNote({
+      id: 'note-recent-work',
+      title: 'Notas de sprint',
+      body: 'Revisar métricas semanales',
+      pinned: false,
+      tagSlugs: ['trabajo'],
+      updatedAt: '2026-12-06T22:00:00.000Z',
+    });
+    const personalNote = makeNote({
+      id: 'note-personal',
+      title: 'Compras del domingo',
+      body: 'Café y fruta',
+      pinned: false,
+      tagSlugs: ['hogar'],
+      updatedAt: '2026-12-06T21:00:00.000Z',
+    });
+
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [pinnedWorkNote, recentWorkNote, personalNote],
+    });
+
+    // Active note is pinnedWorkNote (pinned sorts first)
+    expect(screen.getByTestId('note-tag-chip-trabajo')).toBeInTheDocument();
+
+    // Add a tag with Enter and another with comma (normalizes accents & deduplicates)
+    fireEvent.click(screen.getByTestId('note-add-tag-trigger'));
+    const tagInput = screen.getByTestId('note-tag-input');
+    fireEvent.change(tagInput, { target: { value: 'Diseño Web' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('note-tag-chip-diseno-web')).toBeInTheDocument();
+    });
+
+    fireEvent.change(tagInput, { target: { value: 'Urgente,' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('note-tag-chip-urgente')).toBeInTheDocument();
+    });
+
+    // Backspace when input is empty removes the last added tag ('urgente')
+    fireEvent.keyDown(tagInput, { key: 'Backspace' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('note-tag-chip-urgente')).not.toBeInTheDocument();
+    });
+
+    // Escape cancels inline tag input without committing draft
+    fireEvent.change(tagInput, { target: { value: 'descartar' } });
+    fireEvent.keyDown(tagInput, { key: 'Escape' });
+    expect(screen.queryByTestId('note-tag-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('note-tag-chip-descartar')).not.toBeInTheDocument();
+
+    // Remove tag via chip × button
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar etiqueta diseno-web' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('note-tag-chip-diseno-web')).not.toBeInTheDocument();
+    });
+
+    // Persisted normalized tagSlugs in storage
+    await waitFor(async () => {
+      const saved = await storage.getNote('note-pinned-work');
+      expect(saved?.tagSlugs).toEqual(['trabajo', 'prioridad', 'producto', 'q4']);
+    });
+
+    // Open Notes switcher -> verify NoteList card chips (3 + '+1') and tag filter bar
+    fireEvent.click(screen.getByTestId('notes-switcher-trigger'));
+    const switcherList = await screen.findByTestId('notes-switcher-list');
+    expect(within(switcherList).getByTestId('notes-tag-filter-bar')).toBeInTheDocument();
+    expect(within(switcherList).getByText('+1')).toBeInTheDocument();
+
+    // Filter by #trabajo -> hides personalNote and keeps pinnedWorkNote before recentWorkNote
+    fireEvent.click(within(switcherList).getByTestId('notes-tag-filter-trabajo'));
+    expect(within(switcherList).queryByText('Compras del domingo')).not.toBeInTheDocument();
+    const listButtons = within(switcherList)
+      .getAllByRole('button')
+      .filter((btn) => btn.classList.contains('cedar-notes-list__item-btn'));
+    expect(listButtons[0]).toHaveTextContent('Roadmap Q4');
+    expect(listButtons[1]).toHaveTextContent('Notas de sprint');
+
+    // Combine tag filter with search query
+    const searchInput = within(switcherList).getByRole('searchbox');
+    fireEvent.change(searchInput, { target: { value: 'métricas' } });
+    expect(within(switcherList).queryByText('Roadmap Q4')).not.toBeInTheDocument();
+    expect(within(switcherList).getByText('Notas de sprint')).toBeInTheDocument();
+  });
+
+  it('renders editable collapsible voice transcript with Insert into note and Re-analyze with AI actions', async () => {
+    const voiceNote = makeNote({
+      id: 'note-voice-transcript',
+      title: 'Nota de voz',
+      body: 'Resumen inicial',
+      transcript: 'Llamar al contador mañana a las 11:00',
+      captureType: 'voice',
+      aiEnabled: true,
+      aiStatus: 'ready',
+    });
+
+    const { storage } = await renderNotesWorkspace({
+      initialNotes: [voiceNote],
+      online: false,
+    });
+
+    const transcriptEditor = screen.getByTestId('note-transcript-editor') as HTMLTextAreaElement;
+    expect(transcriptEditor.value).toBe('Llamar al contador mañana a las 11:00');
+
+    // Edit transcript and blur -> persists to storage
+    fireEvent.change(transcriptEditor, {
+      target: { value: 'Enviar factura al cliente hoy (urgente)' },
+    });
+    fireEvent.blur(transcriptEditor);
+
+    await waitFor(async () => {
+      const saved = await storage.getNote('note-voice-transcript');
+      expect(saved?.transcript).toBe('Enviar factura al cliente hoy (urgente)');
+    });
+
+    // Click "Re-analizar con IA" -> re-runs extraction on edited transcript without audio re-transcription
+    fireEvent.click(screen.getByRole('button', { name: 'Re-analizar con IA' }));
+    const tray = await screen.findByTestId('ai-proposal-tray');
+    await waitFor(() => {
+      expect(within(tray).getByDisplayValue(/Enviar factura al cliente/i)).toBeInTheDocument();
+    });
+
+    // Click "Insertar en la nota" -> appends edited transcript into TipTap editor body
+    fireEvent.click(screen.getByRole('button', { name: 'Insertar en la nota' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('note-rich-editor')).toHaveTextContent(
+        'Enviar factura al cliente hoy (urgente)',
+      );
+    });
+  });
+
+  it('copies Markdown, exports .md file, displays quiet word count stats (hidden when empty), and sets decoding=async on image preview', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-md');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const richNote = makeNote({
+      id: 'note-export-1',
+      title: 'Guía Editorial',
+      body: '# Guía Editorial\nUno dos tres cuatro cinco seis',
+    });
+    const imageAtt: NoteAttachment = {
+      id: 'att-img-preview',
+      noteId: 'note-export-1',
+      userId: SAMPLE_USER.id,
+      kind: 'image',
+      mimeType: 'image/webp',
+      fileName: 'boceto.webp',
+      sizeBytes: 2048,
+      r2Key: 'users/user-ada/boceto.webp',
+      uploadStatus: 'uploaded',
+      durationSeconds: null,
+      widthPx: 800,
+      heightPx: 600,
+      pageCount: null,
+      extractedText: null,
+      createdAt: '2026-12-06T20:00:00.000Z',
+      updatedAt: '2026-12-06T20:00:00.000Z',
+    };
+
+    await renderNotesWorkspace({
+      initialNotes: [richNote],
+      initialAttachments: [imageAtt],
+    });
+
+    // Quiet word count + reading time footer
+    const stats = screen.getByTestId('note-word-stats');
+    expect(stats).toHaveTextContent('8 palabras · 1 min');
+
+    // Open attachment preview modal and assert decoding="async"
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir boceto.webp' }));
+    const previewImg = await screen.findByAltText('boceto.webp');
+    expect(previewImg).toHaveAttribute('decoding', 'async');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
+
+    // Open utility menu -> Copy Markdown
+    fireEvent.keyDown(screen.getByTestId('note-more-actions-trigger'), { key: 'Enter' });
+    const copyItem = await screen.findByTestId('note-copy-markdown-item');
+    fireEvent.click(copyItem);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('# Guía Editorial'));
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Uno dos tres'));
+    });
+
+    // Open utility menu -> Export .md
+    fireEvent.keyDown(screen.getByTestId('note-more-actions-trigger'), { key: 'Enter' });
+    const exportItem = await screen.findByTestId('note-export-markdown-item');
+    fireEvent.click(exportItem);
+    expect(createObjectUrlSpy).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-md');
+
+    // Creating a new empty note hides word stats cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva nota' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('note-word-stats')).not.toBeInTheDocument();
+    });
+  });
+
+  it('enforces ATTACHMENT_LIMITS.MAX_PDFS_PER_NOTE (allows 3 PDFs and blocks the 4th)', async () => {
+    const pdfNote = makeNote({
+      id: 'note-pdfs',
+      title: 'Contratos',
+      body: 'Adjuntar los tres contratos',
+    });
+
+    await renderNotesWorkspace({
+      initialNotes: [pdfNote],
+      online: false,
+    });
+
+    const pdfInput = screen.getByTestId('notes-pdf-file-input');
+    for (let i = 1; i <= ATTACHMENT_LIMITS.MAX_PDFS_PER_NOTE; i += 1) {
+      fireEvent.change(pdfInput, {
+        target: { files: [createFakeFile(`contrato-${i}.pdf`, 'application/pdf', 1024)] },
+      });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: `Abrir contrato-${i}.pdf` })).toBeInTheDocument();
+      });
+    }
+
+    // 4th PDF triggers limit warning
+    fireEvent.change(pdfInput, {
+      target: { files: [createFakeFile('contrato-4.pdf', 'application/pdf', 1024)] },
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Abrir contrato-4.pdf' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Notificaciones' })).toBeInTheDocument();
+    });
+  });
+});

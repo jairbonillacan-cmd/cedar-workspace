@@ -72,9 +72,14 @@ class FakeWebSocket implements SyncWebSocketLike {
   onerror: ((event: Event) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   closedWith: { code?: number; reason?: string } | null = null;
+  sentMessages: string[] = [];
 
   constructor(url: string) {
     this.url = url;
+  }
+
+  send(data: string): void {
+    this.sentMessages.push(data);
   }
 
   triggerOpen(): void {
@@ -472,19 +477,150 @@ describe('connectSyncWebSocket and buildSyncWebSocketUrl', () => {
     vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(3);
 
-    // Reopening resets backoff back to 500ms
+    // Flapping socket (closes before 10s continuous open) must NOT reset backoff (2000ms next)
     sockets[2]?.triggerOpen();
+    vi.advanceTimersByTime(2_000);
     sockets[2]?.triggerClose(1006);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(1_999);
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(4);
+
+    // Remaining open continuously for >= 10_000 ms resets backoff back to 500ms
+    sockets[3]?.triggerOpen();
+    vi.advanceTimersByTime(10_000);
+    sockets[3]?.triggerClose(1006);
+    vi.advanceTimersByTime(499);
+    expect(sockets).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(5);
 
     // Clean close tears down active socket and stops all reconnects
     handle.close();
     expect(handle.getState()).toBe('closed');
-    expect(sockets[3]?.closedWith).toEqual({ code: 1000, reason: 'Client disconnect' });
+    expect(sockets[4]?.closedWith).toEqual({ code: 1000, reason: 'Client disconnect' });
 
     vi.advanceTimersByTime(30_000);
-    expect(sockets).toHaveLength(4);
+    expect(sockets).toHaveLength(5);
+  });
+
+  it('sends 30s ping heartbeats, accepts pong, and closes stale sockets when pong times out after 10s', () => {
+    const sockets: FakeWebSocket[] = [];
+
+    const handle = connectSyncWebSocket('https://api.example.com', vi.fn(), {
+      baseDelayMs: 500,
+      maxDelayMs: 4_000,
+      jitterRatio: 0,
+      isOnline: () => true,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    sockets[0]?.triggerOpen();
+    expect(handle.getState()).toBe('open');
+
+    // First heartbeat at 30_000ms -> server replies with 'pong' within 10_000ms
+    vi.advanceTimersByTime(29_999);
+    expect(sockets[0]?.sentMessages).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(sockets[0]?.sentMessages).toEqual(['ping']);
+
+    vi.advanceTimersByTime(5_000);
+    sockets[0]?.triggerMessage('pong');
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(handle.getState()).toBe('open');
+
+    // Second heartbeat at 60_000ms -> no pong arrives within 10_000ms -> stale socket closed & reconnected
+    vi.advanceTimersByTime(15_000);
+    expect(sockets[0]?.sentMessages).toEqual(['ping', 'ping']);
+
+    vi.advanceTimersByTime(9_999);
+    expect(sockets[0]?.closedWith).toBeNull();
+    expect(sockets).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    expect(sockets[0]?.closedWith).toEqual({ code: 4000, reason: 'Heartbeat timeout' });
+    expect(handle.getState()).toBe('reconnecting');
+
+    // Backoff was reset after >= 10s open, so reconnect fires after baseDelayMs (500ms)
+    vi.advanceTimersByTime(500);
+    expect(sockets).toHaveLength(2);
+
+    handle.close();
+  });
+
+  it('defers reconnect while tab is hidden and recovers immediately on visibilitychange (including after 4409 eviction)', () => {
+    const sockets: FakeWebSocket[] = [];
+    const onUnauthorizedClose = vi.fn();
+    let visibilityState: DocumentVisibilityState = 'visible';
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    try {
+      const handle = connectSyncWebSocket('https://api.example.com', vi.fn(), {
+        baseDelayMs: 500,
+        maxDelayMs: 4_000,
+        jitterRatio: 0,
+        isOnline: () => true,
+        onUnauthorizedClose,
+        webSocketFactory: (url) => {
+          const ws = new FakeWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      sockets[0]?.triggerOpen();
+      expect(handle.getState()).toBe('open');
+
+      // Tab goes hidden and socket drops abnormally -> automatic reconnect must pause while hidden
+      visibilityState = 'hidden';
+      sockets[0]?.triggerClose(1006);
+      expect(handle.getState()).toBe('reconnecting');
+
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(1);
+
+      // Returning to the tab triggers immediate reconnect on visibilitychange
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(sockets).toHaveLength(2);
+
+      sockets[1]?.triggerOpen();
+      expect(handle.getState()).toBe('open');
+
+      // Tab gets evicted with 4409 (WS_CLOSE_TOO_MANY_CONNECTIONS) -> pauses cleanly without logging out
+      visibilityState = 'hidden';
+      sockets[1]?.triggerClose(4409, 'Too many concurrent connections');
+      expect(handle.getState()).toBe('closed');
+      expect(onUnauthorizedClose).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(2);
+
+      // User returns to evicted tab -> visibilitychange immediately recovers connection
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(sockets).toHaveLength(3);
+      expect(handle.getState()).toBe('connecting');
+
+      sockets[2]?.triggerOpen();
+      expect(handle.getState()).toBe('open');
+
+      handle.close();
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+    }
   });
 
   it('stops reconnecting and calls onUnauthorizedClose on close code 4401', () => {
@@ -1366,6 +1502,161 @@ describe('AuthProvider and useAuth lifecycle', () => {
     // so the user can re-sign in without losing offline work (and a different account will still wipe it).
     expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(userB.id);
     expect(await storage.listNotes({ includeDeleted: true })).toHaveLength(1);
+    expect(await storage.listOutboxMutations()).toHaveLength(1);
+  });
+
+  it('preserves queued attachments and failed outbox mutations on 401 expiry and null-session refresh', async () => {
+    const storage = new InMemorySyncStorage();
+    let sessionMode: 'active' | 'null' | '401' = 'active';
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        if (sessionMode === '401') {
+          return jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }, 401);
+        }
+        if (sessionMode === 'null') {
+          return jsonResponse(null);
+        }
+        return jsonResponse({
+          session: {
+            id: 'sess-preserve',
+            userId: SAMPLE_USER.id,
+            expiresAt: '2026-12-08T00:00:00.000Z',
+          },
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/notes')) {
+        return jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }, 401);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    let latestSyncEngine: ReturnType<typeof createWebSyncEngine> | null = null;
+
+    function PreserveHarness() {
+      const auth = useAuth();
+      const api = useApiClient();
+      const engine = useSyncEngine();
+      latestSyncEngine = engine;
+      return createElement(
+        'div',
+        null,
+        createElement('span', { 'data-testid': 'preserve-status' }, auth.status),
+        createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => {
+              void api.notes.list().catch(() => undefined);
+            },
+          },
+          'trigger-401',
+        ),
+        createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => {
+              void auth.refreshSession();
+            },
+          },
+          'refresh-session',
+        ),
+      );
+    }
+
+    render(
+      createElement(
+        ClientsProvider,
+        {
+          storage,
+          apiClientOptions: { baseUrl: 'https://api.example.com', fetchImpl },
+        },
+        createElement(AuthProvider, { syncWebSocket: false }, createElement(PreserveHarness)),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('authenticated');
+    });
+
+    const syncEngine = latestSyncEngine as unknown as ReturnType<typeof createWebSyncEngine>;
+
+    // Case 1: Only a queued attachment exists (pendingMutationsCount === 0, pendingAttachmentsCount === 1)
+    await syncEngine.enqueueAttachment({
+      id: 'voice-memo-1',
+      noteId: 'note-voice-1',
+      kind: 'audio',
+      fileName: 'memo.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 8,
+      durationSeconds: 4,
+      blob: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer,
+    });
+    expect(syncEngine.getSnapshot().pendingMutationsCount).toBe(0);
+    expect(syncEngine.getSnapshot().pendingAttachmentsCount).toBe(1);
+
+    // 401 on protected API must NOT wipe the queued attachment or sync owner
+    fireEvent.click(screen.getByText('trigger-401'));
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('unauthenticated');
+    });
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(SAMPLE_USER.id);
+    expect(await storage.listOutboxAttachments()).toHaveLength(1);
+
+    // Case 2: Clear attachment, seed ONLY a failed outbox mutation (failedMutationsCount === 1)
+    await storage.removeOutboxAttachment('voice-memo-1');
+    await storage.putOutboxMutation({
+      mutationId: 'failed-mut-1',
+      entityType: 'note',
+      entityId: 'note-failed-1',
+      op: 'upsert',
+      baseVersion: 1,
+      payload: { body: 'Failed edit that must survive expiry' },
+      clientUpdatedAt: '2026-12-06T22:00:00.000Z',
+      enqueuedAt: '2026-12-06T22:00:00.000Z',
+      retryCount: 1,
+      status: 'failed',
+      lastErrorCode: 'VALIDATION_ERROR',
+      lastErrorMessage: 'Payload invalid',
+    });
+    await syncEngine.initialize();
+    expect(syncEngine.getSnapshot().pendingMutationsCount).toBe(0);
+    expect(syncEngine.getSnapshot().pendingAttachmentsCount).toBe(0);
+    expect(syncEngine.getSnapshot().failedMutationsCount).toBe(1);
+
+    // Re-authenticate first, then test refreshSession returning null AND returning 401
+    fireEvent.click(screen.getByText('refresh-session'));
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('authenticated');
+    });
+
+    sessionMode = 'null';
+    fireEvent.click(screen.getByText('refresh-session'));
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('unauthenticated');
+    });
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(SAMPLE_USER.id);
+    expect(await storage.listOutboxMutations()).toHaveLength(1);
+
+    // Re-authenticate, then trigger 401 from getSession() directly
+    sessionMode = 'active';
+    fireEvent.click(screen.getByText('refresh-session'));
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('authenticated');
+    });
+
+    sessionMode = '401';
+    fireEvent.click(screen.getByText('refresh-session'));
+    await waitFor(() => {
+      expect(screen.getByTestId('preserve-status')).toHaveTextContent('unauthenticated');
+    });
+    expect(window.localStorage.getItem(SYNC_OWNER_STORAGE_KEY)).toBe(SAMPLE_USER.id);
     expect(await storage.listOutboxMutations()).toHaveLength(1);
   });
 });

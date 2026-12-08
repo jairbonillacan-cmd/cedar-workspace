@@ -1,5 +1,5 @@
 import type { AttachmentKind, Note, NoteAttachment, NoteCaptureType } from '@cedar/domain';
-import { ATTACHMENT_LIMITS, isAllowedMimeType } from '@cedar/domain/constants';
+import { ATTACHMENT_LIMITS, isAllowedMimeType, normalizeTagSlug } from '@cedar/domain/constants';
 import type { SupportedLocale } from '@cedar/i18n';
 import {
   OfflineAttachmentLimitError,
@@ -8,7 +8,7 @@ import {
 } from '@cedar/sync-core';
 import type { AttachmentCardStatus } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SYNC_OWNER_STORAGE_KEY, useAuth } from '../../lib/auth-context';
+import { SYNC_OWNER_STORAGE_KEY, useAuthState } from '../../lib/auth-context';
 import { useApiClient, useSyncEngine, useSyncSnapshot } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
 import type { CompressImageOptions, CompressedImageResult } from './compressImage';
@@ -39,7 +39,27 @@ export interface NoteUpdatePatch {
   readonly captureType?: NoteCaptureType;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly tagSlugs?: readonly string[];
   readonly conflictCopyBody?: string | null;
+}
+
+const MAX_TAGS_PER_NOTE = 10;
+
+export function normalizeNoteTagSlugs(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of tags) {
+    const slug = normalizeTagSlug(raw);
+    if (slug.length === 0 || seen.has(slug)) {
+      continue;
+    }
+    seen.add(slug);
+    normalized.push(slug);
+    if (normalized.length >= MAX_TAGS_PER_NOTE) {
+      break;
+    }
+  }
+  return normalized;
 }
 
 export type AttachmentActionErrorCode =
@@ -273,7 +293,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
   const syncEngine = useSyncEngine();
   const apiClient = useApiClient();
   const syncSnapshot = useSyncSnapshot();
-  const auth = useAuth();
+  const auth = useAuthState();
   const { locale: contextLocale } = useI18n();
   const locale = options.locale ?? contextLocale;
 
@@ -402,6 +422,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
           captureType: draftNote.captureType,
           pinned: draftNote.pinned,
           archived: draftNote.archived,
+          ...(draftNote.tagSlugs !== undefined ? { tagSlugs: draftNote.tagSlugs } : {}),
           conflictCopyBody: draftNote.conflictCopyBody,
           updatedAt: draftNote.updatedAt,
         });
@@ -666,6 +687,9 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         }
       }
 
+      const nextTagSlugs =
+        patch.tagSlugs !== undefined ? normalizeNoteTagSlugs(patch.tagSlugs) : existing.tagSlugs;
+
       const updatedNote: Note = {
         ...existing,
         title: patch.title !== undefined ? patch.title : existing.title,
@@ -676,6 +700,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
         captureType: patch.captureType ?? existing.captureType,
         pinned: patch.pinned ?? existing.pinned,
         archived: patch.archived ?? existing.archived,
+        ...(nextTagSlugs !== undefined ? { tagSlugs: nextTagSlugs } : {}),
         conflictCopyBody:
           patch.conflictCopyBody !== undefined ? patch.conflictCopyBody : existing.conflictCopyBody,
         updatedAt: now,
@@ -1086,7 +1111,7 @@ export function useNotesWorkspace(options: UseNotesWorkspaceOptions = {}): UseNo
 
       const currentAttachments = attachmentsByNoteRef.current[noteId] ?? [];
       const existingPdfCount = currentAttachments.filter((att) => att.kind === 'pdf').length;
-      if (existingPdfCount >= 1) {
+      if (existingPdfCount >= ATTACHMENT_LIMITS.MAX_PDFS_PER_NOTE) {
         return {
           ok: false,
           addedCount: 0,

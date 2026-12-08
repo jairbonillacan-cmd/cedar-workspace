@@ -1991,4 +1991,100 @@ describe('@cedar/api-client/lite zero-Zod client', () => {
       expect(creditsErr.details).toEqual({ required: 1, remaining: 0 });
     }
   });
+
+  it('supports calendar.listCalendars and calendar.updateConnection in both full and zero-Zod lite clients', async () => {
+    const calendarsPayload = {
+      calendars: [
+        {
+          id: 'member@example.com',
+          summary: 'Personal',
+          primary: true,
+          accessRole: 'owner',
+          timeZone: 'America/Mexico_City',
+          backgroundColor: '#9fe1e7',
+        },
+        {
+          id: 'work@group.calendar.google.com',
+          summary: 'Work',
+          primary: false,
+          accessRole: 'writer',
+          timeZone: 'America/Mexico_City',
+          backgroundColor: '#4986e7',
+        },
+      ],
+    };
+
+    const updatedConnectionPayload = {
+      id: 'conn/1',
+      userId: 'user-1',
+      providerId: 'google' as const,
+      externalAccountEmail: 'member@example.com',
+      externalCalendarId: 'work@group.calendar.google.com',
+      calendarName: 'Work',
+      status: 'active' as const,
+      lastSyncedAt: NOW,
+      watchExpiresAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+
+    const fullFetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse(calendarsPayload))
+      .mockResolvedValueOnce(jsonResponse(updatedConnectionPayload))
+      .mockResolvedValueOnce(jsonResponse({ calendars: [{ id: '' }] }));
+
+    const fullClient = createCedarApiClient({ baseUrl: BASE_URL, fetchImpl: fullFetchMock });
+
+    const listed = await fullClient.calendar.listCalendars('conn/1');
+    expect(listed.calendars).toHaveLength(2);
+    expect(listed.calendars[1]?.backgroundColor).toBe('#4986e7');
+    expect(fullFetchMock.mock.calls[0]?.[0]).toBe(
+      `${BASE_URL}/v1/calendar/connections/conn%2F1/calendars`,
+    );
+    expect(fullFetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+
+    const updated = await fullClient.calendar.updateConnection('conn/1', {
+      externalCalendarId: 'work@group.calendar.google.com',
+      calendarName: 'Work',
+    });
+    expect(updated.externalCalendarId).toBe('work@group.calendar.google.com');
+    expect(updated.calendarName).toBe('Work');
+    expect(fullFetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/calendar/connections/conn%2F1`);
+    expect(fullFetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fullFetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      externalCalendarId: 'work@group.calendar.google.com',
+      calendarName: 'Work',
+    });
+
+    // Full client validates response with Zod
+    await expect(fullClient.calendar.listCalendars('conn/1')).rejects.toSatisfy(
+      (error: unknown) =>
+        isCedarApiError(error) &&
+        error.code === 'INTERNAL_ERROR' &&
+        Array.isArray(error.details?.issues),
+    );
+
+    // Lite zero-Zod client works identically for valid payloads
+    const liteFetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse(calendarsPayload))
+      .mockResolvedValueOnce(jsonResponse(updatedConnectionPayload));
+
+    const liteClient = createLiteCedarApiClient({ baseUrl: BASE_URL, fetchImpl: liteFetchMock });
+
+    const liteListed = await liteClient.calendar.listCalendars('conn/1');
+    expect(liteListed.calendars).toEqual(calendarsPayload.calendars);
+    expect(liteFetchMock.mock.calls[0]?.[0]).toBe(
+      `${BASE_URL}/v1/calendar/connections/conn%2F1/calendars`,
+    );
+
+    const liteUpdated = await liteClient.calendar.updateConnection('conn/1', {
+      externalCalendarId: 'work@group.calendar.google.com',
+      calendarName: 'Work',
+    });
+    expect(liteUpdated).toEqual(updatedConnectionPayload);
+    expect(liteFetchMock.mock.calls[1]?.[0]).toBe(`${BASE_URL}/v1/calendar/connections/conn%2F1`);
+    expect(liteFetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH');
+  });
 });

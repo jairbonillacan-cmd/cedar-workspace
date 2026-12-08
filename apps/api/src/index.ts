@@ -5,7 +5,9 @@ import {
   PERMISSIONS_POLICY_VALUE,
   SPA_CONTENT_SECURITY_POLICY,
 } from './middleware/security';
+import { cleanupExpiredPendingAttachments } from './modules/attachments/service';
 import { createCalendarConnectionsService } from './modules/calendar';
+import { sweepStaleCreditReservations } from './modules/credits/service';
 import { reconcileDueNotificationJobs } from './modules/notifications';
 
 export { UserHubDO } from './do/user-hub';
@@ -120,7 +122,16 @@ export default {
             now: () => now,
           }).renewExpiringWatchChannels()
         : Promise.resolve({ checked: 0, renewed: 0, failed: 0 }),
-    ]).then(([notificationsResult, watchResult]) => {
+      cleanupExpiredPendingAttachments({
+        d1: env.DB,
+        mediaBucket: env.MEDIA_BUCKET,
+        now,
+      }),
+      sweepStaleCreditReservations({
+        d1: env.DB,
+        now,
+      }),
+    ]).then(([notificationsResult, watchResult, pendingAttachmentsResult, staleCreditsResult]) => {
       console.info(
         JSON.stringify({
           level: 'info',
@@ -139,6 +150,24 @@ export default {
             watchResult.status === 'fulfilled'
               ? watchResult.value
               : { error: watchResult.reason instanceof Error ? watchResult.reason.name : 'Error' },
+          pendingAttachments:
+            pendingAttachmentsResult.status === 'fulfilled'
+              ? pendingAttachmentsResult.value
+              : {
+                  error:
+                    pendingAttachmentsResult.reason instanceof Error
+                      ? pendingAttachmentsResult.reason.name
+                      : 'Error',
+                },
+          staleCreditReservations:
+            staleCreditsResult.status === 'fulfilled'
+              ? staleCreditsResult.value
+              : {
+                  error:
+                    staleCreditsResult.reason instanceof Error
+                      ? staleCreditsResult.reason.name
+                      : 'Error',
+                },
         }),
       );
     });

@@ -122,15 +122,17 @@ function ActiveRouteView(): ReactNode {
   }
 
   return (
-    <AppShell>
-      <ErrorBoundary resetKey={route} variant="route">
-        <Suspense fallback={<RouteFallback />}>
-          <div key={route} className={hasNavigatedRef.current ? 'cedar-route-stage' : undefined}>
-            {content}
-          </div>
-        </Suspense>
-      </ErrorBoundary>
-    </AppShell>
+    <MotionPreferences>
+      <AppShell>
+        <ErrorBoundary resetKey={route} variant="route">
+          <Suspense fallback={<RouteFallback />}>
+            <div key={route} className={hasNavigatedRef.current ? 'cedar-route-stage' : undefined}>
+              {content}
+            </div>
+          </Suspense>
+        </ErrorBoundary>
+      </AppShell>
+    </MotionPreferences>
   );
 }
 
@@ -144,17 +146,15 @@ export function App({ initialUrl }: AppProps): ReactNode {
   return (
     <ErrorBoundary variant="app">
       <ThemeProvider>
-        <MotionPreferences>
-          <I18nProvider>
-            <ClientsProvider>
-              <AuthProvider>
-                <RouterProvider initialUrl={initialUrl}>
-                  <ActiveRouteView />
-                </RouterProvider>
-              </AuthProvider>
-            </ClientsProvider>
-          </I18nProvider>
-        </MotionPreferences>
+        <I18nProvider>
+          <ClientsProvider>
+            <AuthProvider>
+              <RouterProvider initialUrl={initialUrl}>
+                <ActiveRouteView />
+              </RouterProvider>
+            </AuthProvider>
+          </ClientsProvider>
+        </I18nProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );

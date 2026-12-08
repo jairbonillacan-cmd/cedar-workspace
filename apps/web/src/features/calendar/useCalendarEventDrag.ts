@@ -6,14 +6,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { DayColumnDescriptor } from './calendar-format';
 import {
   ALL_DAY_DURATION_THRESHOLD_MINUTES,
   type CalendarEventMinute,
   type CalendarEventTone,
   type WorkspaceCalendarEvent,
   isAllDayEvent,
-} from './useWorkspaceEvents';
+} from './calendar-date-utils';
+import type { DayColumnDescriptor } from './calendar-format';
 
 export type CalendarDragMode = 'move' | 'resize';
 
@@ -63,6 +63,11 @@ const DAY_TOTAL_MINUTES = 24 * 60;
 // Strictly below ALL_DAY_DURATION_THRESHOLD_MINUTES (1380) so resize never flips an event to all-day.
 const MAX_TIMED_DURATION_MINUTES = ALL_DAY_DURATION_THRESHOLD_MINUTES - SNAP_MINUTES;
 
+interface CachedColumnsRect {
+  readonly left: number;
+  readonly width: number;
+}
+
 interface ActiveDragSession {
   readonly event: WorkspaceCalendarEvent;
   readonly mode: CalendarDragMode;
@@ -71,7 +76,8 @@ interface ActiveDragSession {
   readonly startClientX: number;
   readonly startClientY: number;
   readonly startScrollTop: number;
-  readonly hourPx: number;
+  hourPx: number;
+  columnsRect: CachedColumnsRect | null;
   readonly origDateIso: string;
   readonly origStartMinutes: number;
   readonly origDurationMinutes: number;
@@ -128,24 +134,28 @@ function measureHourHeightPx(surface: HTMLDivElement | null): number {
   return DEFAULT_HOUR_HEIGHT_PX;
 }
 
+function measureColumnsRect(surface: HTMLDivElement | null): CachedColumnsRect | null {
+  const columnsEl = surface?.querySelector<HTMLElement>('.cedar-cal-columns');
+  const rect = columnsEl?.getBoundingClientRect();
+  if (!rect || rect.width <= 0) {
+    return null;
+  }
+  return { left: rect.left, width: rect.width };
+}
+
 function resolveTargetDateIso(
   clientX: number,
   fallbackDateIso: string,
-  surface: HTMLDivElement | null,
+  columnsRect: CachedColumnsRect | null,
   visibleDays: readonly DayColumnDescriptor[],
 ): string {
-  if (visibleDays.length <= 1 || !surface) {
+  if (visibleDays.length <= 1 || !columnsRect || columnsRect.width <= 0) {
     return fallbackDateIso;
   }
-  const columnsEl = surface.querySelector<HTMLElement>('.cedar-cal-columns');
-  const rect = columnsEl?.getBoundingClientRect();
-  if (!rect || rect.width <= 0) {
-    return fallbackDateIso;
-  }
-  const colWidth = rect.width / visibleDays.length;
+  const colWidth = columnsRect.width / visibleDays.length;
   const colIndex = Math.max(
     0,
-    Math.min(visibleDays.length - 1, Math.floor((clientX - rect.left) / colWidth)),
+    Math.min(visibleDays.length - 1, Math.floor((clientX - columnsRect.left) / colWidth)),
   );
   return visibleDays[colIndex]?.dateIso ?? fallbackDateIso;
 }
@@ -169,7 +179,12 @@ function computeSnappedPreview(
       0,
       Math.min(maxStart, session.origStartMinutes + deltaQuarterSteps * SNAP_MINUTES),
     );
-    const nextDateIso = resolveTargetDateIso(clientX, session.origDateIso, surface, visibleDays);
+    const nextDateIso = resolveTargetDateIso(
+      clientX,
+      session.origDateIso,
+      session.columnsRect,
+      visibleDays,
+    );
 
     return {
       eventId: session.event.id,
@@ -214,6 +229,7 @@ export function useCalendarEventDrag({
 
   const sessionRef = useRef<ActiveDragSession | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const rafIdRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | undefined>(undefined);
 
@@ -222,6 +238,13 @@ export function useCalendarEventDrag({
 
   const onCommitRef = useRef(onCommit);
   onCommitRef.current = onCommit;
+
+  const cancelPendingFrame = useCallback(() => {
+    if (rafIdRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
 
   const scheduleClickSuppressionReset = useCallback(() => {
     if (typeof window === 'undefined') {
@@ -253,6 +276,7 @@ export function useCalendarEventDrag({
   }, [clearClickSuppression]);
 
   const teardownSession = useCallback(() => {
+    cancelPendingFrame();
     const active = sessionRef.current;
     if (active?.hasCaptured && active.pointerId !== -1) {
       try {
@@ -269,7 +293,7 @@ export function useCalendarEventDrag({
       cleanupListenersRef.current = null;
     }
     setDragPreview(null);
-  }, []);
+  }, [cancelPendingFrame]);
 
   const cancelDrag = useCallback(() => {
     const wasActivated = sessionRef.current?.activated ?? false;
@@ -322,6 +346,7 @@ export function useCalendarEventDrag({
         startClientY: pointerEvent.clientY,
         startScrollTop: surface?.scrollTop ?? 0,
         hourPx: measureHourHeightPx(surface),
+        columnsRect: measureColumnsRect(surface),
         origDateIso: event.dateIso,
         origStartMinutes: event.startHour * 60 + event.startMinute,
         origDurationMinutes: event.durationMinutes,
@@ -355,6 +380,20 @@ export function useCalendarEventDrag({
           current.preview = nextPreview;
           setDragPreview(nextPreview);
         }
+      };
+
+      const schedulePreviewUpdate = () => {
+        if (rafIdRef.current !== null) {
+          return;
+        }
+        rafIdRef.current = window.requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          const current = sessionRef.current;
+          if (!current || !current.activated) {
+            return;
+          }
+          updateSnappedPreview(current.lastClientX, current.lastClientY);
+        });
       };
 
       const isMatchingPointer = (incoming: PointerEvent): boolean => {
@@ -395,7 +434,7 @@ export function useCalendarEventDrag({
         if (moveEvent.cancelable) {
           moveEvent.preventDefault();
         }
-        updateSnappedPreview(moveEvent.clientX, moveEvent.clientY);
+        schedulePreviewUpdate();
       };
 
       const handleSurfaceScroll = () => {
@@ -403,7 +442,20 @@ export function useCalendarEventDrag({
         if (!current || !current.activated) {
           return;
         }
-        updateSnappedPreview(current.lastClientX, current.lastClientY);
+        schedulePreviewUpdate();
+      };
+
+      const handleWindowResize = () => {
+        const current = sessionRef.current;
+        if (!current) {
+          return;
+        }
+        const currentSurface = surfaceRef.current;
+        current.columnsRect = measureColumnsRect(currentSurface);
+        current.hourPx = measureHourHeightPx(currentSurface);
+        if (current.activated) {
+          schedulePreviewUpdate();
+        }
       };
 
       const handlePointerUp = (upEvent: PointerEvent) => {
@@ -412,16 +464,17 @@ export function useCalendarEventDrag({
           return;
         }
 
+        cancelPendingFrame();
+
         const wasActivated = current.activated;
         const finalPreview = wasActivated
-          ? (current.preview ??
-            computeSnappedPreview(
+          ? computeSnappedPreview(
               current,
               upEvent.clientX,
               upEvent.clientY,
               surfaceRef.current,
               visibleDaysRef.current,
-            ))
+            )
           : null;
 
         teardownSession();
@@ -489,6 +542,7 @@ export function useCalendarEventDrag({
       window.addEventListener('pointermove', handlePointerMove, { passive: false });
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerCancel);
+      window.addEventListener('resize', handleWindowResize, { passive: true });
       window.addEventListener('blur', handleWindowBlur);
       window.addEventListener('keydown', handleKeyDownCapture, { capture: true });
       surface?.addEventListener('scroll', handleSurfaceScroll, { passive: true });
@@ -497,12 +551,20 @@ export function useCalendarEventDrag({
         window.removeEventListener('pointermove', handlePointerMove);
         window.removeEventListener('pointerup', handlePointerUp);
         window.removeEventListener('pointercancel', handlePointerCancel);
+        window.removeEventListener('resize', handleWindowResize);
         window.removeEventListener('blur', handleWindowBlur);
         window.removeEventListener('keydown', handleKeyDownCapture, { capture: true });
         surface?.removeEventListener('scroll', handleSurfaceScroll);
       };
     },
-    [cancelDrag, enabled, scheduleClickSuppressionReset, surfaceRef, teardownSession],
+    [
+      cancelDrag,
+      cancelPendingFrame,
+      enabled,
+      scheduleClickSuppressionReset,
+      surfaceRef,
+      teardownSession,
+    ],
   );
 
   return {

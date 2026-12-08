@@ -48,9 +48,10 @@ import {
   getTaskStatusPresentation,
   readStoredWorkspaceTasks,
 } from '../features/notes/useWorkspaceTasks';
-import { useAuth } from '../lib/auth-context';
+import { useAuthState } from '../lib/auth-context';
 import { useApiClient, useSyncEngine } from '../lib/clients';
 import { useI18n } from '../lib/i18n';
+import { useInertBackground } from '../lib/modal-inert';
 import { useRouter } from '../lib/router';
 import { useResolvedTheme, useThemeActions } from '../lib/theme';
 import './CommandPalette.css';
@@ -463,7 +464,7 @@ export function CommandPalette({
   const resolvedTheme = useResolvedTheme();
   const { setMode } = useThemeActions();
   const { push } = useRouter();
-  const { status, user } = useAuth();
+  const { status, user } = useAuthState();
   const apiClient = useApiClient();
   const syncEngine = useSyncEngine();
 
@@ -483,11 +484,14 @@ export function CommandPalette({
   const [isSearchingRemote, setIsSearchingRemote] = useState(false);
   const [, setNetworkRevision] = useState(0);
 
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const backdropPointerDownRef = useRef<boolean | null>(null);
   const lastCompositionEndAtRef = useRef<number | null>(null);
+
+  useInertBackground(open, backdropRef);
 
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
@@ -1349,6 +1353,7 @@ export function CommandPalette({
 
   return createPortal(
     <div
+      ref={backdropRef}
       className="cedar-cmdk__backdrop cedar-no-motion"
       data-testid="command-palette-backdrop"
       onMouseDown={handleBackdropMouseDown}

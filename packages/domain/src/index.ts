@@ -41,10 +41,12 @@ export {
   CalendarProviderIdSchema,
   CalendarSyncStatusSchema,
   CreateInMindInputSchema,
+  ExternalCalendarListItemSchema,
   FreeBusySlotSchema,
   InMindItemSchema,
   InMindStatusSchema,
   SnoozeInMindInputSchema,
+  UpdateCalendarConnectionInputSchema,
   UpdateInMindInputSchema,
 } from './calendar';
 export type {
@@ -55,10 +57,12 @@ export type {
   CalendarProviderId,
   CalendarSyncStatus,
   CreateInMindInput,
+  ExternalCalendarListItem,
   FreeBusySlot,
   InMindItem,
   InMindStatus,
   SnoozeInMindInput,
+  UpdateCalendarConnectionInput,
   UpdateInMindInput,
 } from './calendar';
 

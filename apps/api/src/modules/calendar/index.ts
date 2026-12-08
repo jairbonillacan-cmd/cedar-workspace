@@ -11,6 +11,7 @@ export {
   type HandleGoogleWebhookInput,
   type HandleGoogleWebhookResult,
   type ListCalendarConnectionsResult,
+  type ListConnectionCalendarsResult,
   type PushEventToGoogleResult,
   type RegisterWatchChannelResult,
   type RenewWatchChannelsResult,

@@ -32,11 +32,17 @@ export {
   GOOGLE_RESYNC_PAST_DAYS,
   GoogleCalendarAdapter,
   type GoogleCalendarAdapterOptions,
+  type GoogleCalendarMinAccessRole,
+  type GoogleExternalCalendar,
   type GoogleOAuthTokenResult,
+  type GoogleProviderSyncResult,
+  type ListGoogleCalendarsOptions,
   type RefreshGoogleAccessTokenInput,
   buildGoogleCalendarAuthUrl,
+  buildGoogleEventBody,
   createGoogleCalendarAdapter,
   exchangeGoogleAuthCode,
+  listCalendars,
   refreshGoogleAccessToken,
 } from './google';
 export {

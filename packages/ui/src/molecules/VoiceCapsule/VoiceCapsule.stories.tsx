@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { useEffect, useState } from 'react';
-import { VoiceCapsule, type VoiceCapsuleState } from './VoiceCapsule';
+import { VoiceCapsule, type VoiceCapsuleState, type VoicePlaybackRate } from './VoiceCapsule';
 
 const SAMPLE_LEVELS = [
   0.22, 0.42, 0.35, 0.72, 0.64, 0.88, 0.56, 0.34, 0.78, 0.94, 0.62, 0.46, 0.82, 0.58, 0.4, 0.76,
@@ -206,6 +206,73 @@ export const Interactive: Story = {
     state: 'idle',
   },
   render: () => <InteractiveVoiceCapsuleDemo />,
+};
+
+function PlaybackSpeedAndScrubberDemo() {
+  const durationSeconds = 115;
+  const [state, setState] = useState<'recorded' | 'playing'>('playing');
+  const [playbackSeconds, setPlaybackSeconds] = useState(38);
+  const [playbackRate, setPlaybackRate] = useState<VoicePlaybackRate>(1.5);
+
+  useEffect(() => {
+    if (state !== 'playing') {
+      return;
+    }
+
+    const stepMs = Math.max(250, Math.round(1000 / playbackRate));
+    const timer = window.setInterval(() => {
+      setPlaybackSeconds((prev) => {
+        if (prev >= durationSeconds) {
+          setState('recorded');
+          return 0;
+        }
+        return prev + 1;
+      });
+    }, stepMs);
+
+    return () => window.clearInterval(timer);
+  }, [state, playbackRate]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+      <VoiceCapsule
+        state={state}
+        durationSeconds={durationSeconds}
+        playbackSeconds={playbackSeconds}
+        playbackRate={playbackRate}
+        levels={SAMPLE_LEVELS}
+        onPlayToggle={() => setState((prev) => (prev === 'playing' ? 'recorded' : 'playing'))}
+        onSeek={(nextSeconds) => setPlaybackSeconds(nextSeconds)}
+        onPlaybackRateChange={(nextRate) => setPlaybackRate(nextRate)}
+        onDiscard={() => {
+          setState('recorded');
+          setPlaybackSeconds(0);
+          setPlaybackRate(1);
+        }}
+      />
+      <p
+        className="tabular-nums"
+        style={{
+          margin: 0,
+          fontFamily: 'var(--font-mono)',
+          fontSize: 'var(--text-xs)',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        Posición: {playbackSeconds}s / {durationSeconds}s · Velocidad: {playbackRate}x
+      </p>
+    </div>
+  );
+}
+
+export const PlaybackSpeedAndScrubber: Story = {
+  args: {
+    state: 'playing',
+    durationSeconds: 115,
+    playbackSeconds: 38,
+    playbackRate: 1.5,
+  },
+  render: () => <PlaybackSpeedAndScrubberDemo />,
 };
 
 export const ThemeComparison: Story = {

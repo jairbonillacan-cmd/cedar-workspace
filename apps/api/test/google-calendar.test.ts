@@ -3,6 +3,7 @@ import {
   type CalendarConnectionSummary,
   CalendarConnectionSummarySchema,
   CalendarEventSchema,
+  ExternalCalendarListItemSchema,
 } from '@cedar/domain';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,13 +11,16 @@ import { type TestD1Database, createTestD1 } from '../src/db/test-d1';
 import type { AppContextEnv, AppEnv } from '../src/env';
 import {
   CalendarCryptoError,
+  CalendarProviderApiError,
   type FetchLike,
   GOOGLE_CALENDAR_SCOPES,
   OAUTH_STATE_TTL_MS,
+  buildGoogleEventBody,
   createGoogleCalendarAdapter,
   decryptSecretToken,
   encryptSecretToken,
   hashChannelToken,
+  listCalendars,
   signOAuthState,
   verifyChannelTokenHash,
   verifyOAuthState,
@@ -24,6 +28,7 @@ import {
 import {
   type DisconnectConnectionResult,
   type ListCalendarConnectionsResult,
+  type ListConnectionCalendarsResult,
   type StartGoogleConnectResult,
   type SyncConnectionResult,
   createCalendarConnectionRoutes,
@@ -305,6 +310,8 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
     const unauthEndpoints = [
       { method: 'GET', path: '/v1/calendar/connections' },
       { method: 'POST', path: '/v1/calendar/connections/google/connect' },
+      { method: 'GET', path: '/v1/calendar/connections/conn-1/calendars' },
+      { method: 'PATCH', path: '/v1/calendar/connections/conn-1' },
       { method: 'POST', path: '/v1/calendar/connections/conn-1/sync' },
       { method: 'DELETE', path: '/v1/calendar/connections/conn-1' },
     ] as const;
@@ -1670,5 +1677,728 @@ describe('Google Calendar bidirectional adapter & connection management', () => 
       .bind('conn-healthy-51')
       .first<{ watch_resource_id: string | null }>();
     expect(healthyRow?.watch_resource_id).toBe('res-healthy-51');
+  });
+
+  it('passes singleEvents=true on incremental sync and falls back to bounded_full on HTTP 400 invalid syncToken', async () => {
+    const observedUrls: string[] = [];
+    const adapter = createGoogleCalendarAdapter({
+      now: () => new Date('2026-12-07T12:00:00.000Z'),
+      fetch: async (input) => {
+        const url = String(input);
+        observedUrls.push(url);
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('syncToken') === 'valid-tok') {
+          expect(parsed.searchParams.get('singleEvents')).toBe('true');
+          expect(parsed.searchParams.get('showDeleted')).toBe('true');
+          expect(parsed.searchParams.has('timeMin')).toBe(false);
+          expect(parsed.searchParams.has('timeMax')).toBe(false);
+          return jsonResponse({
+            nextSyncToken: 'valid-tok-2',
+            items: [],
+          });
+        }
+        if (parsed.searchParams.get('syncToken') === 'mismatched-tok') {
+          expect(parsed.searchParams.get('singleEvents')).toBe('true');
+          return jsonResponse(
+            {
+              error: {
+                code: 400,
+                message: 'Invalid sync token value.',
+                errors: [{ reason: 'invalid', location: 'syncToken' }],
+              },
+            },
+            400,
+          );
+        }
+        if (parsed.searchParams.get('syncToken') === 'other-400-tok') {
+          return jsonResponse(
+            {
+              error: {
+                code: 400,
+                message: 'Invalid calendar identifier',
+                errors: [{ reason: 'badRequest' }],
+              },
+            },
+            400,
+          );
+        }
+        // bounded_full fallback
+        expect(parsed.searchParams.get('singleEvents')).toBe('true');
+        expect(parsed.searchParams.get('timeMin')).toBe('2026-11-07T12:00:00.000Z');
+        expect(parsed.searchParams.get('timeMax')).toBe('2027-06-05T12:00:00.000Z');
+        return jsonResponse({
+          nextSyncToken: 'recovered-sync-tok',
+          items: [
+            {
+              id: 'g-recovered-1',
+              etag: '"etag-rec-1"',
+              status: 'confirmed',
+              summary: 'Recovered meeting',
+              start: { dateTime: '2026-12-09T10:00:00Z' },
+              end: { dateTime: '2026-12-09T11:00:00Z' },
+            },
+          ],
+        });
+      },
+    });
+
+    const conn = {
+      id: 'conn-inc',
+      userId: 'user-inc',
+      providerId: 'google' as const,
+      externalCalendarId: 'primary',
+      accessToken: 'tok-inc',
+    };
+
+    const incResult = await adapter.incrementalSync(conn, 'valid-tok');
+    expect(incResult.fullResyncPerformed).toBe(false);
+    expect(incResult.nextSyncToken).toBe('valid-tok-2');
+
+    const recoveredResult = await adapter.incrementalSync(conn, 'mismatched-tok');
+    expect(recoveredResult.fullResyncPerformed).toBe(true);
+    expect(recoveredResult.nextSyncToken).toBe('recovered-sync-tok');
+    expect(recoveredResult.timeMin).toBe('2026-11-07T12:00:00.000Z');
+    expect(recoveredResult.timeMax).toBe('2027-06-05T12:00:00.000Z');
+    expect(recoveredResult.events).toHaveLength(1);
+    expect(observedUrls).toHaveLength(3);
+
+    // Non-syncToken 400 must NOT silently swallow the error
+    await expect(adapter.incrementalSync(conn, 'other-400-tok')).rejects.toBeInstanceOf(
+      CalendarProviderApiError,
+    );
+  });
+
+  it('builds Google all-day event payloads without 1-day shift across UTC+ and UTC- timezones', () => {
+    const baseEvent = {
+      id: 'evt-allday-1',
+      title: 'Team retreat',
+      description: null,
+      allDay: true,
+      location: null,
+      status: 'confirmed' as const,
+      recurrenceRule: null,
+      externalEventId: null,
+      externalEtag: null,
+    };
+
+    // UTC+9 (Asia/Tokyo): Dec 10 00:00 JST = Dec 9 15:00Z -> must stay 2026-12-10..2026-12-11
+    const tokyoSingle = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-12-09T15:00:00.000Z',
+      endAt: '2026-12-10T15:00:00.000Z',
+      timezone: 'Asia/Tokyo',
+    });
+    expect(tokyoSingle.start).toEqual({ date: '2026-12-10' });
+    expect(tokyoSingle.end).toEqual({ date: '2026-12-11' });
+
+    // UTC+9 with same-local-day 23:59:59.999 end -> exclusive end.date must be next day
+    const tokyoInclusive = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-12-09T15:00:00.000Z',
+      endAt: '2026-12-10T14:59:59.999Z',
+      timezone: 'Asia/Tokyo',
+    });
+    expect(tokyoInclusive.start).toEqual({ date: '2026-12-10' });
+    expect(tokyoInclusive.end).toEqual({ date: '2026-12-11' });
+
+    // UTC+2 (Europe/Madrid summer): Jul 10..13 CEST
+    const madridMulti = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-07-09T22:00:00.000Z',
+      endAt: '2026-07-12T22:00:00.000Z',
+      timezone: 'Europe/Madrid',
+    });
+    expect(madridMulti.start).toEqual({ date: '2026-07-10' });
+    expect(madridMulti.end).toEqual({ date: '2026-07-13' });
+
+    // Already UTC midnight with UTC-6 timezone -> preserves YYYY-MM-DD without shifting back a day
+    const utcMidnightMexico = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-12-10T00:00:00.000Z',
+      endAt: '2026-12-11T00:00:00.000Z',
+      timezone: 'America/Mexico_City',
+    });
+    expect(utcMidnightMexico.start).toEqual({ date: '2026-12-10' });
+    expect(utcMidnightMexico.end).toEqual({ date: '2026-12-11' });
+
+    // UTC midnight start + same-day end -> exclusive end.date bumped +1 day
+    const utcSameDay = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-12-10T00:00:00Z',
+      endAt: '2026-12-10T23:59:59.999Z',
+      timezone: 'America/Mexico_City',
+    });
+    expect(utcSameDay.start).toEqual({ date: '2026-12-10' });
+    expect(utcSameDay.end).toEqual({ date: '2026-12-11' });
+
+    // Invalid timezone falls back safely to UTC without throwing
+    const invalidTz = buildGoogleEventBody({
+      ...baseEvent,
+      startAt: '2026-12-09T15:00:00.000Z',
+      endAt: '2026-12-10T15:00:00.000Z',
+      timezone: 'Mars/Olympus_Mons',
+    });
+    expect(invalidTz.start).toEqual({ date: '2026-12-09' });
+    expect(invalidTz.end).toEqual({ date: '2026-12-10' });
+  });
+
+  it('reconciles remote deletions on bounded_full while preserving local, other-connection, and out-of-window events, and batches D1 writes', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-reconcile', 'reconcile@cedar.local');
+
+    const encryptedAccess = await encryptSecretToken('rec-access', TEST_TOKEN_KEY);
+    const encryptedRefresh = await encryptSecretToken('rec-refresh', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiresLater = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES
+           ('conn-rec-a', 'user-reconcile', 'google', 'reconcile@cedar.local', 'primary', 'Primary', ?, ?, ?, 'active', ?, ?),
+           ('conn-rec-b', 'user-reconcile', 'google', 'reconcile@cedar.local', 'secondary@group.calendar.google.com', 'Secondary', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(
+        encryptedAccess,
+        encryptedRefresh,
+        expiresLater,
+        nowIso,
+        nowIso,
+        encryptedAccess,
+        encryptedRefresh,
+        expiresLater,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    // Seed events:
+    // 1. In-window Google event on conn-rec-a MISSING from remote -> MUST be soft-deleted + removed from FTS5
+    // 2. In-window Google event on conn-rec-a PRESENT in remote -> preserved
+    // 3. Out-of-window PAST Google event on conn-rec-a (< now - 30d) -> preserved
+    // 4. Out-of-window FUTURE Google event on conn-rec-a (> now + 180d) -> preserved
+    // 5. Local-only non-Google event inside window -> preserved
+    // 6. In-window Google event on DIFFERENT connection conn-rec-b -> preserved
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, connection_id, title, start_at, end_at, all_day, timezone,
+           status, sync_status, provider_id, external_calendar_id, external_event_id,
+           external_etag, version, sync_seq, created_at, updated_at
+         ) VALUES
+           ('evt-missing', 'user-reconcile', 'conn-rec-a', 'Ghost Remote Meeting', '2026-12-10T10:00:00.000Z', '2026-12-10T11:00:00.000Z', 0, 'UTC', 'confirmed', 'synced', 'google', 'primary', 'g-missing-1', '"e1"', 1, 1, ?, ?),
+           ('evt-kept', 'user-reconcile', 'conn-rec-a', 'Still Here Meeting', '2026-12-11T10:00:00.000Z', '2026-12-11T11:00:00.000Z', 0, 'UTC', 'confirmed', 'synced', 'google', 'primary', 'g-kept-1', '"e-kept"', 1, 2, ?, ?),
+           ('evt-past-window', 'user-reconcile', 'conn-rec-a', 'Old Historical Event', '2026-09-01T10:00:00.000Z', '2026-09-01T11:00:00.000Z', 0, 'UTC', 'confirmed', 'synced', 'google', 'primary', 'g-past-1', '"e-past"', 1, 3, ?, ?),
+           ('evt-future-window', 'user-reconcile', 'conn-rec-a', 'Far Future Event', '2027-09-01T10:00:00.000Z', '2027-09-01T11:00:00.000Z', 0, 'UTC', 'confirmed', 'synced', 'google', 'primary', 'g-future-1', '"e-future"', 1, 4, ?, ?),
+           ('evt-local-only', 'user-reconcile', NULL, 'Cedar Native Block', '2026-12-12T10:00:00.000Z', '2026-12-12T11:00:00.000Z', 0, 'UTC', 'confirmed', 'local_only', NULL, NULL, NULL, NULL, 1, 5, ?, ?),
+           ('evt-other-conn', 'user-reconcile', 'conn-rec-b', 'Secondary Calendar Event', '2026-12-12T14:00:00.000Z', '2026-12-12T15:00:00.000Z', 0, 'UTC', 'confirmed', 'synced', 'google', 'secondary@group.calendar.google.com', 'g-sec-1', '"e-sec"', 1, 6, ?, ?)`,
+      )
+      .bind(
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)
+         VALUES ('evt-missing', 'user-reconcile', 'event', 'Ghost Remote Meeting', '', '')`,
+      )
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+         VALUES ('user-reconcile', 6, ?)`,
+      )
+      .bind(nowIso)
+      .run();
+
+    // Return g-kept-1 plus 20 brand-new events (total > 50 D1 statements) to verify chunked d1.batch
+    const remoteItems: Array<Record<string, unknown>> = [
+      {
+        id: 'g-kept-1',
+        etag: '"e-kept"',
+        status: 'confirmed',
+        summary: 'Still Here Meeting',
+        start: { dateTime: '2026-12-11T10:00:00Z' },
+        end: { dateTime: '2026-12-11T11:00:00Z' },
+      },
+    ];
+    for (let i = 0; i < 20; i += 1) {
+      remoteItems.push({
+        id: `g-batch-${i}`,
+        etag: `"e-batch-${i}"`,
+        status: 'confirmed',
+        summary: `Batch Event ${i}`,
+        start: { dateTime: `2026-12-15T${String(8 + (i % 10)).padStart(2, '0')}:00:00Z` },
+        end: { dateTime: `2026-12-15T${String(9 + (i % 10)).padStart(2, '0')}:00:00Z` },
+      });
+    }
+
+    h.setFetchHandler((call) => {
+      if (call.url.includes('/calendars/primary/events')) {
+        return jsonResponse({
+          nextSyncToken: 'rec-tok-2',
+          items: remoteItems,
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const batchSizes: number[] = [];
+    const originalBatch = h.d1.batch.bind(h.d1);
+    const batchSpy = vi.spyOn(h.d1, 'batch').mockImplementation(async (stmts) => {
+      batchSizes.push(stmts.length);
+      return originalBatch(stmts);
+    });
+
+    const result = await h.createService().syncConnection('user-reconcile', 'conn-rec-a');
+    batchSpy.mockRestore();
+
+    expect(result.fullResyncPerformed).toBe(true);
+    expect(result.created).toBe(20);
+    expect(result.cancelled).toBe(1);
+    expect(result.skipped).toBe(1);
+
+    // 20 creates (80 stmts) + 1 reconciled delete (3 stmts) = 83 stmts -> 2 chunks, each <= 50
+    expect(batchSizes.length).toBe(2);
+    for (const size of batchSizes) {
+      expect(size).toBeLessThanOrEqual(50);
+    }
+
+    // Missing in-window event was soft-deleted, sync_seq bumped, and removed from FTS5
+    const missingRow = await h.d1
+      .prepare('SELECT status, deleted_at, sync_seq FROM calendar_events WHERE id = ?')
+      .bind('evt-missing')
+      .first<{ status: string; deleted_at: string | null; sync_seq: number }>();
+    expect(missingRow?.status).toBe('cancelled');
+    expect(missingRow?.deleted_at).not.toBeNull();
+    expect(missingRow?.sync_seq).toBeGreaterThan(6);
+
+    const missingFts = await h.d1
+      .prepare(
+        `SELECT entity_id FROM search_fts WHERE entity_id = 'evt-missing' AND user_id = 'user-reconcile'`,
+      )
+      .first();
+    expect(missingFts).toBeNull();
+
+    // All preserved events remain active (deleted_at IS NULL)
+    for (const preservedId of [
+      'evt-kept',
+      'evt-past-window',
+      'evt-future-window',
+      'evt-local-only',
+      'evt-other-conn',
+    ]) {
+      const row = await h.d1
+        .prepare('SELECT status, deleted_at FROM calendar_events WHERE id = ?')
+        .bind(preservedId)
+        .first<{ status: string; deleted_at: string | null }>();
+      expect(row?.status).toBe('confirmed');
+      expect(row?.deleted_at).toBeNull();
+    }
+
+    // Every newly created + reconciled row has a strictly unique monotonic sync_seq
+    const mutatedSeqRows = await h.d1
+      .prepare(
+        `SELECT sync_seq FROM calendar_events WHERE user_id = 'user-reconcile' AND sync_seq > 6 ORDER BY sync_seq ASC`,
+      )
+      .all<{ sync_seq: number }>();
+    const seqs = mutatedSeqRows.results.map((r) => r.sync_seq);
+    expect(seqs).toHaveLength(21);
+    expect(new Set(seqs).size).toBe(21);
+    expect(seqs[0]).toBe(7);
+    expect(seqs[seqs.length - 1]).toBe(27);
+  });
+
+  it('guards markConnectionNeedsReauth and resolveActiveAccessToken with optimistic concurrency against concurrent refresh races', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-race', 'race@cedar.local');
+
+    const staleAccess = await encryptSecretToken('race-stale-access', TEST_TOKEN_KEY);
+    const staleRefresh = await encryptSecretToken('race-stale-refresh', TEST_TOKEN_KEY);
+    const freshAccess = await encryptSecretToken('race-fresh-access', TEST_TOKEN_KEY);
+    const freshRefresh = await encryptSecretToken('race-fresh-refresh', TEST_TOKEN_KEY);
+    const t0 = h.getNow().toISOString();
+    const expiredAt = new Date(h.getNow().getTime() - 5_000).toISOString();
+    const t1 = new Date(h.getNow().getTime() + 500).toISOString();
+    const futureExpiry = new Date(h.getNow().getTime() + 3_600_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           status, created_at, updated_at
+         ) VALUES ('conn-race-1', 'user-race', 'google', 'race@cedar.local', 'primary', 'Primary', ?, ?, ?, 'active', ?, ?)`,
+      )
+      .bind(staleAccess, staleRefresh, expiredAt, t0, t0)
+      .run();
+
+    // Case 1: Worker A tries to refresh, but while Google responds invalid_grant to the stale token,
+    // concurrent Worker B already refreshed the row in D1 (updated_at changed to t1 & status='active').
+    h.setFetchHandler(async (call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        await h.d1
+          .prepare(
+            `UPDATE calendar_connections
+             SET access_token_encrypted = ?,
+                 refresh_token_encrypted = ?,
+                 token_expires_at = ?,
+                 status = 'active',
+                 updated_at = ?
+             WHERE id = 'conn-race-1' AND user_id = 'user-race'`,
+          )
+          .bind(freshAccess, freshRefresh, futureExpiry, t1)
+          .run();
+
+        return jsonResponse(
+          { error: 'invalid_grant', error_description: 'Token has been revoked.' },
+          400,
+        );
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const raceResult = await h.createService().syncConnection('user-race', 'conn-race-1');
+    expect(raceResult.status).toBe('active');
+
+    const rowAfterRace = await h.d1
+      .prepare(
+        'SELECT status, updated_at, access_token_encrypted FROM calendar_connections WHERE id = ?',
+      )
+      .bind('conn-race-1')
+      .first<{ status: string; updated_at: string; access_token_encrypted: string }>();
+    expect(rowAfterRace?.status).toBe('active');
+    expect(rowAfterRace?.updated_at).toBe(t1);
+    expect(
+      await decryptSecretToken(rowAfterRace?.access_token_encrypted ?? '', TEST_TOKEN_KEY),
+    ).toBe('race-fresh-access');
+
+    // Case 2: Two workers both succeed at refreshing; Worker B's stale UPDATE sees 0 rows affected
+    // and re-reads Worker A's persisted token instead of clobbering it.
+    await h.d1
+      .prepare(
+        `UPDATE calendar_connections
+         SET access_token_encrypted = ?, token_expires_at = ?, updated_at = ?
+         WHERE id = 'conn-race-1'`,
+      )
+      .bind(staleAccess, expiredAt, t0)
+      .run();
+
+    let observedEventsAuthHeader: string | null = null;
+    h.setFetchHandler(async (call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        // Simulate Worker A committing freshAccess right before Worker B writes its refresh result
+        await h.d1
+          .prepare(
+            `UPDATE calendar_connections
+             SET access_token_encrypted = ?,
+                 refresh_token_encrypted = ?,
+                 token_expires_at = ?,
+                 status = 'active',
+                 updated_at = ?
+             WHERE id = 'conn-race-1'`,
+          )
+          .bind(freshAccess, freshRefresh, futureExpiry, t1)
+          .run();
+
+        return jsonResponse({
+          access_token: 'worker-b-stale-access',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      }
+      if (call.url.includes('/events')) {
+        observedEventsAuthHeader = call.headers.get('authorization');
+        return jsonResponse({ nextSyncToken: 'race-sync-ok', items: [] });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const syncAfterConcurrentRefresh = await h
+      .createService()
+      .syncConnection('user-race', 'conn-race-1');
+    expect(syncAfterConcurrentRefresh.status).toBe('active');
+    expect(observedEventsAuthHeader).toBe('Bearer race-fresh-access');
+
+    const finalTokenRow = await h.d1
+      .prepare('SELECT access_token_encrypted FROM calendar_connections WHERE id = ?')
+      .bind('conn-race-1')
+      .first<{ access_token_encrypted: string }>();
+    expect(
+      await decryptSecretToken(finalTokenRow?.access_token_encrypted ?? '', TEST_TOKEN_KEY),
+    ).toBe('race-fresh-access');
+  });
+
+  it('lists writable Google calendars and updates selected calendar via GET /:id/calendars and PATCH /:id', async () => {
+    // 1. Standalone listCalendars helper queries ?minAccessRole=writer and returns backgroundColor
+    let helperObservedUrl = '';
+    const helperCalendars = await listCalendars('direct-access-token', {
+      fetch: async (input, init) => {
+        helperObservedUrl = String(input);
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer direct-access-token');
+        return jsonResponse({
+          items: [
+            {
+              id: 'work@group.calendar.google.com',
+              summary: 'Work Schedule',
+              primary: false,
+              accessRole: 'writer',
+              timeZone: 'America/Mexico_City',
+              backgroundColor: '#16a765',
+            },
+          ],
+        });
+      },
+    });
+    expect(helperObservedUrl).toBe(
+      'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer',
+    );
+    expect(helperCalendars).toEqual([
+      {
+        id: 'work@group.calendar.google.com',
+        summary: 'Work Schedule',
+        description: null,
+        timeZone: 'America/Mexico_City',
+        primary: false,
+        accessRole: 'writer',
+        backgroundColor: '#16a765',
+      },
+    ]);
+
+    // 2. Full route integration for GET /v1/calendar/connections/:id/calendars & PATCH /v1/calendar/connections/:id
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-picker', 'picker@cedar.local');
+    await seedUser(h.d1, 'user-stranger', 'stranger@cedar.local');
+
+    const staleAccess = await encryptSecretToken('picker-stale-access', TEST_TOKEN_KEY);
+    const validRefresh = await encryptSecretToken('picker-refresh', TEST_TOKEN_KEY);
+    const nowIso = h.getNow().toISOString();
+    const expiringSoon = new Date(h.getNow().getTime() + 15_000).toISOString();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_connections (
+           id, user_id, provider_id, external_account_email, external_calendar_id,
+           calendar_name, access_token_encrypted, refresh_token_encrypted, token_expires_at,
+           sync_token, watch_channel_id, watch_resource_id, status, created_at, updated_at
+         ) VALUES (
+           'conn-picker-1', 'user-picker', 'google', 'picker@cedar.local', 'primary',
+           'Personal', ?, ?, ?, 'old-primary-sync-token', 'old-chan', 'old-res', 'active', ?, ?
+         )`,
+      )
+      .bind(staleAccess, validRefresh, expiringSoon, nowIso, nowIso)
+      .run();
+
+    // Seed an event synced from the old primary calendar
+    await h.d1
+      .prepare(
+        `INSERT INTO calendar_events (
+           id, user_id, connection_id, title, start_at, end_at, all_day, timezone,
+           status, sync_status, provider_id, external_calendar_id, external_event_id,
+           external_etag, version, sync_seq, created_at, updated_at
+         ) VALUES (
+           'evt-old-primary', 'user-picker', 'conn-picker-1', 'Old Primary Event',
+           '2026-12-10T10:00:00.000Z', '2026-12-10T11:00:00.000Z', 0, 'UTC',
+           'confirmed', 'synced', 'google', 'primary', 'g-old-primary-1',
+           '"e-old"', 1, 1, ?, ?
+         )`,
+      )
+      .bind(nowIso, nowIso)
+      .run();
+
+    await h.d1
+      .prepare(
+        `INSERT INTO search_fts (entity_id, user_id, entity_type, title, body, transcript)
+         VALUES ('evt-old-primary', 'user-picker', 'event', 'Old Primary Event', '', '')`,
+      )
+      .run();
+
+    // Cross-user isolation on GET /:id/calendars and PATCH /:id
+    const strangerList = await h.request('/v1/calendar/connections/conn-picker-1/calendars', {
+      method: 'GET',
+      userId: 'user-stranger',
+    });
+    expect(strangerList.status).toBe(404);
+
+    const strangerPatch = await h.request('/v1/calendar/connections/conn-picker-1', {
+      method: 'PATCH',
+      userId: 'user-stranger',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        externalCalendarId: 'work@group.calendar.google.com',
+        calendarName: 'Work',
+      }),
+    });
+    expect(strangerPatch.status).toBe(404);
+
+    // Invalid PATCH payload -> 400 VALIDATION_ERROR
+    const invalidPatch = await h.request('/v1/calendar/connections/conn-picker-1', {
+      method: 'PATCH',
+      userId: 'user-picker',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ externalCalendarId: '', calendarName: '' }),
+    });
+    expect(invalidPatch.status).toBe(400);
+
+    // GET /:id/calendars proactively refreshes expiring token and requests minAccessRole=writer
+    let refreshedForList = false;
+    let listedUrl = '';
+    h.setFetchHandler((call) => {
+      if (call.url === 'https://oauth2.googleapis.com/token') {
+        refreshedForList = true;
+        return jsonResponse({
+          access_token: 'picker-fresh-access',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      }
+      if (call.url.includes('/users/me/calendarList')) {
+        listedUrl = call.url;
+        expect(call.headers.get('authorization')).toBe('Bearer picker-fresh-access');
+        return jsonResponse({
+          items: [
+            {
+              id: 'work@group.calendar.google.com',
+              summary: 'Work Calendar',
+              primary: false,
+              accessRole: 'writer',
+              timeZone: 'America/Mexico_City',
+              backgroundColor: '#4986e7',
+            },
+            {
+              id: 'picker@cedar.local',
+              summary: 'Personal',
+              primary: true,
+              accessRole: 'owner',
+              timeZone: 'America/Mexico_City',
+              backgroundColor: '#9fe1e7',
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const calendarsRes = await h.request('/v1/calendar/connections/conn-picker-1/calendars', {
+      method: 'GET',
+      userId: 'user-picker',
+    });
+    expect(calendarsRes.status).toBe(200);
+    expect(refreshedForList).toBe(true);
+    expect(listedUrl).toContain('minAccessRole=writer');
+
+    const calendarsBody = (await calendarsRes.json()) as ListConnectionCalendarsResult;
+    expect(calendarsBody.calendars).toHaveLength(2);
+    for (const cal of calendarsBody.calendars) {
+      ExternalCalendarListItemSchema.parse(cal);
+    }
+    // Primary sorted first
+    expect(calendarsBody.calendars[0]?.primary).toBe(true);
+    expect(calendarsBody.calendars[1]).toEqual({
+      id: 'work@group.calendar.google.com',
+      summary: 'Work Calendar',
+      primary: false,
+      accessRole: 'writer',
+      timeZone: 'America/Mexico_City',
+      backgroundColor: '#4986e7',
+    });
+
+    // PATCH /:id switches calendar, stops old watch, soft-deletes old events, clears sync_token,
+    // registers new watch, and triggers bounded_full sync for the new calendar
+    let stoppedOldWatch = false;
+    let syncedNewCalendarWithFullWindow = false;
+    h.setFetchHandler((call) => {
+      if (call.url.endsWith('/channels/stop')) {
+        stoppedOldWatch = true;
+        return new Response(null, { status: 204 });
+      }
+      if (call.url.includes('/events/watch')) {
+        const parsed = JSON.parse(call.body ?? '{}') as { id: string };
+        return jsonResponse({
+          id: parsed.id,
+          resourceId: 'new-work-watch-res',
+          expiration: String(h.getNow().getTime() + 7 * 24 * 60 * 60 * 1000),
+        });
+      }
+      if (
+        call.url.includes(
+          `/calendars/${encodeURIComponent('work@group.calendar.google.com')}/events`,
+        )
+      ) {
+        const parsedUrl = new URL(call.url);
+        expect(parsedUrl.searchParams.has('syncToken')).toBe(false);
+        expect(parsedUrl.searchParams.get('singleEvents')).toBe('true');
+        expect(parsedUrl.searchParams.has('timeMin')).toBe(true);
+        expect(parsedUrl.searchParams.has('timeMax')).toBe(true);
+        syncedNewCalendarWithFullWindow = true;
+        return jsonResponse({
+          nextSyncToken: 'work-sync-token-1',
+          items: [
+            {
+              id: 'g-work-evt-1',
+              etag: '"e-work-1"',
+              status: 'confirmed',
+              summary: 'Sprint Planning',
+              start: { dateTime: '2026-12-12T16:00:00Z' },
+              end: { dateTime: '2026-12-12T17:00:00Z' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+
+    const patchRes = await h.request('/v1/calendar/connections/conn-picker-1', {
+      method: 'PATCH',
+      userId: 'user-picker',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        externalCalendarId: 'work@group.calendar.google.com',
+        calendarName: 'Work Calendar',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(stoppedOldWatch).toBe(true);
+    expect(syncedNewCalendarWithFullWindow).toBe(true);
+
+    const updatedConn = CalendarConnectionSummarySchema.parse(await patchRes.json());
+    expect(updatedConn.externalCalendarId).toBe('work@group.calendar.google.com');
+    expect(updatedConn.calendarName).toBe('Work Calendar');
+    expect(updatedConn.lastSyncedAt).not.toBeNull();
+
+    // Old primary calendar event was soft-deleted and removed from FTS5
+    const oldEventRow = await h.d1
+      .prepare('SELECT status, deleted_at FROM calendar_events WHERE id = ?')
+      .bind('evt-old-primary')
+      .first<{ status: string; deleted_at: string | null }>();
+    expect(oldEventRow?.status).toBe('cancelled');
+    expect(oldEventRow?.deleted_at).not.toBeNull();
+
+    const oldFtsRow = await h.d1
+      .prepare(`SELECT entity_id FROM search_fts WHERE entity_id = 'evt-old-primary'`)
+      .first();
+    expect(oldFtsRow).toBeNull();
+
+    // New secondary calendar event is synced and active
+    const calService = createCalendarService({ d1: h.d1, now: h.getNow });
+    const { events } = await calService.listEvents('user-picker');
+    expect(events.map((e) => e.title)).toEqual(['Sprint Planning']);
+    expect(events[0]?.externalCalendarId).toBe('work@group.calendar.google.com');
   });
 });

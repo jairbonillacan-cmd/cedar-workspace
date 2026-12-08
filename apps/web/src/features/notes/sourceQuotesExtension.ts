@@ -27,10 +27,12 @@ export interface SourceQuotesExtensionOptions {
 export const SOURCE_QUOTES_PLUGIN_KEY = new PluginKey<DecorationSet>('cedarSourceQuotes');
 export const SOURCE_QUOTES_META_KEY = 'cedarSourceQuotesRefresh';
 
-interface NormalizedDocIndex {
+export interface NormalizedDocIndex {
   readonly text: string;
   readonly posMap: readonly number[];
 }
+
+const normalizedDocIndexCache = new WeakMap<ProseMirrorNode, NormalizedDocIndex>();
 
 function normalizeChar(ch: string): string {
   const code = ch.charCodeAt(0);
@@ -111,6 +113,16 @@ function buildNormalizedDocIndex(doc: ProseMirrorNode): NormalizedDocIndex {
   return { text, posMap };
 }
 
+export function getNormalizedDocIndex(doc: ProseMirrorNode): NormalizedDocIndex {
+  const cached = normalizedDocIndexCache.get(doc);
+  if (cached) {
+    return cached;
+  }
+  const built = buildNormalizedDocIndex(doc);
+  normalizedDocIndexCache.set(doc, built);
+  return built;
+}
+
 function isWordChar(ch: string | undefined): boolean {
   return Boolean(ch && /[a-z0-9]/u.test(ch));
 }
@@ -173,7 +185,7 @@ export function hasInlineQuoteMatch(doc: ProseMirrorNode, rawQuote: string | nul
   if (!rawQuote || rawQuote.trim().length === 0) {
     return false;
   }
-  const index = buildNormalizedDocIndex(doc);
+  const index = getNormalizedDocIndex(doc);
   return findQuoteRangeInIndex(index, rawQuote) !== null;
 }
 
@@ -187,7 +199,7 @@ function buildSourceQuoteDecorations(
     return DecorationSet.empty;
   }
 
-  const index = buildNormalizedDocIndex(doc);
+  const index = getNormalizedDocIndex(doc);
   if (index.text.length === 0) {
     return DecorationSet.empty;
   }

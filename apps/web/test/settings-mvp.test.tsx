@@ -852,7 +852,9 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
     expect(creditsTab).not.toHaveAttribute('aria-controls');
 
     // Non-panel SegmentedTabs expose accessible radiogroup/radio roles
-    const aiSyncGroup = screen.getByRole('radiogroup', { name: 'Modo de sincronización IA' });
+    const aiSyncGroup = await screen.findByRole('radiogroup', {
+      name: 'Modo de sincronización IA',
+    });
     expect(within(aiSyncGroup).getByRole('radio', { name: 'Automático' })).toBeInTheDocument();
     expect(within(aiSyncGroup).getByRole('radio', { name: 'Revisar' })).toBeInTheDocument();
 
@@ -957,6 +959,304 @@ describe('SettingsView MVP: Google Calendar, Notifications/Web Push, and Account
       expect(patchCalls).toBe(2);
       expect(digestToggle).toHaveAttribute('aria-checked', 'true');
       expect(within(notifCard).getByTestId('morning-digest-error')).toBeInTheDocument();
+    });
+  });
+
+  it('persists morningDigestTime changes immediately and rolls back on failure', async () => {
+    let currentPrefs: NotificationPreferences = { ...SAMPLE_PREFS, morningDigestTime: '08:00' };
+    let shouldFailNext = false;
+    const patches: Array<Record<string, unknown>> = [];
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'GET') {
+        return jsonResponse(currentPrefs);
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        patches.push(body);
+        if (shouldFailNext) {
+          return jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Boom' } }, 500);
+        }
+        currentPrefs = {
+          ...currentPrefs,
+          morningDigestTime:
+            (body.morningDigestTime as string | null | undefined) ?? currentPrefs.morningDigestTime,
+        };
+        return jsonResponse(currentPrefs);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    const notifCard = await screen.findByTestId('settings-notifications-card');
+    const timeInput = (await within(notifCard).findByLabelText(
+      'Hora del resumen',
+    )) as HTMLInputElement;
+
+    await waitFor(() => {
+      expect(timeInput.value).toBe('08:00');
+    });
+
+    fireEvent.change(timeInput, { target: { value: '07:30' } });
+
+    await waitFor(() => {
+      expect(patches[0]).toEqual({ morningDigestTime: '07:30' });
+      expect(within(notifCard).getByTestId('morning-digest-notice')).toHaveTextContent(
+        'Hora del resumen guardada.',
+      );
+      expect(timeInput.value).toBe('07:30');
+    });
+    expect(within(notifCard).queryByText('Cambios sin guardar')).not.toBeInTheDocument();
+
+    shouldFailNext = true;
+    fireEvent.change(timeInput, { target: { value: '09:15' } });
+
+    await waitFor(() => {
+      expect(patches[1]).toEqual({ morningDigestTime: '09:15' });
+      expect(timeInput.value).toBe('07:30');
+      expect(within(notifCard).getByTestId('morning-digest-error')).toBeInTheDocument();
+    });
+  });
+
+  it('hydrates and syncs defaultAiEnabled, autoAcceptAi, locale, and theme with server preferences', async () => {
+    const serverPrefs: NotificationPreferences = {
+      ...SAMPLE_PREFS,
+      locale: 'en',
+      theme: 'dark',
+      defaultAiEnabled: false,
+      autoAcceptAi: false,
+    };
+    const patches: Array<Record<string, unknown>> = [];
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'GET') {
+        return jsonResponse(serverPrefs);
+      }
+      if (url.includes('/v1/notifications/preferences') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        patches.push(body);
+        return jsonResponse({ ...serverPrefs, ...body });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    // Server preferences hydrate locale -> en, theme -> dark, defaultAiEnabled -> false, autoAcceptAi -> review
+    const defaultAiToggle = await screen.findByRole('switch', { name: 'Plan with AI by default' });
+    await waitFor(() => {
+      expect(defaultAiToggle).toHaveAttribute('aria-checked', 'false');
+      expect(document.documentElement.dataset.theme).toBe('dark');
+      const syncGroup = screen.getByRole('radiogroup', { name: 'AI sync mode' });
+      expect(within(syncGroup).getByRole('radio', { name: 'Review' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+    });
+
+    // Updating each preference persists locally and fires PATCH /v1/notifications/preferences
+    fireEvent.click(defaultAiToggle);
+    const syncGroup = screen.getByRole('radiogroup', { name: 'AI sync mode' });
+    fireEvent.click(within(syncGroup).getByRole('radio', { name: 'Automatic' }));
+    const themeGroup = screen.getByRole('radiogroup', { name: 'Appearance' });
+    fireEvent.click(within(themeGroup).getByRole('radio', { name: 'Light' }));
+    const langGroup = screen.getByRole('radiogroup', { name: 'Language' });
+    fireEvent.click(within(langGroup).getByRole('radio', { name: 'Español' }));
+
+    await waitFor(() => {
+      expect(patches).toEqual(
+        expect.arrayContaining([
+          { defaultAiEnabled: true },
+          { autoAcceptAi: true },
+          { theme: 'light' },
+          { locale: 'es' },
+        ]),
+      );
+    });
+  });
+
+  it('shows a calm 2-step monochrome iOS Safari PWA guide when Web Push is unsupported on non-standalone iOS', async () => {
+    const originalUserAgent = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+    });
+
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (url.includes('/v1/calendar/connections')) {
+        return jsonResponse({ connections: [], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      if (url.includes('/v1/notifications/preferences')) {
+        return jsonResponse(SAMPLE_PREFS);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    try {
+      renderWithProviders({
+        fetchImpl,
+        initialUrl: '/settings?tab=preferences',
+        children: <SettingsView />,
+      });
+
+      const guide = await screen.findByTestId('ios-pwa-push-guide');
+      expect(guide).toHaveTextContent(
+        'Toca Compartir → Añadir a pantalla de inicio para activar notificaciones',
+      );
+      expect(
+        screen.queryByText('Este navegador no admite avisos Web Push.'),
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalUserAgent,
+      });
+    }
+  });
+
+  it('lists writable Google calendars and updates the target calendar connection (PRD RF-14)', async () => {
+    let activeConnection: CalendarConnectionSummary = { ...SAMPLE_GOOGLE_CONNECTION };
+    let listCalendarsCalls = 0;
+    let listConnectionsCalls = 0;
+    let updateBody: Record<string, unknown> | null = null;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/auth/get-session')) {
+        return jsonResponse(authSessionPayload(true));
+      }
+      if (url.includes('/v1/credits/summary')) {
+        return jsonResponse(SAMPLE_CREDITS);
+      }
+      if (
+        url.includes(`/v1/calendar/connections/${activeConnection.id}/calendars`) &&
+        method === 'GET'
+      ) {
+        listCalendarsCalls += 1;
+        return jsonResponse({
+          calendars: [
+            {
+              id: 'primary',
+              summary: 'Calendario principal',
+              primary: true,
+              accessRole: 'owner',
+            },
+            {
+              id: 'work@group.calendar.google.com',
+              summary: 'Trabajo y foco',
+              primary: false,
+              accessRole: 'writer',
+            },
+            {
+              id: 'holidays@group.v.calendar.google.com',
+              summary: 'Festivos solo lectura',
+              primary: false,
+              accessRole: 'reader',
+            },
+          ],
+        });
+      }
+      if (url.endsWith(`/v1/calendar/connections/${activeConnection.id}`) && method === 'PATCH') {
+        updateBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        activeConnection = {
+          ...activeConnection,
+          externalCalendarId: String(updateBody.externalCalendarId),
+          calendarName: String(updateBody.calendarName),
+        };
+        return jsonResponse(activeConnection);
+      }
+      if (url.includes('/v1/calendar/connections') && method === 'GET') {
+        listConnectionsCalls += 1;
+        return jsonResponse({ connections: [activeConnection], googleConfigured: true });
+      }
+      if (url.includes('/v1/notifications/preferences')) {
+        return jsonResponse(SAMPLE_PREFS);
+      }
+      if (url.includes('/v1/notifications/push-subscriptions')) {
+        return jsonResponse({ subscriptions: [] });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    renderWithProviders({
+      fetchImpl,
+      initialUrl: '/settings?tab=preferences',
+      children: <SettingsView />,
+    });
+
+    const calendarSelect = (await screen.findByLabelText(
+      'Calendario de destino',
+    )) as HTMLSelectElement;
+
+    expect(listCalendarsCalls).toBe(1);
+    const optionTexts = Array.from(calendarSelect.options).map((opt) => opt.textContent);
+    expect(optionTexts).toEqual(['Calendario principal (Principal)', 'Trabajo y foco']);
+    expect(optionTexts).not.toContain('Festivos solo lectura');
+
+    const beforeRefreshCalls = listConnectionsCalls;
+    fireEvent.change(calendarSelect, {
+      target: { value: 'work@group.calendar.google.com' },
+    });
+
+    await waitFor(() => {
+      expect(updateBody).toEqual({
+        externalCalendarId: 'work@group.calendar.google.com',
+        calendarName: 'Trabajo y foco',
+      });
+      expect(screen.getByText('Calendario actualizado correctamente.')).toBeInTheDocument();
+      expect(listConnectionsCalls).toBeGreaterThan(beforeRefreshCalls);
     });
   });
 });

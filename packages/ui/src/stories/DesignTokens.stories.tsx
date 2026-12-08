@@ -113,63 +113,75 @@ interface ColorTokenSpec {
 const COLOR_TOKENS: readonly ColorTokenSpec[] = [
   { token: '--bg-canvas', lightHex: '#fbf9fc', darkHex: '#000000', usage: 'Lienzo base mate' },
   {
+    token: '--bg-surface-lowest',
+    lightHex: '#ffffff',
+    darkHex: '#0a0a0b',
+    usage: 'Nivel base del riel y contenedor',
+  },
+  {
     token: '--bg-surface',
     lightHex: '#ffffff',
-    darkHex: '#101012',
+    darkHex: '#141416',
     usage: 'Modales y tarjetas elevadas',
   },
   {
     token: '--bg-surface-low',
-    lightHex: '#f5f3f6',
+    lightHex: '#f4f2f6',
     darkHex: '#101012',
     usage: 'Editor, columnas y ajustes',
   },
   {
     token: '--bg-surface-subtle',
-    lightHex: '#f2f0f4',
-    darkHex: '#141417',
+    lightHex: '#efedf0',
+    darkHex: '#17171a',
     usage: 'Paneles secundarios',
   },
   {
     token: '--bg-surface-high',
-    lightHex: '#eceaef',
-    darkHex: '#19191d',
-    usage: 'Chips, píldoras y hover',
+    lightHex: '#e8e6ea',
+    darkHex: '#202022',
+    usage: 'Chips, píldoras y superficies elevadas',
+  },
+  {
+    token: '--bg-surface-hover',
+    lightHex: '#e4e2e6',
+    darkHex: '#252528',
+    usage: 'Estado hover de filas y botones',
   },
   {
     token: '--bg-surface-highest',
-    lightHex: '#e4e2e5',
-    darkHex: '#28282d',
+    lightHex: '#dfdde1',
+    darkHex: '#28282b',
     usage: 'Controles activos suaves',
   },
   {
     token: '--bg-glass-inverted',
-    lightHex: 'rgba(54,54,58,.84)',
-    darkHex: 'rgba(28,28,32,.88)',
+    lightHex: 'rgba(24,24,28,.72)',
+    darkHex: 'rgba(228,226,229,.86)',
     usage: 'Menú flotante escarchado',
   },
-  { token: '--text-primary', lightHex: '#1b1b1e', darkHex: '#eceaef', usage: 'Texto principal' },
-  { token: '--text-secondary', lightHex: '#585a63', darkHex: '#a2a4ad', usage: 'Fechas y notas' },
+  { token: '--text-primary', lightHex: '#1b1b1e', darkHex: '#e4e2e5', usage: 'Texto principal' },
+  { token: '--text-secondary', lightHex: '#4a4c54', darkHex: '#a8aab2', usage: 'Fechas y notas' },
   {
     token: '--text-muted',
-    lightHex: '#686a73',
-    darkHex: '#8a8c96',
+    lightHex: '#656770',
+    darkHex: '#7e8088',
     usage: 'Metadatos WCAG AA',
   },
   {
     token: '--border-control',
-    lightHex: '#84868f',
-    darkHex: '#74767f',
+    lightHex: '#7d7f88',
+    darkHex: '#6e7078',
     usage: 'Borde de controles 3:1+',
   },
-  { token: '--action-primary', lightHex: '#000000', darkHex: '#ffffff', usage: 'Acción primaria' },
+  { token: '--action-primary', lightHex: '#141416', darkHex: '#ffffff', usage: 'Acción primaria' },
   {
     token: '--accent',
     lightHex: 'Paleta activa',
     darkHex: 'Paleta activa',
     usage: 'Acento curado',
   },
-  { token: '--accent-soft', lightHex: '12% accent', darkHex: '18% accent', usage: 'source_quote' },
+  { token: '--accent-soft', lightHex: '10% accent', darkHex: '14% accent', usage: 'source_quote' },
   { token: '--status-success', lightHex: '#1b7844', darkHex: '#4ade80', usage: 'Sincronizado' },
   { token: '--status-warning', lightHex: '#9a5b06', darkHex: '#facc15', usage: 'Cuota cercana' },
   { token: '--status-danger', lightHex: '#b91c1c', darkHex: '#f87171', usage: 'Error / borrado' },
@@ -242,41 +254,55 @@ const SPACING_TOKENS = [
 ] as const;
 
 const SQUIRCLE_RADIUS_TOKENS = [
-  { token: '--radius-modal', value: '2rem (32px)', usage: 'Modales y hojas flotantes' },
+  { token: '--radius-modal', value: '2rem (32px)', usage: 'Modales, paneles y hojas flotantes' },
   {
     token: '--radius-surface',
     value: '1.75rem (28px)',
-    usage: 'Lienzo de nota, popovers y vidrio',
+    usage: 'Lienzo de nota, popovers y malla ambiental',
   },
-  { token: '--radius-card', value: '1.25rem (20px)', usage: 'Tarjetas, menús y columnas' },
-  { token: '--radius-input', value: '1rem (16px)', usage: 'Inputs flotantes y orbes activos' },
-  { token: '--radius-control', value: '0.875rem (14px)', usage: 'Botones e iconos activos' },
+  { token: '--radius-card', value: '1.5rem (24px)', usage: 'Tarjetas, menús y columnas' },
+  { token: '--radius-input', value: '1rem (16px)', usage: 'Inputs, subtarjetas y orbes activos' },
+  { token: '--radius-control', value: '0.75rem (12px)', usage: 'Botones e iconos activos' },
   { token: '--radius-pill', value: '9999px', usage: 'Chips, toggles y dock móvil' },
 ] as const;
 
 const MOTION_CURVES = [
   {
+    token: '--ease-nav-morph',
+    value: 'cubic-bezier(0.38, 0.49, 0, 2)',
+    usage: 'Morph círculo a squircle en navegación (.cedar-morph-pill)',
+  },
+  {
+    token: '--ease-button-rebound',
+    value: 'cubic-bezier(0.37, 1.42, 0.37, 1)',
+    usage: 'Retorno elástico al soltar (.cedar-pressable)',
+  },
+  {
     token: '--ease-spring',
     value: 'cubic-bezier(0.38, 0.49, 0, 1.38)',
-    usage: 'Morph círculo a squircle (.cedar-morph-pill)',
+    usage: 'Rebote táctil de controles y chips',
   },
   {
     token: '--ease-spring-soft',
     value: 'cubic-bezier(0.34, 1.28, 0.64, 1)',
-    usage: 'Pop de modales, popovers y retorno de presión',
+    usage: 'Pop suave de tarjetas, toasts y fallback de resorte',
   },
   {
-    token: '--ease-flow',
-    value: 'cubic-bezier(0.25, 0.1, 0.25, 1)',
-    usage: 'Aparición con desenfoque (.cedar-flow-in)',
+    token: '--ease-smooth-out',
+    value: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    usage: 'Cambio de rutas (.cedar-route-stage) y trazado de checkbox',
   },
-  { token: '--ease-out', value: 'cubic-bezier(0.23, 1, 0.32, 1)', usage: 'Salidas y feedback' },
+  {
+    token: '--ease-out',
+    value: 'cubic-bezier(0.23, 1, 0.32, 1)',
+    usage: 'Entradas blur-reveal (.cedar-flow-in), salidas y feedback',
+  },
   { token: '--ease-drawer', value: 'cubic-bezier(0.32, 0.72, 0, 1)', usage: 'Sheets móviles' },
   { token: '--dur-none', value: '0ms', usage: 'Atajos frecuentes (Cmd/Ctrl+K)' },
-  { token: '--dur-micro', value: '120ms', usage: 'Presión táctil y hover' },
+  { token: '--dur-micro', value: '120ms', usage: 'Hover y degradación reduced-motion' },
   { token: '--dur-fast', value: '160ms', usage: 'Salidas rápidas' },
-  { token: '--dur-spring', value: '300ms', usage: 'Spring pop y retorno táctil' },
-  { token: '--dur-flow', value: '380ms', usage: 'Blur-reveal escalonado (45ms stagger)' },
+  { token: '--dur-spring', value: '300ms', usage: 'Spring pop fallback y morph de radio' },
+  { token: '--dur-flow', value: '380ms', usage: 'Blur-reveal escalonado (50ms stagger)' },
 ] as const;
 
 const NAV_MORPH_ITEMS = [
@@ -477,7 +503,7 @@ function MotionPlaygroundSection() {
           <div>
             <h3 className="cedar-doc-panel-title">Blur-reveal escalonado</h3>
             <p className="cedar-doc-section-desc">
-              .cedar-flow-in con --stagger-index (45ms por elemento)
+              .cedar-flow-in con --stagger-index (50ms por elemento)
             </p>
           </div>
           <div key={flowKey} className="cedar-doc-flow-list">
@@ -509,7 +535,7 @@ function MotionPlaygroundSection() {
           <div>
             <h3 className="cedar-doc-panel-title">Spring morph de navegación</h3>
             <p className="cedar-doc-section-desc">
-              .cedar-morph-pill transforma círculo en squircle de 14px
+              .cedar-morph-pill transforma círculo en squircle de 12px
             </p>
           </div>
           <nav className="cedar-doc-morph-bar" aria-label="Navegación demostrativa">
@@ -541,7 +567,7 @@ function MotionPlaygroundSection() {
           <div>
             <h3 className="cedar-doc-panel-title">Spring pop con desenfoque</h3>
             <p className="cedar-doc-section-desc">
-              .cedar-spring-pop entra desde scale(0.93) y blur(8px)
+              .cedar-spring-pop entra desde scale(0.94) y blur(12px) con resorte físico linear()
             </p>
           </div>
           <div key={popKey} className="cedar-doc-spring-box cedar-spring-pop">
@@ -560,7 +586,7 @@ function MotionPlaygroundSection() {
           <div>
             <h3 className="cedar-doc-panel-title">Presión táctil con resorte</h3>
             <p className="cedar-doc-section-desc">
-              .cedar-pressable aplica scaleX(0.96) scaleY(0.94) y retorno elástico
+              .cedar-pressable aplica scaleX(0.95) scaleY(0.9) y retorno elástico
             </p>
           </div>
           <button type="button" className="cedar-doc-primary-btn cedar-pressable">
@@ -639,7 +665,7 @@ function MotionPlaygroundSection() {
           <div>
             <h3 className="cedar-doc-panel-title">Popover blur+spring</h3>
             <p className="cedar-doc-section-desc">
-              .cedar-popover-pop anclado desde scale(0.95) y blur(6px)
+              .cedar-popover-pop anclado desde scale(0.96) y blur(16px)
             </p>
           </div>
           <div className="cedar-doc-stack-sm">
@@ -782,7 +808,7 @@ function DesignTokensOverview() {
           Geometría squircle y espaciado
         </h2>
         <p className="cedar-doc-section-desc">
-          Radios amplios y orgánicos desde 32px en modales hasta 14px en controles, sobre una grilla
+          Radios amplios y orgánicos desde 32px en modales hasta 12px en controles, sobre una grilla
           estricta de 4px (0.25rem) y radios concéntricos.
         </p>
 

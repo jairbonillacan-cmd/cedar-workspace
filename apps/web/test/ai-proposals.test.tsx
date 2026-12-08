@@ -803,6 +803,119 @@ describe('AiProposalTray', () => {
     fireEvent.click(within(banner).getByRole('button', { name: 'Reintentar' }));
     expect(onReanalyze).toHaveBeenCalledTimes(1);
   });
+
+  it('resolves schedule conflicts in 1 click via suggestedAlternativeSlot and cycles task priority before accepting', () => {
+    const startBase = new Date(2026, 11, 8, 10, 0, 0, 0);
+    const endBase = new Date(2026, 11, 8, 11, 0, 0, 0);
+    const altStart = new Date(2026, 11, 8, 13, 30, 0, 0);
+    const altEnd = new Date(2026, 11, 8, 14, 30, 0, 0);
+
+    const extraction: AiExtractionOutput = {
+      suggestedTitle: 'Revisión trimestral',
+      summary: '1 tarea y 1 evento',
+      detectedLanguage: 'es',
+      tags: [],
+      tasks: [
+        {
+          type: 'task',
+          title: 'Preparar diapositivas',
+          description: null,
+          priority: 'low',
+          dueAt: null,
+          estimatedMinutes: 30,
+          sourceQuote: 'Preparar diapositivas',
+          confidence: 0.9,
+          reconciliationAction: 'create',
+        },
+      ],
+      events: [
+        {
+          type: 'event',
+          title: 'Sync con diseño',
+          description: null,
+          startAt: startBase.toISOString(),
+          endAt: endBase.toISOString(),
+          allDay: false,
+          location: 'Sala 2',
+          conflictDetected: true,
+          suggestedAlternativeSlot: {
+            startAt: altStart.toISOString(),
+            endAt: altEnd.toISOString(),
+            source: 'internal',
+          },
+          sourceQuote: 'Sync con diseño mañana a las 10:00',
+          confidence: 0.92,
+          reconciliationAction: 'create',
+        },
+      ],
+      inMindItems: [],
+    };
+
+    const onAcceptTask = vi.fn();
+    const onAcceptEvent = vi.fn();
+
+    render(
+      <AiProposalTray
+        extraction={extraction}
+        locale="es"
+        now={FIXED_NOW}
+        onAcceptTask={onAcceptTask}
+        onAcceptEvent={onAcceptEvent}
+      />,
+    );
+
+    // 1. Cycle task priority: low -> medium -> high -> low -> medium
+    const priorityBtn = screen.getByTestId('proposal-task-priority-0');
+    expect(priorityBtn).toHaveAttribute('data-priority', 'low');
+    expect(priorityBtn).toHaveAttribute('aria-label', 'Prioridad: Baja. Cambiar prioridad');
+
+    fireEvent.click(priorityBtn);
+    expect(priorityBtn).toHaveAttribute('data-priority', 'medium');
+    expect(priorityBtn).toHaveAttribute('aria-label', 'Prioridad: Media. Cambiar prioridad');
+
+    fireEvent.click(priorityBtn);
+    expect(priorityBtn).toHaveAttribute('data-priority', 'high');
+    expect(priorityBtn).toHaveAttribute('aria-label', 'Prioridad: Alta. Cambiar prioridad');
+
+    fireEvent.click(priorityBtn);
+    expect(priorityBtn).toHaveAttribute('data-priority', 'low');
+
+    fireEvent.click(priorityBtn);
+    expect(priorityBtn).toHaveAttribute('data-priority', 'medium');
+
+    const taskRow = screen.getByTestId('proposal-task-0');
+    fireEvent.click(within(taskRow).getByRole('button', { name: /^Aceptar:/ }));
+    expect(onAcceptTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Preparar diapositivas',
+        priority: 'medium',
+      }),
+      0,
+    );
+
+    // 2. Click 1-click conflict resolution pill -> patches startAt/endAt and clears warning
+    const eventRow = screen.getByTestId('proposal-event-0');
+    expect(within(eventRow).getByText('Conflicto de horario')).toBeInTheDocument();
+
+    const altSlotPill = screen.getByTestId('proposal-event-alt-slot-0');
+    expect(altSlotPill).toHaveTextContent('Usar 13:30–14:30');
+    fireEvent.click(altSlotPill);
+
+    expect(within(eventRow).queryByText('Conflicto de horario')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('proposal-event-alt-slot-0')).not.toBeInTheDocument();
+    expect(eventRow).toHaveTextContent('13:30–14:30');
+
+    fireEvent.click(within(eventRow).getByRole('button', { name: /^Aceptar:/ }));
+    expect(onAcceptEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Sync con diseño',
+        startAt: altStart.toISOString(),
+        endAt: altEnd.toISOString(),
+        conflictDetected: false,
+      }),
+      0,
+    );
+  });
 });
 
 describe('AiSelectionBar', () => {

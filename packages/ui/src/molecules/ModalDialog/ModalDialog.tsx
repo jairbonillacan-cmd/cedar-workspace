@@ -2,6 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import type { ComponentPropsWithoutRef, HTMLAttributes, ReactNode, Ref } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './ModalDialog.css';
 
 export type ModalDialogSize = 'sm' | 'md' | 'lg';
@@ -157,11 +158,13 @@ export function ModalDialog({
   footer,
   children,
   hideCloseButton = false,
-  closeLabel = 'Cerrar',
+  closeLabel,
   dismissible = true,
   container,
   className,
 }: ModalDialogProps) {
+  const resolvedCloseLabel = closeLabel ?? (resolveDefaultUiLocale() === 'en' ? 'Close' : 'Cerrar');
+
   return (
     <DialogPrimitive.Root open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange}>
       {trigger ? <DialogPrimitive.Trigger asChild>{trigger}</DialogPrimitive.Trigger> : null}
@@ -179,7 +182,7 @@ export function ModalDialog({
           </div>
           {!hideCloseButton ? (
             <DialogPrimitive.Close asChild>
-              <button type="button" className="cedar-modal-close" aria-label={closeLabel}>
+              <button type="button" className="cedar-modal-close" aria-label={resolvedCloseLabel}>
                 <X size={18} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </DialogPrimitive.Close>

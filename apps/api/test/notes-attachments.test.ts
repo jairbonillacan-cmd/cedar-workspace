@@ -17,6 +17,7 @@ import {
   signUploadToken,
   verifyUploadToken,
 } from '../src/modules/attachments';
+import { cleanupExpiredPendingAttachments } from '../src/modules/attachments/service';
 import { NotesError, createNotesRoutes, createNotesService } from '../src/modules/notes';
 
 interface StoredR2Entry {
@@ -1906,5 +1907,201 @@ describe('Attachments HMAC presign, streaming upload, confirm, Range streaming, 
     const deleted = (await delRes.json()) as { deleted: boolean; syncSeq: number };
     await Promise.all(waitUntilPromises);
     expect(notifySyncHint).toHaveBeenCalledWith(deleted.syncSeq, 'note');
+  });
+
+  it('excludes expired pending presigns from per-note caps and storage quota, cleans them via cron helper, and dispatches SYNC_HINT on attachment confirm/delete', async () => {
+    const h = createHarness(openDbs);
+    await seedUser(h.d1, 'user-ttl', 'ttl@cedar.local');
+
+    const noteRes = await h.request('/v1/notes', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'TTL test note', body: 'Attachments' }),
+    });
+    expect(noteRes.status).toBe(201);
+    const note = NoteSchema.parse(await noteRes.json());
+
+    // 1. Seed storage close to 150 MiB ceiling (leave 2 MiB free)
+    const mib = 1024 * 1024;
+    await h.d1
+      .prepare(
+        `INSERT INTO credit_balances (
+           user_id, period_ym, monthly_allowance, monthly_used, topup_balance, storage_bytes_used, updated_at
+         ) VALUES ('user-ttl', '2026-12', 100, 0, 0, ?, '2026-12-06T12:00:00.000Z')`,
+      )
+      .bind(148 * mib)
+      .run();
+
+    // Presign 2 audio attachments (MAX_AUDIO_PER_NOTE = 2, 0.75 MiB each = 1.5 MiB) -> fresh pending blocks both cap & quota
+    const p1Res = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'audio',
+        fileName: 'voice-1.webm',
+        mimeType: 'audio/webm',
+        sizeBytes: Math.floor(0.75 * mib),
+      }),
+    });
+    expect(p1Res.status).toBe(201);
+    const p1 = PresignAttachmentResponseSchema.parse(await p1Res.json());
+
+    const p2Res = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'audio',
+        fileName: 'voice-2.webm',
+        mimeType: 'audio/webm',
+        sizeBytes: Math.floor(0.75 * mib),
+      }),
+    });
+    expect(p2Res.status).toBe(201);
+    const p2 = PresignAttachmentResponseSchema.parse(await p2Res.json());
+
+    // Simulate unconfirmed R2 objects left behind for p1 and p2
+    await h.r2.bucket.put(p1.r2Key, new Uint8Array([1, 2, 3, 4]));
+    await h.r2.bucket.put(p2.r2Key, new Uint8Array([5, 6, 7, 8]));
+
+    // While p1 & p2 are fresh, a 3rd audio hits per-note cap and a 1 MiB PDF hits storage quota
+    const blockedCapRes = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'audio',
+        fileName: 'voice-3.webm',
+        mimeType: 'audio/webm',
+        sizeBytes: 1024,
+      }),
+    });
+    expect(blockedCapRes.status).toBe(400);
+    expect(((await blockedCapRes.json()) as ApiErrorResponse).error.code).toBe(
+      'ATTACHMENT_LIMIT_EXCEEDED',
+    );
+
+    const blockedQuotaRes = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'pdf',
+        fileName: 'big.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1 * mib,
+      }),
+    });
+    expect(blockedQuotaRes.status).toBe(402);
+    expect(((await blockedQuotaRes.json()) as ApiErrorResponse).error.code).toBe(
+      'STORAGE_QUOTA_EXCEEDED',
+    );
+
+    // 2. Advance clock past harness presignTtlSeconds (300s) -> expired pending is excluded from BOTH cap and quota
+    h.advanceMs(301 * 1000);
+
+    const allowedAudioRes = await h.request('/v1/attachments/presign', {
+      method: 'POST',
+      userId: 'user-ttl',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        noteId: note.id,
+        kind: 'audio',
+        fileName: 'voice-fresh.webm',
+        mimeType: 'audio/webm',
+        sizeBytes: 1 * mib,
+      }),
+    });
+    expect(allowedAudioRes.status).toBe(201);
+    const pFresh = PresignAttachmentResponseSchema.parse(await allowedAudioRes.json());
+
+    // 3. Cron cleanup marks only expired pending rows as failed + deleted_at and deletes their R2 objects
+    const cleanup = await cleanupExpiredPendingAttachments({
+      d1: h.d1,
+      mediaBucket: h.r2.bucket,
+      now: new Date('2026-12-06T12:05:01.000Z'),
+      expiryMs: 300 * 1000,
+    });
+    expect(cleanup).toEqual({ checked: 2, cleaned: 2, r2Deleted: 2, r2Failed: 0 });
+    expect(h.r2.store.has(p1.r2Key)).toBe(false);
+    expect(h.r2.store.has(p2.r2Key)).toBe(false);
+
+    const p1Row = await h.d1
+      .prepare('SELECT upload_status, deleted_at FROM note_attachments WHERE id = ?')
+      .bind(p1.attachmentId)
+      .first<{ upload_status: string; deleted_at: string | null }>();
+    expect(p1Row?.upload_status).toBe('failed');
+    expect(p1Row?.deleted_at).not.toBeNull();
+
+    const pFreshRow = await h.d1
+      .prepare('SELECT upload_status, deleted_at FROM note_attachments WHERE id = ?')
+      .bind(pFresh.attachmentId)
+      .first<{ upload_status: string; deleted_at: string | null }>();
+    expect(pFreshRow?.upload_status).toBe('pending');
+    expect(pFreshRow?.deleted_at).toBeNull();
+
+    // 4. Confirm + delete dispatch live SYNC_HINT via USER_HUB with entityType 'note'
+    const notifySyncHint = vi.fn(async (seq: number, _entityType?: string) => ({
+      delivered: 1,
+      seq,
+    }));
+    const getByName = vi.fn(() => ({ notifySyncHint }));
+    const envWithHub: AppEnv = {
+      ...h.env,
+      USER_HUB: { getByName } as unknown as AppEnv['USER_HUB'],
+    };
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const uploadRes = await h.app.fetch(
+      new Request(pFresh.uploadUrl, {
+        method: 'PUT',
+        headers: { 'content-type': 'audio/webm' },
+        body: new Uint8Array([9, 8, 7, 6]),
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(uploadRes.status).toBe(200);
+
+    const confirmRes = await h.app.fetch(
+      new Request(`https://api.cedar.local/v1/attachments/${pFresh.attachmentId}/confirm`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'user-ttl' },
+        body: JSON.stringify({ noteId: note.id, durationSeconds: 4 }),
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(confirmRes.status).toBe(200);
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(expect.any(Number), 'note');
+
+    notifySyncHint.mockClear();
+    waitUntilPromises.length = 0;
+
+    const deleteAttRes = await h.app.fetch(
+      new Request(`https://api.cedar.local/v1/attachments/${pFresh.attachmentId}`, {
+        method: 'DELETE',
+        headers: { 'x-test-user-id': 'user-ttl' },
+      }),
+      envWithHub,
+      ctx,
+    );
+    expect(deleteAttRes.status).toBe(200);
+    const deleteAttJson = (await deleteAttRes.json()) as { deleted: true; syncSeq: number };
+    await Promise.all(waitUntilPromises);
+    expect(notifySyncHint).toHaveBeenCalledWith(deleteAttJson.syncSeq, 'note');
   });
 });

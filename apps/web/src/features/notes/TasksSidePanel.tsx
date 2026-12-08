@@ -43,9 +43,10 @@ import { LiquidMorphOverlay } from '../../components/morph';
 import { morphListItemMotion } from '../../components/morph-motion';
 import { useCredits } from '../../lib/auth-context';
 import { useI18n } from '../../lib/i18n';
-import { type RouterContextValue, useRouter } from '../../lib/router';
+import { useOptionalRouter } from '../../lib/router';
 import type { TaskDetailModalProps } from './TaskDetailModal';
 import type { TaskDockMode, TaskSideDockProps } from './TaskSideDock';
+import type { LocalAiActivityEntry } from './aiActivityStorage';
 import type { AiSyncMode } from './aiNoteScheduler';
 import type { NoteQuoteHoverStore } from './noteQuoteHoverStore';
 import type { LinkedSourceQuoteItem } from './sourceQuotesExtension';
@@ -57,6 +58,7 @@ import {
   hasNoteExtractableContent,
   useNoteAiOrchestrator,
 } from './useNoteAiOrchestrator';
+import type { NoteUpdatePatch } from './useNotesWorkspace';
 import {
   type CreateWorkspaceTaskInput,
   type TasksFilterValue,
@@ -148,12 +150,45 @@ function extractNoteQuoteCandidate(note: Note | null): string | null {
 
 type PanelDockMode = TaskDockMode | 'ai-activity' | 'agent';
 
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
+const TasksPanelCreditsBadge = memo(function TasksPanelCreditsBadge(): ReactNode {
+  const credits = useCredits();
+  if (credits === null) {
     return null;
   }
+  return <RollingNumber value={credits.totalRemaining} className="cedar-tasks-panel__ai-credits" />;
+});
+
+function AiActivityCreditsBridge({
+  entries,
+  aiSyncMode,
+  onAiSyncModeChange,
+  locale,
+  onClose,
+  onViewCreditDetails,
+  onClearLocalHistory,
+}: {
+  readonly entries: readonly LocalAiActivityEntry[];
+  readonly aiSyncMode: AiSyncMode;
+  readonly onAiSyncModeChange?: (mode: AiSyncMode) => void;
+  readonly locale: SupportedLocale;
+  readonly onClose: () => void;
+  readonly onViewCreditDetails?: () => void;
+  readonly onClearLocalHistory: () => void;
+}): ReactNode {
+  const credits = useCredits();
+  return (
+    <LazyAiActivityPanel
+      entries={entries}
+      credits={credits}
+      aiSyncMode={aiSyncMode}
+      onAiSyncModeChange={onAiSyncModeChange}
+      locale={locale}
+      onClose={onClose}
+      onViewCreditDetails={onViewCreditDetails}
+      onClearLocalHistory={onClearLocalHistory}
+      className="cedar-dock-card--inline"
+    />
+  );
 }
 
 function TaskSubtasksDisclosure({
@@ -639,6 +674,11 @@ export interface TasksSidePanelProps {
   readonly onLinkedItemsChange?: (items: readonly LinkedSourceQuoteItem[]) => void;
   readonly onPanelCountsChange?: (counts: TasksSidePanelCounts) => void;
   readonly onFlushNoteSave?: (noteId?: string) => Promise<void>;
+  readonly onUpdateNote?: (
+    noteId: string,
+    patch: NoteUpdatePatch,
+    options?: { readonly immediate?: boolean },
+  ) => void;
   readonly onSyncNow?: () => Promise<SyncSnapshot>;
   readonly onHoverSourceQuote?: (quote: string | null) => void;
   readonly onHoverLinkedTask?: (taskId: string | null, quote: string | null) => void;
@@ -678,7 +718,6 @@ function TasksSidePanelView({
   className,
 }: TasksSidePanelViewProps): ReactNode {
   const { t, locale } = useI18n();
-  const credits = useCredits();
   const reduceMotionConfig = useReducedMotionConfig();
   const isReducedMotion =
     Boolean(reduceMotionConfig) ||
@@ -1241,12 +1280,7 @@ function TasksSidePanelView({
               }
             >
               <Sparkles size={16} strokeWidth={1.6} aria-hidden="true" />
-              {credits !== null ? (
-                <RollingNumber
-                  value={credits.totalRemaining}
-                  className="cedar-tasks-panel__ai-credits"
-                />
-              ) : null}
+              <TasksPanelCreditsBadge />
             </button>
 
             <button
@@ -1466,9 +1500,8 @@ function TasksSidePanelView({
       >
         <Suspense fallback={null}>
           {activeDock === 'ai-activity' ? (
-            <LazyAiActivityPanel
+            <AiActivityCreditsBridge
               entries={aiActivityEntries}
-              credits={credits}
               aiSyncMode={aiSyncMode}
               onAiSyncModeChange={onAiSyncModeChange}
               locale={locale}
@@ -1482,7 +1515,6 @@ function TasksSidePanelView({
                   : undefined
               }
               onClearLocalHistory={handleClearAiActivity}
-              className="cedar-dock-card--inline"
             />
           ) : activeDock === 'agent' ? (
             <LazyAgentAssistantPanel
@@ -1558,6 +1590,7 @@ function TasksSidePanelStandalone(props: TasksSidePanelProps): ReactNode {
     isOnline: props.isOnline,
     aiSyncMode: props.aiSyncMode,
     blurFlushSignal: props.blurFlushSignal,
+    onUpdateNote: props.onUpdateNote,
     onAiAnalyzingChange: props.onAiAnalyzingChange,
     onSubmittingCaretFeedbackChange: props.onSubmittingCaretFeedbackChange,
     onLinkedItemsChange: props.onLinkedItemsChange,

@@ -3,6 +3,7 @@ import { ConfirmAttachmentInputSchema, PresignAttachmentInputSchema } from '@ced
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
+import { scheduleSyncHint } from '../../lib/sync-hint';
 import { AttachmentError, createAttachmentsService } from './service';
 import { resolveUploadSigningSecret } from './signing';
 
@@ -189,6 +190,7 @@ export function createAttachmentsRoutes(
         mediaBucket: c.env.MEDIA_BUCKET,
         now: options.now,
         presignTtlSeconds: options.presignTtlSeconds,
+        onNoteSync: (syncSeq) => scheduleSyncHint(c, userId, syncSeq, 'note'),
       });
       const confirmed = await service.confirmAttachment(userId, attachmentId, parsed.data);
       return c.json(confirmed, 200);
@@ -248,6 +250,7 @@ export function createAttachmentsRoutes(
         presignTtlSeconds: options.presignTtlSeconds,
       });
       const deleted = await service.deleteAttachment(userId, attachmentId);
+      scheduleSyncHint(c, userId, deleted.syncSeq, 'note');
       return c.json(deleted, 200);
     } catch (error) {
       return handleAttachmentError(c, error);

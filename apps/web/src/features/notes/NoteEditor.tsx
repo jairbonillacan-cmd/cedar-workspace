@@ -1,4 +1,5 @@
 import type { Note } from '@cedar/domain';
+import { TAG_SLUG_MAX_LENGTH, normalizeTagSlug } from '@cedar/domain/constants';
 import { type SupportedLocale, formatStorageBytes } from '@cedar/i18n';
 import type { SyncSnapshot } from '@cedar/sync-core';
 import {
@@ -7,29 +8,40 @@ import {
   Badge,
   type BadgeTone,
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   IconButton,
   ModalDialog,
   Skeleton,
+  Textarea,
   ThinkingStatus,
   cn,
 } from '@cedar/ui';
 import Placeholder from '@tiptap/extension-placeholder';
-import { type Editor, EditorContent, useEditor } from '@tiptap/react';
+import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  Download,
   FilePlus2,
   Image as ImageIcon,
+  MoreHorizontal,
   Pin,
   PinOff,
   Plus,
   Quote,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   type ChangeEvent,
@@ -37,6 +49,7 @@ import {
   type ComponentType,
   type DragEvent,
   type MouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -53,7 +66,7 @@ import {
 import { useAuthState } from '../../lib/auth-context';
 import { useApiClient } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
-import { addDaysToDateIso, toLocalDateIso } from '../calendar/useWorkspaceEvents';
+import { addDaysToDateIso, toLocalDateIso } from '../calendar/calendar-date-utils';
 import type { AiSelectionBarProps, SelectionAnchorRect } from './AiSelectionBar';
 import type { NoteCaretFeedbackProps } from './NoteCaretFeedback';
 import { NoteFormattingToolbar } from './NoteFormattingToolbar';
@@ -73,7 +86,12 @@ import {
   SourceQuotesExtension,
   hasInlineQuoteMatch,
 } from './sourceQuotesExtension';
-import type { CreateNoteOptions, NoteUpdatePatch, WorkspaceAttachment } from './useNotesWorkspace';
+import {
+  type CreateNoteOptions,
+  type NoteUpdatePatch,
+  type WorkspaceAttachment,
+  normalizeNoteTagSlugs,
+} from './useNotesWorkspace';
 import type { UseVoiceRecorderOptions, VoiceRecordingResult } from './useVoiceRecorder';
 import {
   type CreateWorkspaceTaskInput,
@@ -181,6 +199,85 @@ function CaretFeedbackMountSignal({
   return null;
 }
 
+function countWordsFromText(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+function buildNoteExportMarkdown(note: Note | null, editorMarkdown: string): string {
+  const cleanBody = editorMarkdown.trim();
+  const explicitTitle = note?.title?.trim() ?? '';
+  if (cleanBody.length === 0) {
+    return explicitTitle.length > 0 ? `# ${explicitTitle}` : '';
+  }
+  if (explicitTitle.length === 0) {
+    return editorMarkdown;
+  }
+  const derived = deriveNoteTitle(editorMarkdown);
+  if (derived && derived.toLowerCase() === explicitTitle.toLowerCase()) {
+    return editorMarkdown;
+  }
+  return `# ${explicitTitle}\n\n${editorMarkdown}`;
+}
+
+function sanitizeMarkdownFilename(rawTitle: string | null | undefined, fallback: string): string {
+  const base = (rawTitle ?? '')
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
+  return `${base.length > 0 ? base : fallback}.md`;
+}
+
+const NoteStatsFooter = memo(function NoteStatsFooter({
+  editor,
+  fallbackText,
+  locale,
+}: {
+  readonly editor: Editor | null;
+  readonly fallbackText: string;
+  readonly locale: 'es' | 'en';
+}): ReactNode {
+  const wordCount =
+    useEditorState({
+      editor,
+      selector: ({ editor: activeEditor }) => {
+        if (!activeEditor || activeEditor.isDestroyed) {
+          return countWordsFromText(fallbackText);
+        }
+        const plain = activeEditor.state.doc.textBetween(
+          0,
+          activeEditor.state.doc.content.size,
+          ' ',
+          ' ',
+        );
+        return countWordsFromText(plain);
+      },
+    }) ?? countWordsFromText(fallbackText);
+
+  if (wordCount <= 0) {
+    return null;
+  }
+
+  const readingMinutes = Math.max(1, Math.ceil(wordCount / 200));
+  const statsText =
+    locale === 'en'
+      ? `${wordCount} ${wordCount === 1 ? 'word' : 'words'} · ${readingMinutes} min`
+      : `${wordCount} ${wordCount === 1 ? 'palabra' : 'palabras'} · ${readingMinutes} min`;
+
+  return (
+    <footer className="cedar-note-canvas__stats cedar-tabular" data-testid="note-word-stats">
+      {statsText}
+    </footer>
+  );
+});
+
 export interface NoteEditorNotice {
   readonly title: string;
   readonly tone?: 'neutral' | 'success' | 'warning' | 'danger';
@@ -193,7 +290,8 @@ export interface NoteEditorNotice {
 export interface NoteEditorProps {
   readonly note: Note | null;
   readonly attachments: readonly WorkspaceAttachment[];
-  readonly syncSnapshot: SyncSnapshot;
+  readonly syncState?: SyncSnapshot['state'];
+  readonly syncSnapshot?: SyncSnapshot;
   readonly isOnline: boolean;
   readonly isSaving: boolean;
   readonly isAiAnalyzing?: boolean;
@@ -219,6 +317,9 @@ export interface NoteEditorProps {
   readonly onHoverLinkedItem?: (item: LinkedSourceQuoteItem | null) => void;
   readonly onClickLinkedItem?: (item: LinkedSourceQuoteItem) => void;
   readonly onSubmitCaretFeedback?: (instruction: string) => Promise<void> | void;
+  readonly onReanalyzeNote?: (
+    overrides?: Partial<Pick<Note, 'title' | 'body' | 'transcript'>>,
+  ) => void;
   readonly onTogglePinNote?: (noteId: string, pinned: boolean) => void;
   readonly onToggleArchiveNote?: (noteId: string, archived: boolean) => void;
   readonly onDeleteNote: (noteId: string) => void;
@@ -297,7 +398,7 @@ const ATTACHMENT_CARD_LABELS: Readonly<Record<SupportedLocale, AttachmentCardLab
 };
 
 function getSyncBadge(
-  syncSnapshot: SyncSnapshot,
+  syncState: SyncSnapshot['state'],
   isOnline: boolean,
   isSaving: boolean,
   isAiAnalyzing: boolean,
@@ -305,7 +406,7 @@ function getSyncBadge(
   t: ReturnType<typeof useI18n>['t'],
   locale: 'es' | 'en',
 ): SyncBadgeDisplay {
-  if (!isOnline || syncSnapshot.state === 'offline') {
+  if (!isOnline || syncState === 'offline') {
     return {
       label: t('notes.syncOffline'),
       tone: 'warning',
@@ -334,7 +435,7 @@ function getSyncBadge(
     };
   }
 
-  if (isSaving || syncSnapshot.state === 'syncing') {
+  if (isSaving || syncState === 'syncing') {
     return {
       label: t('notes.syncSaving'),
       tone: 'neutral',
@@ -342,7 +443,7 @@ function getSyncBadge(
     };
   }
 
-  if (syncSnapshot.state === 'error') {
+  if (syncState === 'error') {
     return {
       label: locale === 'en' ? 'Sync error' : 'Error al sincronizar',
       tone: 'danger',
@@ -431,6 +532,7 @@ function computeDomSelectionRect(editorDom: HTMLElement): SelectionAnchorRect | 
 export const NoteEditor = memo(function NoteEditor({
   note,
   attachments,
+  syncState,
   syncSnapshot,
   isOnline,
   isSaving,
@@ -453,6 +555,7 @@ export const NoteEditor = memo(function NoteEditor({
   onHoverLinkedItem,
   onClickLinkedItem,
   onSubmitCaretFeedback,
+  onReanalyzeNote,
   onTogglePinNote,
   onToggleArchiveNote,
   onDeleteNote,
@@ -509,6 +612,8 @@ export const NoteEditor = memo(function NoteEditor({
   );
   const attachmentsHeadingId = useId();
   const editorRegionId = useId();
+  const transcriptBodyId = useId();
+  const resolvedSyncState: SyncSnapshot['state'] = syncState ?? syncSnapshot?.state ?? 'idle';
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const noteIdRef = useRef<string | null>(note?.id ?? null);
@@ -559,6 +664,28 @@ export const NoteEditor = memo(function NoteEditor({
     null,
   );
   const [selectionStatusMessage, setSelectionStatusMessage] = useState<string | null>(null);
+  const [exportStatusAnnouncement, setExportStatusAnnouncement] = useState('');
+  const [isAddingTag, setIsAddingTag] = useState(false);
+  const [tagDraft, setTagDraft] = useState('');
+  const tagInputRef = useRef<HTMLInputElement | null>(null);
+  const addTagTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const cancelTagBlurCommitRef = useRef(false);
+
+  const [transcriptDraft, setTranscriptDraft] = useState<string>(note?.transcript ?? '');
+  const [transcriptCollapsed, setTranscriptCollapsed] = useState(false);
+  const [transcriptFocused, setTranscriptFocused] = useState(false);
+  const transcriptDraftRef = useRef(transcriptDraft);
+  transcriptDraftRef.current = transcriptDraft;
+  const transcriptSaveTimerRef = useRef<number | null>(null);
+  const pendingTranscriptNoteIdRef = useRef<string | null>(null);
+  const hasPendingTranscriptRef = useRef(false);
+  const lastEmittedTranscriptRef = useRef<{
+    readonly noteId: string | null;
+    readonly transcript: string | null;
+  }>({
+    noteId: note?.id ?? null,
+    transcript: note?.transcript ?? null,
+  });
 
   const pendingQuickActionRef = useRef<SelectionQuickActionType | null>(null);
   const selectionStateRef = useRef(selectionState);
@@ -593,6 +720,21 @@ export const NoteEditor = memo(function NoteEditor({
             aiStripActiveDesc: 'Suggestions appear in the right panel as you edit or re-analyze.',
             attachmentsHeading: 'Attachments',
             transcriptHeading: 'Transcript',
+            insertTranscriptAction: 'Insert into note',
+            reanalyzeWithAiAction: 'Re-analyze with AI',
+            transcriptInsertedNotice: 'Transcript inserted into note',
+            transcriptPlaceholder: 'Edit voice transcript…',
+            tagsGroupLabel: 'Note tags',
+            addTagLabel: 'Tag',
+            addTagInputLabel: 'Add tag',
+            tagPlaceholder: 'Tag…',
+            removeTag: (slug: string) => `Remove tag ${slug}`,
+            moreActionsLabel: 'Note actions',
+            copyMarkdownAction: 'Copy Markdown',
+            exportMarkdownAction: 'Export .md',
+            markdownCopiedNotice: 'Markdown copied',
+            markdownCopyFailedNotice: 'Could not copy Markdown',
+            markdownExportedNotice: (fileName: string) => `Exported ${fileName}`,
             openExternalLabel: 'Open document',
             linkedQuoteLabel: 'Linked passage',
             dropFilesHint: 'Drop images or a PDF to attach',
@@ -627,6 +769,21 @@ export const NoteEditor = memo(function NoteEditor({
               'Las sugerencias aparecen en el panel derecho al editar o re-analizar.',
             attachmentsHeading: 'Adjuntos',
             transcriptHeading: 'Transcripción',
+            insertTranscriptAction: 'Insertar en la nota',
+            reanalyzeWithAiAction: 'Re-analizar con IA',
+            transcriptInsertedNotice: 'Transcripción insertada en la nota',
+            transcriptPlaceholder: 'Editar transcripción de voz…',
+            tagsGroupLabel: 'Etiquetas de la nota',
+            addTagLabel: 'Etiqueta',
+            addTagInputLabel: 'Añadir etiqueta',
+            tagPlaceholder: 'Etiqueta…',
+            removeTag: (slug: string) => `Eliminar etiqueta ${slug}`,
+            moreActionsLabel: 'Más acciones de la nota',
+            copyMarkdownAction: 'Copiar Markdown',
+            exportMarkdownAction: 'Exportar .md',
+            markdownCopiedNotice: 'Markdown copiado',
+            markdownCopyFailedNotice: 'No se pudo copiar el Markdown',
+            markdownExportedNotice: (fileName: string) => `Exportado ${fileName}`,
             openExternalLabel: 'Abrir documento',
             linkedQuoteLabel: 'Fragmento vinculado',
             dropFilesHint: 'Suelta imágenes o un PDF para adjuntar',
@@ -1213,12 +1370,354 @@ export const NoteEditor = memo(function NoteEditor({
         setConflictDialogOpen(false);
         setSelectionState(null);
         setSelectionStatusMessage(null);
+        setIsAddingTag(false);
+        setTagDraft('');
+        setTranscriptCollapsed(false);
+        setTranscriptFocused(false);
         dragDepthRef.current = 0;
         setIsDragOver(false);
         setVoicePanelOpen(false);
       }
     }
   }, [currentNoteId]);
+
+  const flushPendingTranscript = useCallback(
+    (overrideNoteId?: string | null) => {
+      if (transcriptSaveTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(transcriptSaveTimerRef.current);
+        transcriptSaveTimerRef.current = null;
+      }
+      if (!hasPendingTranscriptRef.current) {
+        return;
+      }
+      hasPendingTranscriptRef.current = false;
+      const targetNoteId = overrideNoteId ?? pendingTranscriptNoteIdRef.current;
+      pendingTranscriptNoteIdRef.current = null;
+      if (!targetNoteId) {
+        return;
+      }
+      const nextTranscript = transcriptDraftRef.current;
+      lastEmittedTranscriptRef.current = { noteId: targetNoteId, transcript: nextTranscript };
+      onUpdateNote(targetNoteId, { transcript: nextTranscript }, { immediate: true });
+    },
+    [onUpdateNote],
+  );
+
+  const flushPendingTranscriptRef = useRef(flushPendingTranscript);
+  flushPendingTranscriptRef.current = flushPendingTranscript;
+
+  // Hydrate transcript draft when switching notes or receiving external transcription updates
+  const noteTranscriptValue = note?.transcript ?? null;
+  useEffect(() => {
+    if (hasPendingTranscriptRef.current && pendingTranscriptNoteIdRef.current !== currentNoteId) {
+      flushPendingTranscriptRef.current(pendingTranscriptNoteIdRef.current);
+    }
+
+    const last = lastEmittedTranscriptRef.current;
+    if (last.noteId === currentNoteId && last.transcript === noteTranscriptValue) {
+      return;
+    }
+
+    lastEmittedTranscriptRef.current = {
+      noteId: currentNoteId,
+      transcript: noteTranscriptValue,
+    };
+    setTranscriptDraft(noteTranscriptValue ?? '');
+  }, [currentNoteId, noteTranscriptValue]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingTranscriptRef.current();
+    };
+  }, []);
+
+  const handleTranscriptChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      const nextValue = event.currentTarget.value;
+      setTranscriptDraft(nextValue);
+      transcriptDraftRef.current = nextValue;
+      const targetNoteId = noteIdRef.current;
+      if (!targetNoteId) {
+        return;
+      }
+      hasPendingTranscriptRef.current = true;
+      pendingTranscriptNoteIdRef.current = targetNoteId;
+      if (transcriptSaveTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(transcriptSaveTimerRef.current);
+        transcriptSaveTimerRef.current = null;
+      }
+      if (typeof window === 'undefined') {
+        flushPendingTranscript(targetNoteId);
+        return;
+      }
+      transcriptSaveTimerRef.current = window.setTimeout(() => {
+        transcriptSaveTimerRef.current = null;
+        if (!hasPendingTranscriptRef.current) {
+          return;
+        }
+        hasPendingTranscriptRef.current = false;
+        const flushedId = pendingTranscriptNoteIdRef.current;
+        pendingTranscriptNoteIdRef.current = null;
+        if (!flushedId) {
+          return;
+        }
+        const valueToSave = transcriptDraftRef.current;
+        lastEmittedTranscriptRef.current = { noteId: flushedId, transcript: valueToSave };
+        onUpdateNote(flushedId, { transcript: valueToSave });
+      }, 220);
+    },
+    [flushPendingTranscript, onUpdateNote],
+  );
+
+  const handleTranscriptBlur = useCallback(() => {
+    setTranscriptFocused(false);
+    flushPendingTranscript();
+  }, [flushPendingTranscript]);
+
+  const handleInsertTranscriptIntoNote = useCallback(() => {
+    flushPendingTranscript();
+    flushPendingSerialization();
+    const cleanTranscript = transcriptDraftRef.current.trim();
+    if (cleanTranscript.length === 0) {
+      return;
+    }
+    const targetNoteId = ensureNoteId();
+    const currentMarkdown =
+      editor && !editor.isDestroyed
+        ? editorJsonToMarkdown(editor.getJSON())
+        : composeInitialNoteMarkdown(note);
+    const nextMarkdown =
+      currentMarkdown.trim().length > 0
+        ? `${currentMarkdown.trimEnd()}\n\n${cleanTranscript}`
+        : cleanTranscript;
+
+    if (editor && !editor.isDestroyed) {
+      const insertHtml = markdownToEditorHtml(cleanTranscript);
+      const insertTarget =
+        currentMarkdown.trim().length === 0
+          ? { from: 0, to: editor.state.doc.content.size }
+          : editor.state.doc.content.size;
+      editor.chain().insertContentAt(insertTarget, insertHtml).focus('end').run();
+      if (pendingSerializeTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(pendingSerializeTimerRef.current);
+        pendingSerializeTimerRef.current = null;
+      }
+      hasPendingSerializeRef.current = false;
+      pendingSerializeNoteIdRef.current = null;
+      const serialized = editorJsonToMarkdown(editor.getJSON());
+      lastEmittedRef.current = { noteId: targetNoteId, markdown: serialized };
+      onUpdateNote(
+        targetNoteId,
+        { title: deriveNoteTitle(serialized), body: serialized },
+        { immediate: true },
+      );
+    } else {
+      onUpdateNote(
+        targetNoteId,
+        { title: deriveNoteTitle(nextMarkdown), body: nextMarkdown },
+        { immediate: true },
+      );
+    }
+
+    onNotify?.({ tone: 'success', title: copy.transcriptInsertedNotice });
+  }, [
+    copy.transcriptInsertedNotice,
+    editor,
+    ensureNoteId,
+    flushPendingSerialization,
+    flushPendingTranscript,
+    note,
+    onNotify,
+    onUpdateNote,
+  ]);
+
+  const handleReanalyzeTranscript = useCallback(() => {
+    flushPendingTranscript();
+    flushPendingSerialization();
+    if (!note) {
+      return;
+    }
+    const latestTranscript = transcriptDraftRef.current;
+    lastEmittedTranscriptRef.current = { noteId: note.id, transcript: latestTranscript };
+    onUpdateNote(
+      note.id,
+      {
+        transcript: latestTranscript,
+        ...(note.aiEnabled ? {} : { aiEnabled: true }),
+      },
+      { immediate: true },
+    );
+    void onFlushNoteSaveRef.current(note.id);
+    onReanalyzeNote?.({ transcript: latestTranscript });
+  }, [flushPendingSerialization, flushPendingTranscript, note, onReanalyzeNote, onUpdateNote]);
+
+  const noteTags = useMemo(() => normalizeNoteTagSlugs(note?.tagSlugs ?? []), [note?.tagSlugs]);
+
+  const commitTagsFromRawInput = useCallback(
+    (rawValues: readonly string[]) => {
+      const cleaned = rawValues
+        .map((item) => normalizeTagSlug(item))
+        .filter((slug) => slug.length > 0);
+      if (cleaned.length === 0) {
+        return;
+      }
+      const targetNoteId = ensureNoteId();
+      const nextTags = normalizeNoteTagSlugs([...noteTags, ...cleaned]);
+      onUpdateNote(targetNoteId, { tagSlugs: nextTags }, { immediate: true });
+    },
+    [ensureNoteId, noteTags, onUpdateNote],
+  );
+
+  const handleRemoveTag = useCallback(
+    (slugToRemove: string) => {
+      if (!note) {
+        return;
+      }
+      const nextTags = noteTags.filter((slug) => slug !== slugToRemove);
+      onUpdateNote(note.id, { tagSlugs: nextTags }, { immediate: true });
+    },
+    [note, noteTags, onUpdateNote],
+  );
+
+  const handleOpenTagInput = useCallback(() => {
+    cancelTagBlurCommitRef.current = false;
+    setTagDraft('');
+    setIsAddingTag(true);
+  }, []);
+
+  useEffect(() => {
+    if (isAddingTag) {
+      tagInputRef.current?.focus();
+    }
+  }, [isAddingTag]);
+
+  const handleTagInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const value = event.currentTarget.value;
+      if (value.includes(',')) {
+        const parts = value.split(',');
+        const trailing = parts.pop() ?? '';
+        commitTagsFromRawInput(parts);
+        setTagDraft(trailing);
+        return;
+      }
+      setTagDraft(value);
+    },
+    [commitTagsFromRawInput],
+  );
+
+  const handleTagInputKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ',') {
+        event.preventDefault();
+        const trimmed = tagDraft.trim();
+        if (trimmed.length > 0) {
+          commitTagsFromRawInput(trimmed.split(','));
+          setTagDraft('');
+          if (noteTags.length + 1 >= 10) {
+            setIsAddingTag(false);
+          }
+        } else if (event.key === 'Enter') {
+          setIsAddingTag(false);
+          addTagTriggerRef.current?.focus();
+        }
+        return;
+      }
+      if (event.key === 'Backspace' && tagDraft.length === 0 && noteTags.length > 0) {
+        event.preventDefault();
+        const lastTag = noteTags[noteTags.length - 1];
+        if (lastTag) {
+          handleRemoveTag(lastTag);
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelTagBlurCommitRef.current = true;
+        setTagDraft('');
+        setIsAddingTag(false);
+        addTagTriggerRef.current?.focus();
+      }
+    },
+    [commitTagsFromRawInput, handleRemoveTag, noteTags, tagDraft],
+  );
+
+  const handleTagInputBlur = useCallback(() => {
+    if (cancelTagBlurCommitRef.current) {
+      cancelTagBlurCommitRef.current = false;
+      return;
+    }
+    if (tagDraft.trim().length > 0) {
+      commitTagsFromRawInput(tagDraft.split(','));
+    }
+    setTagDraft('');
+    setIsAddingTag(false);
+  }, [commitTagsFromRawInput, tagDraft]);
+
+  const getCurrentExportMarkdown = useCallback((): string => {
+    const editorMarkdown =
+      editor && !editor.isDestroyed
+        ? editorJsonToMarkdown(editor.getJSON())
+        : composeInitialNoteMarkdown(note);
+    return buildNoteExportMarkdown(note, editorMarkdown);
+  }, [editor, note]);
+
+  const handleCopyMarkdown = useCallback(async () => {
+    flushPendingSerialization();
+    const markdown = getCurrentExportMarkdown();
+    if (markdown.trim().length === 0) {
+      return;
+    }
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(markdown);
+      setExportStatusAnnouncement(copy.markdownCopiedNotice);
+      onNotify?.({ tone: 'success', title: copy.markdownCopiedNotice });
+    } catch {
+      setExportStatusAnnouncement(copy.markdownCopyFailedNotice);
+      onNotify?.({ tone: 'warning', title: copy.markdownCopyFailedNotice });
+    }
+  }, [
+    copy.markdownCopiedNotice,
+    copy.markdownCopyFailedNotice,
+    flushPendingSerialization,
+    getCurrentExportMarkdown,
+    onNotify,
+  ]);
+
+  const handleExportMarkdown = useCallback(() => {
+    flushPendingSerialization();
+    const markdown = getCurrentExportMarkdown();
+    if (markdown.trim().length === 0 || typeof document === 'undefined') {
+      return;
+    }
+    const fallbackName = locale === 'en' ? 'note' : 'nota';
+    const fileName = sanitizeMarkdownFilename(
+      deriveNoteTitle(markdown) ?? note?.title,
+      fallbackName,
+    );
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    const exportedMsg = copy.markdownExportedNotice(fileName);
+    setExportStatusAnnouncement(exportedMsg);
+    onNotify?.({ tone: 'success', title: exportedMsg });
+  }, [copy, flushPendingSerialization, getCurrentExportMarkdown, locale, note?.title, onNotify]);
 
   const hasCaretFeedbackContent = Boolean(
     note && (note.body.trim().length > 0 || (note.title?.trim().length ?? 0) > 0),
@@ -1934,7 +2433,7 @@ export const NoteEditor = memo(function NoteEditor({
   }, []);
 
   const syncBadge = getSyncBadge(
-    syncSnapshot,
+    resolvedSyncState,
     isOnline,
     isSaving,
     isAiAnalyzing,
@@ -1945,6 +2444,14 @@ export const NoteEditor = memo(function NoteEditor({
 
   const showVoiceCapsule = voicePanelOpen || isRecordingOrPaused || activeAudioAttachment !== null;
   const aiEnabled = note?.aiEnabled ?? false;
+  const hasExportableContent =
+    (note?.body?.trim().length ?? 0) > 0 || (note?.title?.trim().length ?? 0) > 0;
+  const showTranscriptSection = Boolean(
+    note &&
+      ((note.transcript && note.transcript.length > 0) ||
+        transcriptDraft.length > 0 ||
+        transcriptFocused),
+  );
 
   return (
     <section
@@ -2069,8 +2576,45 @@ export const NoteEditor = memo(function NoteEditor({
               }
             }}
           />
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                shape="squircle"
+                disabled={note === null}
+                data-testid="note-more-actions-trigger"
+                aria-label={copy.moreActionsLabel}
+                title={copy.moreActionsLabel}
+                icon={<MoreHorizontal size={15} strokeWidth={1.5} />}
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                icon={<Copy size={15} strokeWidth={1.5} />}
+                disabled={!hasExportableContent}
+                data-testid="note-copy-markdown-item"
+                onSelect={() => void handleCopyMarkdown()}
+              >
+                {copy.copyMarkdownAction}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                icon={<Download size={15} strokeWidth={1.5} />}
+                disabled={!hasExportableContent}
+                data-testid="note-export-markdown-item"
+                onSelect={handleExportMarkdown}
+              >
+                {copy.exportMarkdownAction}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
+
+      <output className="sr-only" aria-live="polite" aria-atomic="true">
+        {exportStatusAnnouncement}
+      </output>
 
       {/* ── Unified full-height matte rich-text document canvas (NO separate Title box) ── */}
       <div
@@ -2152,6 +2696,62 @@ export const NoteEditor = memo(function NoteEditor({
               label={copy.linkedQuoteLabel}
             />
 
+            {/* biome-ignore lint/a11y/useSemanticElements: inline note tag chips use role="group" instead of legendless <fieldset> */}
+            <div
+              role="group"
+              aria-label={copy.tagsGroupLabel}
+              data-testid="note-tags-bar"
+              data-empty={noteTags.length === 0 && !isAddingTag ? 'true' : undefined}
+              className="cedar-note-tags"
+            >
+              {noteTags.map((slug) => (
+                <span key={slug} className="cedar-note-tag" data-testid={`note-tag-chip-${slug}`}>
+                  <span className="cedar-note-tag__label">
+                    <span className="cedar-note-tag__hash" aria-hidden="true">
+                      #
+                    </span>
+                    {slug}
+                  </span>
+                  <button
+                    type="button"
+                    className="cedar-note-tag__remove"
+                    aria-label={copy.removeTag(slug)}
+                    onClick={() => handleRemoveTag(slug)}
+                  >
+                    <X size={11} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+
+              {isAddingTag ? (
+                <input
+                  ref={tagInputRef}
+                  type="text"
+                  autoComplete="off"
+                  maxLength={TAG_SLUG_MAX_LENGTH}
+                  data-testid="note-tag-input"
+                  aria-label={copy.addTagInputLabel}
+                  placeholder={copy.tagPlaceholder}
+                  value={tagDraft}
+                  onChange={handleTagInputChange}
+                  onKeyDown={handleTagInputKeyDown}
+                  onBlur={handleTagInputBlur}
+                  className="cedar-note-tag-input"
+                />
+              ) : noteTags.length < 10 ? (
+                <button
+                  ref={addTagTriggerRef}
+                  type="button"
+                  data-testid="note-add-tag-trigger"
+                  className="cedar-note-tag-trigger cedar-pressable"
+                  onClick={handleOpenTagInput}
+                >
+                  <Plus size={12} strokeWidth={1.65} aria-hidden="true" />
+                  <span>{copy.addTagLabel}</span>
+                </button>
+              ) : null}
+            </div>
+
             <div className="cedar-tiptap-wrap">
               <EditorContent editor={editor} />
             </div>
@@ -2174,11 +2774,76 @@ export const NoteEditor = memo(function NoteEditor({
               </Suspense>
             ) : null}
 
-            {note?.transcript ? (
-              <div className="cedar-notes-editor__transcript cedar-flow-in">
-                <p className="cedar-notes-editor__section-label">{copy.transcriptHeading}</p>
-                <p className="cedar-notes-editor__transcript-text">{note.transcript}</p>
-              </div>
+            {showTranscriptSection ? (
+              <section
+                className="cedar-notes-editor__transcript cedar-flow-in"
+                data-testid="note-transcript-section"
+                aria-label={copy.transcriptHeading}
+              >
+                <div className="cedar-notes-editor__transcript-header">
+                  <button
+                    type="button"
+                    className="cedar-notes-editor__transcript-toggle"
+                    aria-expanded={!transcriptCollapsed}
+                    aria-controls={transcriptBodyId}
+                    onClick={() => setTranscriptCollapsed((prev) => !prev)}
+                  >
+                    {transcriptCollapsed ? (
+                      <ChevronRight size={14} strokeWidth={1.6} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" />
+                    )}
+                    <span className="cedar-notes-editor__section-label">
+                      {copy.transcriptHeading}
+                    </span>
+                  </button>
+                </div>
+
+                {!transcriptCollapsed ? (
+                  <div id={transcriptBodyId} className="cedar-notes-editor__transcript-body">
+                    <Textarea
+                      variant="borderless"
+                      autoGrow
+                      minRows={3}
+                      maxRows={10}
+                      aria-label={copy.transcriptHeading}
+                      placeholder={copy.transcriptPlaceholder}
+                      data-testid="note-transcript-editor"
+                      className="cedar-notes-editor__transcript-field"
+                      textareaClassName="cedar-notes-editor__transcript-textarea"
+                      value={transcriptDraft}
+                      onFocus={() => setTranscriptFocused(true)}
+                      onChange={handleTranscriptChange}
+                      onBlur={handleTranscriptBlur}
+                    />
+                    <div className="cedar-notes-editor__transcript-actions">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={transcriptDraft.trim().length === 0}
+                        leftIcon={<FilePlus2 size={14} strokeWidth={1.5} aria-hidden="true" />}
+                        onClick={handleInsertTranscriptIntoNote}
+                      >
+                        {copy.insertTranscriptAction}
+                      </Button>
+                      {onReanalyzeNote ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={
+                            isAiAnalyzing ||
+                            (transcriptDraft.trim().length === 0 && !hasExportableContent)
+                          }
+                          leftIcon={<RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />}
+                          onClick={handleReanalyzeTranscript}
+                        >
+                          {copy.reanalyzeWithAiAction}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </section>
             ) : null}
 
             {showVoiceCapsule ? (
@@ -2250,6 +2915,8 @@ export const NoteEditor = memo(function NoteEditor({
                 </output>
               )
             ) : null}
+
+            <NoteStatsFooter editor={editor} fallbackText={composedNoteMarkdown} locale={locale} />
           </div>
         )}
       </div>
@@ -2305,6 +2972,7 @@ export const NoteEditor = memo(function NoteEditor({
               alt={previewAttachment.fileName}
               width={previewAttachment.widthPx ?? 800}
               height={previewAttachment.heightPx ?? 600}
+              decoding="async"
               className="cedar-notes-editor__preview-img"
               onError={() => setPreviewImageError(true)}
             />

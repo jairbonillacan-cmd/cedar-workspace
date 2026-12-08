@@ -28,6 +28,7 @@ import {
 import { AuthProvider, useAuth } from '../src/lib/auth-context';
 import { ClientsProvider, createWebSyncEngine, resetWebClients } from '../src/lib/clients';
 import { I18nProvider } from '../src/lib/i18n';
+import { INERT_COUNT_ATTRIBUTE } from '../src/lib/modal-inert';
 import { RouterProvider, useRouter } from '../src/lib/router';
 import { ThemeProvider, useTheme } from '../src/lib/theme';
 
@@ -1161,5 +1162,26 @@ describe('CommandPalette & useCommandPaletteShortcut', () => {
     await renderPalette({ initialOpen: true, initialLocale: 'en' });
     expect(screen.getByRole('option', { name: 'New task' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'New event' })).toBeInTheDocument();
+  });
+
+  it('marks background document.body siblings inert + aria-hidden with ref-counting while open and restores on close', async () => {
+    const { container } = await renderPalette({ initialOpen: false });
+
+    expect(container).not.toHaveAttribute('inert');
+    expect(container).not.toHaveAttribute('aria-hidden');
+    expect(container).not.toHaveAttribute(INERT_COUNT_ATTRIBUTE);
+
+    fireEvent.click(screen.getByTestId('trigger-button'));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).not.toHaveAttribute('inert');
+    expect(container).toHaveAttribute('inert');
+    expect(container).toHaveAttribute('aria-hidden', 'true');
+    expect(container).toHaveAttribute(INERT_COUNT_ATTRIBUTE, '1');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(container).not.toHaveAttribute('inert');
+    expect(container).not.toHaveAttribute('aria-hidden');
+    expect(container).not.toHaveAttribute(INERT_COUNT_ATTRIBUTE);
   });
 });

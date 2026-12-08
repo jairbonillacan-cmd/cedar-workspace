@@ -100,9 +100,13 @@ export interface SyncWebSocketHandle {
 const DEFAULT_WS_BASE_DELAY_MS = 1_000;
 const DEFAULT_WS_MAX_DELAY_MS = 30_000;
 const DEFAULT_WS_JITTER_RATIO = 0.2;
+const DEFAULT_WS_STABLE_OPEN_MS = 10_000;
+const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_WS_PONG_TIMEOUT_MS = 10_000;
 const WS_CLOSE_NORMAL = 1000;
 const WS_CLOSE_ABNORMAL = 1006;
 const WS_CLOSE_POLICY_VIOLATION = 1008;
+const WS_CLOSE_HEARTBEAT_TIMEOUT = 4000;
 const WS_CLOSE_UNAUTHORIZED = 4401;
 const WS_CLOSE_TOO_MANY_CONNECTIONS = 4409;
 const MAX_CONSECUTIVE_ABNORMAL_CLOSES_BEFORE_AUTH_CHECK = 4;
@@ -309,13 +313,23 @@ export function connectSyncWebSocket(
   let openedSinceLastConnect = false;
   let activeSocket: SyncWebSocketLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let stableOpenTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+  let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForOnline = false;
+  let waitingForVisibility = false;
+  let deferredReconnectForVisibility = false;
+  let evictedByTooManyConnections = false;
 
   function setState(next: SyncWebSocketState): void {
     if (state !== next) {
       state = next;
       options.onStateChange?.(next);
     }
+  }
+
+  function isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
   }
 
   function clearReconnectTimer(): void {
@@ -325,12 +339,40 @@ export function connectSyncWebSocket(
     }
   }
 
+  function clearStableOpenTimer(): void {
+    if (stableOpenTimer !== null) {
+      clearTimeout(stableOpenTimer);
+      stableOpenTimer = null;
+    }
+  }
+
+  function clearPongTimeout(): void {
+    if (pongTimeoutTimer !== null) {
+      clearTimeout(pongTimeoutTimer);
+      pongTimeoutTimer = null;
+    }
+  }
+
+  function clearHeartbeatTimers(): void {
+    if (heartbeatInterval !== null) {
+      clearInterval(heartbeatInterval);
+      heartbeatInterval = null;
+    }
+    clearPongTimeout();
+  }
+
   function handleWindowOnline(): void {
     if (!waitingForOnline || disposed) {
       return;
     }
     detachOnlineListener();
     clearReconnectTimer();
+    if (isDocumentHidden()) {
+      deferredReconnectForVisibility = true;
+      setState('reconnecting');
+      attachVisibilityListener();
+      return;
+    }
     openSocket();
   }
 
@@ -350,11 +392,85 @@ export function connectSyncWebSocket(
     window.removeEventListener('online', handleWindowOnline);
   }
 
+  function handleVisibilityChange(): void {
+    if (disposed || isDocumentHidden()) {
+      return;
+    }
+    if (!deferredReconnectForVisibility && !evictedByTooManyConnections) {
+      return;
+    }
+    const wasEvicted = evictedByTooManyConnections;
+    deferredReconnectForVisibility = false;
+    evictedByTooManyConnections = false;
+    detachVisibilityListener();
+    clearReconnectTimer();
+    if (wasEvicted) {
+      retryAttempt = 0;
+    }
+    openSocket();
+  }
+
+  function attachVisibilityListener(): void {
+    if (waitingForVisibility || typeof document === 'undefined') {
+      return;
+    }
+    waitingForVisibility = true;
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
+  function detachVisibilityListener(): void {
+    if (!waitingForVisibility || typeof document === 'undefined') {
+      return;
+    }
+    waitingForVisibility = false;
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   function detachSocket(socket: SyncWebSocketLike): void {
     socket.onopen = null;
     socket.onmessage = null;
     socket.onerror = null;
     socket.onclose = null;
+  }
+
+  function handleHeartbeatTimeout(socket: SyncWebSocketLike): void {
+    if (disposed || activeSocket !== socket) {
+      return;
+    }
+    clearHeartbeatTimers();
+    clearStableOpenTimer();
+    detachSocket(socket);
+    activeSocket = null;
+    try {
+      socket.close(WS_CLOSE_HEARTBEAT_TIMEOUT, 'Heartbeat timeout');
+    } catch {
+      // Ignore close errors on stale or already-closing sockets.
+    }
+    scheduleReconnect();
+  }
+
+  function startHeartbeat(socket: SyncWebSocketLike): void {
+    clearHeartbeatTimers();
+    if (typeof socket.send !== 'function') {
+      return;
+    }
+    heartbeatInterval = setInterval(() => {
+      if (disposed || activeSocket !== socket || state !== 'open') {
+        clearHeartbeatTimers();
+        return;
+      }
+      try {
+        socket.send?.('ping');
+      } catch {
+        handleHeartbeatTimeout(socket);
+        return;
+      }
+      clearPongTimeout();
+      pongTimeoutTimer = setTimeout(() => {
+        pongTimeoutTimer = null;
+        handleHeartbeatTimeout(socket);
+      }, DEFAULT_WS_PONG_TIMEOUT_MS);
+    }, DEFAULT_WS_HEARTBEAT_INTERVAL_MS);
   }
 
   function computeReconnectDelay(): number {
@@ -384,6 +500,13 @@ export function connectSyncWebSocket(
       return;
     }
 
+    if (isDocumentHidden()) {
+      deferredReconnectForVisibility = true;
+      clearReconnectTimer();
+      attachVisibilityListener();
+      return;
+    }
+
     const delayMs = computeReconnectDelay();
     clearReconnectTimer();
     reconnectTimer = setTimeout(() => {
@@ -393,6 +516,11 @@ export function connectSyncWebSocket(
       }
       if (!checkOnline()) {
         attachOnlineListener();
+        return;
+      }
+      if (isDocumentHidden()) {
+        deferredReconnectForVisibility = true;
+        attachVisibilityListener();
         return;
       }
       openSocket();
@@ -411,6 +539,8 @@ export function connectSyncWebSocket(
       return;
     }
 
+    clearStableOpenTimer();
+    clearHeartbeatTimers();
     setState('connecting');
 
     let socket: SyncWebSocketLike;
@@ -430,8 +560,17 @@ export function connectSyncWebSocket(
       }
       openedSinceLastConnect = true;
       consecutiveAbnormalCloses = 0;
-      retryAttempt = 0;
       setState('open');
+
+      clearStableOpenTimer();
+      stableOpenTimer = setTimeout(() => {
+        stableOpenTimer = null;
+        if (!disposed && activeSocket === socket && state === 'open') {
+          retryAttempt = 0;
+        }
+      }, DEFAULT_WS_STABLE_OPEN_MS);
+
+      startHeartbeat(socket);
     };
 
     socket.onmessage = (event) => {
@@ -443,6 +582,10 @@ export function connectSyncWebSocket(
         return;
       }
       const trimmed = raw.trim();
+      if (trimmed === 'pong') {
+        clearPongTimeout();
+        return;
+      }
       if (!trimmed.startsWith('{')) {
         return;
       }
@@ -451,6 +594,16 @@ export function connectSyncWebSocket(
       try {
         parsed = JSON.parse(trimmed);
       } catch {
+        return;
+      }
+
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        (parsed as Record<string, unknown>).type === 'pong'
+      ) {
+        clearPongTimeout();
         return;
       }
 
@@ -481,6 +634,8 @@ export function connectSyncWebSocket(
     };
 
     socket.onclose = (event) => {
+      clearStableOpenTimer();
+      clearHeartbeatTimers();
       if (activeSocket === socket) {
         detachSocket(socket);
         activeSocket = null;
@@ -493,8 +648,11 @@ export function connectSyncWebSocket(
 
       const closeCode = typeof event?.code === 'number' ? event.code : 0;
       if (closeCode === WS_CLOSE_TOO_MANY_CONNECTIONS) {
-        // Tab was evicted because too many concurrent tabs are open; pause cleanly without logging out.
+        // Tab was evicted because too many concurrent tabs are open; pause cleanly without logging out,
+        // and reconnect automatically when the user returns to this tab.
+        evictedByTooManyConnections = true;
         setState('closed');
+        attachVisibilityListener();
         return;
       }
 
@@ -523,8 +681,13 @@ export function connectSyncWebSocket(
       return;
     }
     disposed = true;
+    deferredReconnectForVisibility = false;
+    evictedByTooManyConnections = false;
     clearReconnectTimer();
+    clearStableOpenTimer();
+    clearHeartbeatTimers();
     detachOnlineListener();
+    detachVisibilityListener();
 
     const socket = activeSocket;
     activeSocket = null;

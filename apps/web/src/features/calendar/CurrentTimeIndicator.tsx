@@ -1,6 +1,6 @@
 import { type ReactNode, memo, useEffect, useState } from 'react';
+import { formatEventTime24 } from './calendar-date-utils';
 import { GRID_END_HOUR, GRID_START_HOUR } from './calendar-format';
-import { formatEventTime24 } from './useWorkspaceEvents';
 
 export interface CurrentTimeIndicatorProps {
   /** Optional deterministic clock for tests; when omitted, ticks every 30s internally. */

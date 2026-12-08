@@ -2,7 +2,11 @@ import { type ApiErrorCode, SyncPushRequestSchema } from '@cedar/domain';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContextEnv } from '../../env';
-import { HUB_SESSION_EXPIRES_AT_HEADER, scheduleSyncHint } from '../../lib/sync-hint';
+import {
+  HUB_SESSION_EXPIRES_AT_HEADER,
+  safeWaitUntil,
+  scheduleSyncHint,
+} from '../../lib/sync-hint';
 import { resolveAllowedOrigin, resolveAppEnv } from '../../middleware/security';
 import { createSyncService, resolveSyncHintEntityType } from './service';
 
@@ -88,7 +92,10 @@ export function createSyncRoutes(): Hono<AppContextEnv> {
       });
     }
 
-    const service = createSyncService(c.env.DB);
+    const service = createSyncService(c.env.DB, {
+      mediaBucket: c.env.MEDIA_BUCKET,
+      waitUntil: (promise) => safeWaitUntil(c, promise),
+    });
     const resp = await service.pushMutations(userId, parsed.data);
 
     const hasPersistedChange = resp.results.some(

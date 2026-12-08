@@ -1,6 +1,7 @@
 import type {
   AccountDeleteResult,
   AccountExportBundle,
+  CalendarConnectionSummary,
   CalendarEvent,
   CreditSummary,
   InMindItem,
@@ -22,6 +23,7 @@ import type {
   ApiTask,
   AuthActionResponse,
   AuthSessionResponse,
+  CalendarConnectionCalendarsResponse,
   CalendarConnectionListResponse,
   CalendarEventListResponse,
   CalendarSyncResultResponse,
@@ -70,6 +72,8 @@ export interface CedarApiClientSchemas {
   readonly calendarEvent: ResponseSchema<CalendarEvent>;
   readonly freeBusy: ResponseSchema<FreeBusyResponse>;
   readonly calendarConnectionList: ResponseSchema<CalendarConnectionListResponse>;
+  readonly calendarConnectionCalendars: ResponseSchema<CalendarConnectionCalendarsResponse>;
+  readonly calendarConnectionSummary: ResponseSchema<CalendarConnectionSummary>;
   readonly googleCalendarConnect: ResponseSchema<GoogleCalendarConnectResponse>;
   readonly calendarSyncResult: ResponseSchema<CalendarSyncResultResponse>;
   readonly inMindList: ResponseSchema<InMindListResponse>;
@@ -529,6 +533,25 @@ export function createCedarApiClientCore(
           method: 'GET',
           path: '/v1/calendar/connections',
           schema: schemas?.calendarConnectionList,
+          ...callOptions,
+        });
+      },
+
+      listCalendars(connectionId, callOptions) {
+        return http.request<CalendarConnectionCalendarsResponse>({
+          method: 'GET',
+          path: `/v1/calendar/connections/${encodeURIComponent(connectionId)}/calendars`,
+          schema: schemas?.calendarConnectionCalendars,
+          ...callOptions,
+        });
+      },
+
+      updateConnection(connectionId, input, callOptions) {
+        return http.request<CalendarConnectionSummary>({
+          method: 'PATCH',
+          path: `/v1/calendar/connections/${encodeURIComponent(connectionId)}`,
+          body: input,
+          schema: schemas?.calendarConnectionSummary,
           ...callOptions,
         });
       },

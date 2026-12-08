@@ -3,6 +3,7 @@ import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import type { AppContextEnv } from '../../env';
+import { safeWaitUntil, scheduleSyncHint } from '../../lib/sync-hint';
 import { requireAuth } from '../auth';
 import {
   AgentTurnInputSchema,
@@ -114,6 +115,8 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
       const requestDeps: AiServiceDeps = {
         ...deps,
         signal: deps?.signal ?? c.req.raw.signal,
+        waitUntil: deps?.waitUntil ?? ((promise) => safeWaitUntil(c, promise)),
+        onNoteSync: deps?.onNoteSync ?? ((syncSeq) => scheduleSyncHint(c, userId, syncSeq, 'note')),
       };
       const result = await extractNoteWithAi(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
@@ -145,6 +148,8 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
       const requestDeps: AiServiceDeps = {
         ...deps,
         signal: deps?.signal ?? c.req.raw.signal,
+        waitUntil: deps?.waitUntil ?? ((promise) => safeWaitUntil(c, promise)),
+        onNoteSync: deps?.onNoteSync ?? ((syncSeq) => scheduleSyncHint(c, userId, syncSeq, 'note')),
       };
       const result = await runQuickAction(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
@@ -176,6 +181,8 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
       const requestDeps: AiServiceDeps = {
         ...deps,
         signal: deps?.signal ?? c.req.raw.signal,
+        waitUntil: deps?.waitUntil ?? ((promise) => safeWaitUntil(c, promise)),
+        onNoteSync: deps?.onNoteSync ?? ((syncSeq) => scheduleSyncHint(c, userId, syncSeq, 'note')),
       };
       const result = await runNoteFeedback(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');
@@ -207,6 +214,8 @@ export function createAiRoutes(deps?: AiServiceDeps): Hono<AppContextEnv> {
       const requestDeps: AiServiceDeps = {
         ...deps,
         signal: deps?.signal ?? c.req.raw.signal,
+        waitUntil: deps?.waitUntil ?? ((promise) => safeWaitUntil(c, promise)),
+        onNoteSync: deps?.onNoteSync ?? ((syncSeq) => scheduleSyncHint(c, userId, syncSeq, 'note')),
       };
       const result = await runAgentTurn(c.env, userId, parsed.data, requestDeps);
       c.header('Cache-Control', 'no-store');

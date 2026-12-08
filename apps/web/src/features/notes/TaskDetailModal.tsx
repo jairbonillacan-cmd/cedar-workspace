@@ -15,6 +15,7 @@ import {
 } from '@cedar/ui';
 import {
   Archive,
+  CalendarClock,
   Check,
   Flag,
   GripHorizontal,
@@ -59,9 +60,12 @@ import {
 import { isEscapeOwnedByLayerAbove } from '../../lib/escape-layer';
 import { DatePickerPopover, TimePickerPopover } from './DateTimePickers';
 import {
+  type QuickPostponePreset,
+  type QuickPostponeResult,
   type UpdateWorkspaceTaskPatch,
   type WorkspaceTaskItem,
   type WorkspaceTaskSubtask,
+  computeQuickPostponeTarget,
   getPriorityPresentation,
   getTaskStatusPresentation,
 } from './useWorkspaceTasks';
@@ -74,6 +78,11 @@ export interface TaskDetailModalProps {
   readonly locale: 'es' | 'en';
   readonly onClose: () => void;
   readonly onUpdateTask: (taskId: string, patch: UpdateWorkspaceTaskPatch) => void;
+  readonly onPostponeTask?: (
+    task: WorkspaceTaskItem,
+    preset: QuickPostponePreset,
+    target: QuickPostponeResult,
+  ) => void;
   readonly onToggleSubtask: (taskId: string, subtaskId: string) => void;
   readonly onAddSubtask: (taskId: string, title: string) => void;
   readonly onUpdateSubtask?: (taskId: string, subtaskId: string, title: string) => void;
@@ -109,6 +118,90 @@ function readIsMobileViewport(): boolean {
     window.matchMedia(MOBILE_MEDIA_QUERY).matches ||
     window.matchMedia(MOBILE_MEDIA_QUERY_PX).matches
   );
+}
+
+const INERT_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
+
+/**
+ * Ref-counted background `inert` + `aria-hidden="true"` lock for desktop `<dialog open>` portals,
+ * preventing screen-reader virtual cursors from escaping into sibling DOM while restoring cleanly
+ * across nested or sequential modals.
+ */
+function acquireBackgroundInert(
+  dialogEl: HTMLElement | null,
+  scrimEl: HTMLElement | null,
+): () => void {
+  if (typeof document === 'undefined' || !document.body) {
+    return () => undefined;
+  }
+
+  const locked: HTMLElement[] = [];
+  for (const child of Array.from(document.body.children)) {
+    if (!(child instanceof HTMLElement)) {
+      continue;
+    }
+    if (child === dialogEl || child === scrimEl) {
+      continue;
+    }
+    if (INERT_SKIP_TAGS.has(child.tagName)) {
+      continue;
+    }
+    if (
+      child.classList.contains('cedar-task-inspector') ||
+      child.classList.contains('cedar-task-inspector__scrim') ||
+      child.hasAttribute('data-radix-popper-content-wrapper') ||
+      child.hasAttribute('data-radix-portal')
+    ) {
+      continue;
+    }
+    if (dialogEl && child.contains(dialogEl)) {
+      continue;
+    }
+
+    const rawCount = Number(child.getAttribute('data-cedar-inert-count') ?? '0');
+    const prevCount = Number.isFinite(rawCount) && rawCount > 0 ? rawCount : 0;
+    if (prevCount === 0) {
+      const hadInert = child.hasAttribute('inert') || ('inert' in child && Boolean(child.inert));
+      const prevAriaHidden = child.getAttribute('aria-hidden');
+      child.setAttribute('data-cedar-prev-inert', hadInert ? '1' : '0');
+      child.setAttribute('data-cedar-prev-aria-hidden', prevAriaHidden ?? '__none__');
+      child.setAttribute('inert', '');
+      if ('inert' in child) {
+        child.inert = true;
+      }
+      child.setAttribute('aria-hidden', 'true');
+    }
+    child.setAttribute('data-cedar-inert-count', String(prevCount + 1));
+    locked.push(child);
+  }
+
+  return () => {
+    for (const el of locked) {
+      const rawCurrent = Number(el.getAttribute('data-cedar-inert-count') ?? '0');
+      const currentCount = Number.isFinite(rawCurrent) ? rawCurrent : 0;
+      const nextCount = Math.max(0, currentCount - 1);
+      if (nextCount > 0) {
+        el.setAttribute('data-cedar-inert-count', String(nextCount));
+        continue;
+      }
+      el.removeAttribute('data-cedar-inert-count');
+      const hadInert = el.getAttribute('data-cedar-prev-inert') === '1';
+      const prevAriaHidden = el.getAttribute('data-cedar-prev-aria-hidden');
+      el.removeAttribute('data-cedar-prev-inert');
+      el.removeAttribute('data-cedar-prev-aria-hidden');
+      if (!hadInert) {
+        el.removeAttribute('inert');
+        if ('inert' in el) {
+          el.inert = false;
+        }
+      }
+      if (prevAriaHidden === '__none__' || prevAriaHidden === null) {
+        el.removeAttribute('aria-hidden');
+      } else {
+        el.setAttribute('aria-hidden', prevAriaHidden);
+      }
+    }
+  };
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -238,6 +331,7 @@ export function TaskDetailModal({
   locale,
   onClose,
   onUpdateTask,
+  onPostponeTask,
   onToggleSubtask,
   onAddSubtask,
   onUpdateSubtask,
@@ -259,7 +353,10 @@ export function TaskDetailModal({
   const [hoveredSubtaskId, setHoveredSubtaskId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+  const [livePostponeMessage, setLivePostponeMessage] = useState('');
   const subtaskHoverScope = useId();
+  const confirmTitleId = useId();
+  const confirmDescId = useId();
 
   // Drag is a transform offset (x/y) on top of the resting rect, so motion can
   // throw it with momentum and spring it back from the viewport edges.
@@ -278,6 +375,11 @@ export function TaskDetailModal({
   rectRef.current = rect;
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const archiveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const deleteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousConfirmActionRef = useRef<ConfirmAction>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const cancelConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
   const subtaskEditInputRef = useRef<HTMLInputElement | null>(null);
@@ -346,6 +448,10 @@ export function TaskDetailModal({
             cancel: 'Cancel',
             titlePlaceholder: 'Task title',
             descPlaceholder: 'Add a description…',
+            statusFieldLabel: 'Status',
+            priorityFieldLabel: 'Priority',
+            tagFieldLabel: 'Tag',
+            tagNoneOption: 'No tag',
             noPriority: 'Priority',
             priorityNoneOption: 'No priority',
             priorityHigh: 'High',
@@ -353,6 +459,13 @@ export function TaskDetailModal({
             priorityLow: 'Low',
             tagFallback: 'Tag',
             tagPlaceholder: 'Project or tag',
+            postponeChip: 'Postpone',
+            postponeAria: 'Postpone due date',
+            postponeThisAfternoon: 'This afternoon',
+            postponeTomorrow: 'Tomorrow',
+            postponeNextWeek: 'Next week',
+            postponeNextWeekHint: 'Mon 09:00',
+            postponeAnnounced: (label: string) => `Postponed to ${label}`,
             save: 'Save',
             noSubtasks: 'No subtasks yet',
             addSubtask: 'Add subtask',
@@ -387,6 +500,10 @@ export function TaskDetailModal({
             cancel: 'Cancelar',
             titlePlaceholder: 'Título de la tarea',
             descPlaceholder: 'Añade una descripción…',
+            statusFieldLabel: 'Estado',
+            priorityFieldLabel: 'Prioridad',
+            tagFieldLabel: 'Etiqueta',
+            tagNoneOption: 'Sin etiqueta',
             noPriority: 'Prioridad',
             priorityNoneOption: 'Sin prioridad',
             priorityHigh: 'Alta',
@@ -394,6 +511,13 @@ export function TaskDetailModal({
             priorityLow: 'Baja',
             tagFallback: 'Etiqueta',
             tagPlaceholder: 'Proyecto o etiqueta',
+            postponeChip: 'Posponer',
+            postponeAria: 'Posponer entrega',
+            postponeThisAfternoon: 'Esta tarde',
+            postponeTomorrow: 'Mañana',
+            postponeNextWeek: 'Próxima semana',
+            postponeNextWeekHint: 'Lun 09:00',
+            postponeAnnounced: (label: string) => `Pospuesta para ${label}`,
             save: 'Guardar',
             noSubtasks: 'No hay subtareas',
             addSubtask: 'Agregar subtarea',
@@ -447,6 +571,7 @@ export function TaskDetailModal({
     setSubtaskDraft('');
     setEditingSubtaskId(null);
     setEditingSubtaskDraft('');
+    setLivePostponeMessage('');
     if (task) {
       setRect(computeInitialRect());
       // Re-center a window the user had dragged away; on first open the
@@ -538,20 +663,48 @@ export function TaskDetailModal({
     };
   }, []);
 
-  // Move focus to the Cancel button when inline archive/delete confirmation opens
+  // Lock background siblings inert + aria-hidden while desktop modal dialog is open
   useEffect(() => {
-    if (confirmAction === null) {
+    if (!isDesktopDialogReady) {
       return undefined;
     }
-    if (cancelConfirmBtnRef.current) {
-      cancelConfirmBtnRef.current.focus({ preventScroll: true });
+    return acquireBackgroundInert(dialogRef.current, scrimRef.current);
+  }, [isDesktopDialogReady]);
+
+  // Move focus to the Cancel button when inline archive/delete confirmation opens,
+  // and restore focus to the triggering Archive/Delete control when dismissed.
+  useEffect(() => {
+    if (confirmAction !== null) {
+      previousConfirmActionRef.current = confirmAction;
+      if (cancelConfirmBtnRef.current) {
+        cancelConfirmBtnRef.current.focus({ preventScroll: true });
+        return undefined;
+      }
+      const frame = window.requestAnimationFrame(() => {
+        cancelConfirmBtnRef.current?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    const dismissedAction = previousConfirmActionRef.current;
+    previousConfirmActionRef.current = null;
+    if (dismissedAction === null || !task) {
+      return undefined;
+    }
+    const targetBtn = dismissedAction === 'archive' ? archiveBtnRef.current : deleteBtnRef.current;
+    if (targetBtn?.isConnected) {
+      targetBtn.focus({ preventScroll: true });
       return undefined;
     }
     const frame = window.requestAnimationFrame(() => {
-      cancelConfirmBtnRef.current?.focus({ preventScroll: true });
+      const delayedBtn =
+        dismissedAction === 'archive' ? archiveBtnRef.current : deleteBtnRef.current;
+      if (delayedBtn?.isConnected) {
+        delayedBtn.focus({ preventScroll: true });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [confirmAction]);
+  }, [confirmAction, task]);
 
   // Move focus to the inline subtask rename input when activated
   useEffect(() => {
@@ -577,6 +730,9 @@ export function TaskDetailModal({
       return undefined;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === 'Escape') {
         if (isEscapeOwnedByLayerAbove(event, dialogRef.current)) {
           return;
@@ -602,7 +758,9 @@ export function TaskDetailModal({
         if (target?.closest('[data-radix-popper-content-wrapper], [role="menu"]')) {
           return;
         }
-        const focusables = getFocusableElements(dialogEl);
+        const trapContainer =
+          confirmAction !== null && confirmDialogRef.current ? confirmDialogRef.current : dialogEl;
+        const focusables = getFocusableElements(trapContainer);
         if (focusables.length === 0) {
           event.preventDefault();
           dialogEl.focus({ preventScroll: true });
@@ -613,11 +771,11 @@ export function TaskDetailModal({
         const active =
           document.activeElement instanceof HTMLElement ? document.activeElement : null;
         if (event.shiftKey) {
-          if (!active || active === first || !dialogEl.contains(active)) {
+          if (!active || active === first || !trapContainer.contains(active)) {
             event.preventDefault();
             last.focus();
           }
-        } else if (!active || active === last || !dialogEl.contains(active)) {
+        } else if (!active || active === last || !trapContainer.contains(active)) {
           event.preventDefault();
           first.focus();
         }
@@ -801,6 +959,21 @@ export function TaskDetailModal({
       setTagPopoverOpen(false);
     };
 
+    const afternoonPreview = computeQuickPostponeTarget('this_afternoon', locale);
+
+    const handleSelectPostpone = (preset: QuickPostponePreset, presetLabel: string) => {
+      const target = computeQuickPostponeTarget(preset, locale);
+      if (onPostponeTask) {
+        onPostponeTask(activeTask, preset, target);
+      } else {
+        onUpdateTask(activeTask.id, {
+          dueLabel: target.dueLabel,
+          dueTime: target.dueTime,
+        });
+      }
+      setLivePostponeMessage(copy.postponeAnnounced(presetLabel));
+    };
+
     return (
       <>
         {!isMobile && !isReducedMotion ? (
@@ -817,7 +990,12 @@ export function TaskDetailModal({
             <AnimatePresence mode="popLayout" initial={false}>
               {confirmAction !== null ? (
                 <m.div
+                  ref={confirmDialogRef}
                   key={confirmAction}
+                  role="alertdialog"
+                  aria-modal="true"
+                  aria-labelledby={confirmTitleId}
+                  aria-describedby={confirmDescId}
                   layoutId={isReducedMotion ? undefined : confirmMorphId(confirmAction)}
                   className="cedar-task-inspector__confirm"
                   data-testid={`task-confirm-${confirmAction}`}
@@ -833,10 +1011,10 @@ export function TaskDetailModal({
                   }
                 >
                   <div className="cedar-task-inspector__confirm-copy">
-                    <strong className="cedar-task-inspector__confirm-title">
+                    <strong id={confirmTitleId} className="cedar-task-inspector__confirm-title">
                       {confirmAction === 'archive' ? copy.archiveTitle : copy.deleteTitle}
                     </strong>
-                    <span className="cedar-task-inspector__confirm-sub">
+                    <span id={confirmDescId} className="cedar-task-inspector__confirm-sub">
                       {confirmAction === 'archive' ? copy.archiveSubtitle : copy.deleteSubtitle}
                     </span>
                   </div>
@@ -855,6 +1033,7 @@ export function TaskDetailModal({
                       size="sm"
                       pill
                       onClick={() => {
+                        previousConfirmActionRef.current = null;
                         if (confirmAction === 'archive') {
                           onArchiveTask(activeTask.id);
                         } else {
@@ -907,6 +1086,7 @@ export function TaskDetailModal({
                     </button>
 
                     <button
+                      ref={archiveBtnRef}
                       type="button"
                       aria-label={copy.archiveLabel}
                       title={copy.archiveLabel}
@@ -920,6 +1100,7 @@ export function TaskDetailModal({
                     </button>
 
                     <button
+                      ref={deleteBtnRef}
                       type="button"
                       aria-label={copy.deleteLabel}
                       title={copy.deleteLabel}
@@ -966,6 +1147,7 @@ export function TaskDetailModal({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
+                  aria-label={`${copy.statusFieldLabel}: ${statusMeta.label}`}
                   className="cedar-picker-trigger cedar-pressable"
                   data-selected="true"
                 >
@@ -1000,6 +1182,7 @@ export function TaskDetailModal({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
+                  aria-label={`${copy.priorityFieldLabel}: ${priorityMeta ? priorityMeta.label : copy.priorityNoneOption}`}
                   data-selected={priorityMeta ? 'true' : undefined}
                   data-hole={!priorityMeta ? 'true' : undefined}
                   className="cedar-picker-trigger cedar-pressable"
@@ -1042,6 +1225,7 @@ export function TaskDetailModal({
               <PopoverTrigger asChild>
                 <button
                   type="button"
+                  aria-label={`${copy.tagFieldLabel}: ${activeTask.tag || copy.tagNoneOption}`}
                   data-selected={activeTask.tag ? 'true' : undefined}
                   data-hole={!activeTask.tag ? 'true' : undefined}
                   className="cedar-picker-trigger cedar-pressable"
@@ -1095,7 +1279,49 @@ export function TaskDetailModal({
                 )
               }
             />
+
+            {/* 1-Click Quick Postpone */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={copy.postponeAria}
+                  data-hole="true"
+                  className="cedar-picker-trigger cedar-pressable"
+                >
+                  <CalendarClock size={13} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{copy.postponeChip}</span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem
+                  shortcut={afternoonPreview.dueTime}
+                  onSelect={() =>
+                    handleSelectPostpone('this_afternoon', copy.postponeThisAfternoon)
+                  }
+                >
+                  {copy.postponeThisAfternoon}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  shortcut="09:00"
+                  onSelect={() => handleSelectPostpone('tomorrow', copy.postponeTomorrow)}
+                >
+                  {copy.postponeTomorrow}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  shortcut={copy.postponeNextWeekHint}
+                  onSelect={() => handleSelectPostpone('next_week', copy.postponeNextWeek)}
+                >
+                  {copy.postponeNextWeek}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
+          {livePostponeMessage ? (
+            <output aria-live="polite" className="sr-only">
+              {livePostponeMessage}
+            </output>
+          ) : null}
 
           <textarea
             rows={2}
@@ -1374,6 +1600,7 @@ export function TaskDetailModal({
     <AnimatePresence custom={exitOriginRef.current}>
       {isDesktopDialogReady && task ? (
         <m.div
+          ref={scrimRef}
           key="task-inspector-scrim"
           aria-hidden="true"
           className="cedar-task-inspector__scrim"

@@ -1340,27 +1340,33 @@ describe('createSyncEngine', () => {
     );
 
     const remoteChanges: string[] = [];
+    const pullCursors: number[] = [];
     const engineRef: { current?: ReturnType<typeof createSyncEngine> } = {};
     let enqueuedDuringPull = false;
+    let pushedDirtyEntities = false;
 
     const { transport } = createMockTransport({
-      push: async (req) => ({
-        serverSeq: 12,
-        serverTime: '2026-12-06T16:00:00.000Z',
-        results: req.mutations.map((m) => ({
-          mutationId: m.mutationId,
-          entityType: m.entityType,
-          entityId: m.entityId,
-          status: 'applied',
-          serverVersion: (m.baseVersion ?? 0) + 1,
-          syncSeq: 12,
-        })),
-      }),
+      push: async (req) => {
+        pushedDirtyEntities = true;
+        return {
+          serverSeq: 32,
+          serverTime: '2026-12-06T16:00:05.000Z',
+          results: req.mutations.map((m, idx) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: Math.max((m.baseVersion ?? 0) + 1, 6),
+            syncSeq: 31 + idx,
+          })),
+        };
+      },
       pull: async (cursor) => {
-        if (cursor >= 30) {
+        pullCursors.push(cursor);
+        if (pushedDirtyEntities) {
           return {
             cursor,
-            nextCursor: cursor,
+            nextCursor: 32,
             hasMore: false,
             serverTime: '2026-12-06T16:01:00.000Z',
             changes: [],
@@ -1452,6 +1458,10 @@ describe('createSyncEngine', () => {
       expect(engine.getSnapshot().state).toBe('idle');
       expect(engine.getSnapshot().pendingMutationsCount).toBe(0);
     });
+
+    // Cursor was held at minSkippedSeq - 1 (27) after the first pull and then re-pulled from 27
+    expect(pullCursors).toEqual([0, 27]);
+    expect(engine.getSnapshot().cursor).toBe(32);
 
     // note-dirty kept its local edit (never clobbered by pull's "Server body that must NOT clobber...")
     const dirtyNote = await storage.getNote('note-dirty');
@@ -2214,5 +2224,503 @@ describe('createSyncEngine', () => {
     expect(engine.getSnapshot().state).toBe('idle');
 
     engine.dispose();
+  });
+
+  it('includes conflictCopyBody in saveNoteLocal outbox payload and clears local conflict_copies when dismissed to null', async () => {
+    const storage = new IndexedDbSyncStorage({
+      dbName: `cedar-conflict-dismiss-${crypto.randomUUID()}`,
+    });
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-dismiss',
+        body: 'Resolved body draft',
+        conflictCopyBody: 'Displaced remote body',
+        version: 3,
+        syncSeq: 10,
+      }),
+    );
+    await storage.putConflictCopy({
+      id: 'cc-1',
+      noteId: 'note-dismiss',
+      body: 'Displaced remote body',
+      capturedAt: '2026-12-06T11:00:00.000Z',
+      serverVersion: 3,
+    });
+    await storage.putConflictCopy({
+      id: 'cc-other',
+      noteId: 'note-other',
+      body: 'Other note conflict',
+      capturedAt: '2026-12-06T11:00:00.000Z',
+      serverVersion: 2,
+    });
+
+    const pushedPayloads: Array<Record<string, unknown> | undefined> = [];
+    const { transport } = createMockTransport({
+      push: async (req) => {
+        for (const m of req.mutations) {
+          pushedPayloads.push(m.payload);
+        }
+        return {
+          serverSeq: 11,
+          serverTime: '2026-12-06T12:00:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: 4,
+            syncSeq: 11,
+          })),
+        };
+      },
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: 11,
+        hasMore: false,
+        serverTime: '2026-12-06T12:00:01.000Z',
+        changes: [
+          {
+            syncSeq: 11,
+            entityType: 'note',
+            entityId: 'note-dismiss',
+            op: 'upsert',
+            version: 4,
+            data: {
+              ...makeServerNote({
+                id: 'note-dismiss',
+                body: 'Resolved body draft + follow-up edit',
+                conflictCopyBody: null,
+                version: 4,
+                syncSeq: 11,
+              }),
+            },
+            updatedAt: '2026-12-06T12:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      }),
+    });
+
+    const engine = createSyncEngine({ storage, transport, isOnline: () => true });
+
+    // Dismiss the conflict copy locally
+    const dismissed = await engine.saveNoteLocal({
+      id: 'note-dismiss',
+      body: 'Resolved body draft',
+      conflictCopyBody: null,
+    });
+    expect(dismissed.mutation.payload?.conflictCopyBody).toBeNull();
+    expect(await storage.listConflictCopies('note-dismiss')).toEqual([]);
+    // Unrelated note's conflict copy remains intact
+    expect(await storage.listConflictCopies('note-other')).toHaveLength(1);
+
+    // Subsequent coalesced edit without explicit conflictCopyBody preserves conflictCopyBody: null
+    const coalesced = await engine.saveNoteLocal({
+      id: 'note-dismiss',
+      body: 'Resolved body draft + follow-up edit',
+    });
+    expect(coalesced.mutation.payload?.conflictCopyBody).toBeNull();
+
+    await engine.syncNow();
+
+    expect(pushedPayloads).toHaveLength(1);
+    expect(pushedPayloads[0]?.conflictCopyBody).toBeNull();
+
+    const storedAfterPull = await storage.getNote('note-dismiss');
+    expect(storedAfterPull?.conflictCopyBody).toBeNull();
+    expect(await storage.listConflictCopies('note-dismiss')).toEqual([]);
+
+    engine.dispose();
+  });
+
+  it('advances pending follow-up baseVersions on conflict_resolved and tombstones deleted conflict results without leaving zombies', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-cascade',
+        body: 'Initial body',
+        version: 1,
+        syncSeq: 5,
+      }),
+    );
+
+    let resolveFirstPush!: (value: SyncPushResponse) => void;
+    const firstPushBlocked = new Promise<SyncPushResponse>((resolve) => {
+      resolveFirstPush = resolve;
+    });
+    const pushedVersions: Array<{ entityId: string; baseVersion?: number; body: unknown }> = [];
+    let pushCount = 0;
+
+    const { transport } = createMockTransport({
+      push: async (req) => {
+        pushCount += 1;
+        for (const m of req.mutations) {
+          pushedVersions.push({
+            entityId: m.entityId,
+            baseVersion: m.baseVersion,
+            body: m.payload?.body,
+          });
+        }
+        if (pushCount === 1) {
+          return firstPushBlocked;
+        }
+        return {
+          serverSeq: 22,
+          serverTime: '2026-12-06T18:01:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'applied',
+            serverVersion: (m.baseVersion ?? 0) + 1,
+            syncSeq: 22,
+          })),
+        };
+      },
+      pull: async (cursor) => ({
+        cursor,
+        nextCursor: Math.max(cursor, 22),
+        hasMore: false,
+        serverTime: '2026-12-06T18:01:00.000Z',
+        changes: [],
+      }),
+    });
+
+    const engine = createSyncEngine({
+      storage,
+      transport,
+      isOnline: () => true,
+      now: () => '2026-12-06T18:00:30.000Z',
+    });
+
+    // Part 1: Edit #1 is in-flight when edit #2 is typed; conflict_resolved must advance edit #2's baseVersion to serverVersion (4)
+    const edit1 = await engine.saveNoteLocal({ id: 'note-cascade', body: 'Edit 1 while stale' });
+    const syncPromise = engine.syncNow();
+    await vi.waitFor(() => {
+      expect(pushCount).toBe(1);
+    });
+
+    await engine.saveNoteLocal({ id: 'note-cascade', body: 'Edit 2 typed during in-flight push' });
+
+    resolveFirstPush({
+      serverSeq: 20,
+      serverTime: '2026-12-06T18:00:00.000Z',
+      results: [
+        {
+          mutationId: edit1.mutation.mutationId,
+          entityType: 'note',
+          entityId: 'note-cascade',
+          status: 'conflict_resolved',
+          serverVersion: 4,
+          syncSeq: 20,
+          conflictCopySaved: true,
+          conflictCopyId: 'cc-cascade',
+          conflictCopyBody: 'Remote text from other tab',
+        },
+      ],
+    });
+
+    await syncPromise;
+    await vi.waitFor(() => {
+      expect(pushCount).toBe(2);
+      expect(engine.getSnapshot().pendingMutationsCount).toBe(0);
+    });
+
+    expect(pushedVersions).toEqual([
+      { entityId: 'note-cascade', baseVersion: 1, body: 'Edit 1 while stale' },
+      { entityId: 'note-cascade', baseVersion: 4, body: 'Edit 2 typed during in-flight push' },
+    ]);
+
+    // Part 2: Tombstone conflict_resolved with deleted/deletedAt marks note deleted locally & removes it from active notes
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-tombstone',
+        body: 'Edited offline after remote delete',
+        conflictCopyBody: 'Old stale conflict',
+        version: 2,
+        syncSeq: 10,
+      }),
+    );
+    await storage.putConflictCopy({
+      id: 'cc-stale-tombstone',
+      noteId: 'note-tombstone',
+      body: 'Old stale conflict',
+      capturedAt: '2026-12-06T17:00:00.000Z',
+      serverVersion: 2,
+    });
+
+    const tombstoneEngine = createSyncEngine({
+      storage,
+      transport: createMockTransport({
+        push: async (req) => ({
+          serverSeq: 25,
+          serverTime: '2026-12-06T18:05:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'conflict_resolved' as const,
+            serverVersion: 5,
+            syncSeq: 25,
+            ...({ deleted: true, deletedAt: '2026-12-06T18:04:00.000Z' } as Record<
+              string,
+              unknown
+            >),
+          })),
+        }),
+        pull: async (cursor) => ({
+          cursor,
+          nextCursor: Math.max(cursor, 25),
+          hasMore: false,
+          serverTime: '2026-12-06T18:05:00.000Z',
+          changes: [],
+        }),
+      }).transport,
+      isOnline: () => true,
+      now: () => '2026-12-06T18:05:00.000Z',
+    });
+
+    await tombstoneEngine.saveNoteLocal({
+      id: 'note-tombstone',
+      body: 'Stale local edit on remotely deleted note',
+    });
+    await tombstoneEngine.syncNow();
+
+    const activeNotes = await storage.listNotes();
+    expect(activeNotes.find((n) => n.id === 'note-tombstone')).toBeUndefined();
+
+    const storedTombstone = await storage.getNote('note-tombstone');
+    expect(storedTombstone?.deletedAt).toBe('2026-12-06T18:04:00.000Z');
+    expect(storedTombstone?.conflictCopyBody).toBeNull();
+    expect(storedTombstone?.version).toBe(5);
+    expect(storedTombstone?.syncSeq).toBe(25);
+    expect(await storage.listConflictCopies('note-tombstone')).toEqual([]);
+
+    engine.dispose();
+    tombstoneEngine.dispose();
+  });
+
+  it('holds cursor at minSkippedSeq - 1 when pull skips pending entities and re-fetches canonical state/tombstones on discardFailedMutations', async () => {
+    const storage = new InMemorySyncStorage();
+    await storage.setCursor(5);
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-blocked',
+        body: 'Original server body',
+        version: 2,
+        syncSeq: 4,
+      }),
+    );
+
+    const pullCursors: number[] = [];
+    let injectPendingDuringFirstPull = true;
+    let rejectNoteBlocked = true;
+
+    const { transport } = createMockTransport({
+      push: async (req) => ({
+        serverSeq: 9,
+        serverTime: '2026-12-06T19:00:00.000Z',
+        results: req.mutations.map((m) =>
+          rejectNoteBlocked && m.entityId === 'note-blocked'
+            ? {
+                mutationId: m.mutationId,
+                entityType: m.entityType,
+                entityId: m.entityId,
+                status: 'rejected' as const,
+                errorCode: 'VALIDATION_ERROR' as const,
+                errorMessage: 'Rejected by server',
+              }
+            : {
+                mutationId: m.mutationId,
+                entityType: m.entityType,
+                entityId: m.entityId,
+                status: 'applied' as const,
+                serverVersion: (m.baseVersion ?? 0) + 1,
+                syncSeq: 10,
+              },
+        ),
+      }),
+      pull: async (cursor) => {
+        pullCursors.push(cursor);
+        if (injectPendingDuringFirstPull) {
+          injectPendingDuringFirstPull = false;
+          // Write a pending mutation directly so pull skips seq 8 without triggering follow-up yet
+          await storage.putOutboxMutation({
+            mutationId: 'mut-blocked-1',
+            entityType: 'note',
+            entityId: 'note-blocked',
+            op: 'upsert',
+            baseVersion: 2,
+            payload: { body: 'Invalid local edit' },
+            clientUpdatedAt: '2026-12-06T19:00:00.000Z',
+            enqueuedAt: '2026-12-06T19:00:00.000Z',
+            retryCount: 0,
+            status: 'pending',
+          });
+          await storage.putNote(
+            makeServerNote({
+              id: 'note-blocked',
+              body: 'Invalid local edit',
+              version: 2,
+              syncSeq: 4,
+            }),
+          );
+        }
+
+        const allChanges = [
+          {
+            syncSeq: 6,
+            entityType: 'note' as const,
+            entityId: 'note-earlier-clean',
+            op: 'upsert' as const,
+            version: 1,
+            data: {
+              ...makeServerNote({
+                id: 'note-earlier-clean',
+                body: 'Earlier clean note',
+                version: 1,
+                syncSeq: 6,
+              }),
+            },
+            updatedAt: '2026-12-06T19:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            syncSeq: 8,
+            entityType: 'note' as const,
+            entityId: 'note-blocked',
+            op: 'delete' as const,
+            version: 3,
+            data: null,
+            updatedAt: '2026-12-06T19:00:01.000Z',
+            deletedAt: '2026-12-06T19:00:01.000Z',
+          },
+          {
+            syncSeq: 9,
+            entityType: 'note' as const,
+            entityId: 'note-later-clean',
+            op: 'upsert' as const,
+            version: 1,
+            data: {
+              ...makeServerNote({
+                id: 'note-later-clean',
+                body: 'Later clean note',
+                version: 1,
+                syncSeq: 9,
+              }),
+            },
+            updatedAt: '2026-12-06T19:00:02.000Z',
+            deletedAt: null,
+          },
+        ];
+
+        return {
+          cursor,
+          nextCursor: 9,
+          hasMore: false,
+          serverTime: '2026-12-06T19:00:05.000Z',
+          changes: allChanges.filter((c) => c.syncSeq > cursor),
+        };
+      },
+    });
+
+    const engine = createSyncEngine({ storage, transport, isOnline: () => true });
+
+    // First sync: seq 6 & 9 applied, seq 8 skipped => cursor advances past seq 6 to 7 (minSkippedSeq - 1), NOT 9!
+    const snap1 = await engine.syncNow();
+    expect(snap1.cursor).toBe(7);
+    expect(await storage.getCursor()).toBe(7);
+    expect((await storage.getNote('note-earlier-clean'))?.body).toBe('Earlier clean note');
+    expect((await storage.getNote('note-later-clean'))?.body).toBe('Later clean note');
+    expect((await storage.getNote('note-blocked'))?.deletedAt).toBeNull();
+
+    // Second sync: mut-blocked-1 is rejected (status='failed'), while pull from 7 applies the tombstone
+    // Now also seed another rejected note whose canonical server state was at an earlier seq (seq 4)
+    await storage.putNote(
+      makeServerNote({
+        id: 'note-diverged',
+        body: 'Server canonical body',
+        version: 2,
+        syncSeq: 4,
+      }),
+    );
+    await engine.saveNoteLocal({ id: 'note-diverged', body: 'Bad local edit' });
+    rejectNoteBlocked = true;
+
+    // Mark mut-diverged as rejected too by pushing
+    const rejectEngine = createSyncEngine({
+      storage,
+      transport: createMockTransport({
+        push: async (req) => ({
+          serverSeq: 9,
+          serverTime: '2026-12-06T19:01:00.000Z',
+          results: req.mutations.map((m) => ({
+            mutationId: m.mutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: 'rejected' as const,
+            errorCode: 'VALIDATION_ERROR' as const,
+            errorMessage: 'Rejected edit',
+          })),
+        }),
+        pull: async (cursor) => {
+          pullCursors.push(cursor);
+          const serverChanges = [
+            {
+              syncSeq: 4,
+              entityType: 'note' as const,
+              entityId: 'note-diverged',
+              op: 'upsert' as const,
+              version: 2,
+              data: {
+                ...makeServerNote({
+                  id: 'note-diverged',
+                  body: 'Server canonical body',
+                  version: 2,
+                  syncSeq: 4,
+                }),
+              },
+              updatedAt: '2026-12-06T18:00:00.000Z',
+              deletedAt: null,
+            },
+            {
+              syncSeq: 8,
+              entityType: 'note' as const,
+              entityId: 'note-blocked',
+              op: 'delete' as const,
+              version: 3,
+              data: null,
+              updatedAt: '2026-12-06T19:00:01.000Z',
+              deletedAt: '2026-12-06T19:00:01.000Z',
+            },
+          ];
+          return {
+            cursor,
+            nextCursor: 9,
+            hasMore: false,
+            serverTime: '2026-12-06T19:01:05.000Z',
+            changes: serverChanges.filter((c) => c.syncSeq > cursor),
+          };
+        },
+      }).transport,
+      isOnline: () => true,
+    });
+
+    const failedSnap = await rejectEngine.syncNow();
+    expect(failedSnap.state).toBe('error');
+    expect(failedSnap.failedMutationsCount).toBe(2);
+    expect((await storage.getNote('note-diverged'))?.body).toBe('Bad local edit');
+
+    // discardFailedMutations resets cursor to 0, runs syncNow(), and restores both server canonical body & tombstone!
+    const healedSnap = await rejectEngine.discardFailedMutations();
+    expect(healedSnap.state).toBe('idle');
+    expect(healedSnap.failedMutationsCount).toBe(0);
+    expect(healedSnap.cursor).toBe(9);
+    expect(pullCursors).toContain(0);
+    expect((await storage.getNote('note-diverged'))?.body).toBe('Server canonical body');
+    expect((await storage.getNote('note-blocked'))?.deletedAt).toBe('2026-12-06T19:00:01.000Z');
+
+    engine.dispose();
+    rejectEngine.dispose();
   });
 });

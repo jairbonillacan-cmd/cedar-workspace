@@ -27,6 +27,22 @@ export const CalendarConnectionSummarySchema = z.object({
 });
 export type CalendarConnectionSummary = z.infer<typeof CalendarConnectionSummarySchema>;
 
+export const ExternalCalendarListItemSchema = z.object({
+  id: z.string().trim().min(1).max(255),
+  summary: z.string().trim().min(1).max(200),
+  primary: z.boolean(),
+  accessRole: z.string().trim().min(1).max(64),
+  timeZone: z.string().trim().min(1).max(64).nullable().optional(),
+  backgroundColor: z.string().trim().min(1).max(32).nullable().optional(),
+});
+export type ExternalCalendarListItem = z.infer<typeof ExternalCalendarListItemSchema>;
+
+export const UpdateCalendarConnectionInputSchema = z.object({
+  externalCalendarId: z.string().trim().min(1).max(255),
+  calendarName: z.string().trim().min(1).max(200),
+});
+export type UpdateCalendarConnectionInput = z.infer<typeof UpdateCalendarConnectionInputSchema>;
+
 export const CalendarEventStatusSchema = z.enum([
   'proposed',
   'confirmed',

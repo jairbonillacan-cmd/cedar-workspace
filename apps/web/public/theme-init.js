@@ -25,7 +25,7 @@
   let textScale = 'normal';
   let editorWidth = 'full';
   let taskDensity = 'comfortable';
-  let reduceMotion = false;
+  let reduceMotion = null;
   try {
     const storedTheme = localStorage.getItem(THEME_KEY);
     if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system') {
@@ -51,13 +51,22 @@
     if (storedDensity === 'comfortable' || storedDensity === 'compact') {
       taskDensity = storedDensity;
     }
-    reduceMotion = localStorage.getItem(REDUCE_MOTION_KEY) === 'true';
+    const storedReduceMotion = localStorage.getItem(REDUCE_MOTION_KEY);
+    if (storedReduceMotion === 'true') {
+      reduceMotion = true;
+    } else if (storedReduceMotion === 'false') {
+      reduceMotion = false;
+    }
   } catch {}
 
   const prefersDark =
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const prefersReducedMotion =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+  const resolvedReduceMotion = reduceMotion === null ? prefersReducedMotion : reduceMotion;
   const root = document.documentElement;
   root.dataset.theme = resolved;
   root.dataset.palette = palette;
@@ -65,7 +74,7 @@
   root.dataset.textScale = textScale;
   root.dataset.editorWidth = editorWidth;
   root.dataset.taskDensity = taskDensity;
-  if (reduceMotion) {
+  if (resolvedReduceMotion) {
     root.dataset.reduceMotion = 'true';
   }
 

@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import type { CSSProperties, ComponentPropsWithRef, MouseEventHandler, ReactNode } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './Badge.css';
 
 export type BadgeTone = 'neutral' | 'subtle' | 'accent' | 'success' | 'warning' | 'danger';
@@ -97,8 +98,16 @@ export function Chip({
   children,
 }: ChipProps) {
   const isSelectable = onClick !== undefined || active !== undefined;
+  const defaultLocale = resolveDefaultUiLocale();
   const resolvedRemoveLabel =
-    removeLabel ?? (typeof children === 'string' ? `Quitar ${children}` : 'Quitar etiqueta');
+    removeLabel ??
+    (typeof children === 'string'
+      ? defaultLocale === 'en'
+        ? `Remove ${children}`
+        : `Quitar ${children}`
+      : defaultLocale === 'en'
+        ? 'Remove tag'
+        : 'Quitar etiqueta');
 
   const baseClasses = cn(
     'cedar-chip',

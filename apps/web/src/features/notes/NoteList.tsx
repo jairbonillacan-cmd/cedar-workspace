@@ -18,16 +18,18 @@ import { AnimatePresence, LayoutGroup } from 'motion/react';
 import { type KeyboardEvent, type ReactNode, memo, useId, useMemo, useRef, useState } from 'react';
 import { HoverHighlight } from '../../components/morph';
 import { useI18n } from '../../lib/i18n';
-import type { WorkspaceAttachment } from './useNotesWorkspace';
+import { type WorkspaceAttachment, normalizeNoteTagSlugs } from './useNotesWorkspace';
 
 export interface NoteListProps {
   readonly notes: readonly Note[];
   readonly selectedNoteId: string | null;
   readonly attachmentsByNoteId: Readonly<Record<string, readonly WorkspaceAttachment[]>>;
   readonly filterQuery: string;
+  readonly selectedTag?: string | null;
   readonly isLoading: boolean;
   readonly hideHeading?: boolean;
   readonly onFilterChange: (query: string) => void;
+  readonly onSelectTag?: (tag: string | null) => void;
   readonly onSelectNote: (noteId: string) => void;
   readonly onCreateNote: () => void;
   readonly onTogglePinNote?: (noteId: string, pinned: boolean) => void;
@@ -142,9 +144,11 @@ export const NoteList = memo(function NoteList({
   selectedNoteId,
   attachmentsByNoteId,
   filterQuery,
+  selectedTag: controlledSelectedTag,
   isLoading,
   hideHeading = false,
   onFilterChange,
+  onSelectTag,
   onSelectNote,
   onCreateNote,
   onTogglePinNote,
@@ -156,9 +160,22 @@ export const NoteList = memo(function NoteList({
   const itemButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [listScope, setListScope] = useState<'active' | 'archived'>('active');
   const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
+  const [internalSelectedTag, setInternalSelectedTag] = useState<string | null>(null);
+
+  const rawSelectedTag =
+    controlledSelectedTag !== undefined ? controlledSelectedTag : internalSelectedTag;
+  const setSelectedTag = (nextTag: string | null) => {
+    if (controlledSelectedTag === undefined) {
+      setInternalSelectedTag(nextTag);
+    }
+    onSelectTag?.(nextTag);
+  };
 
   const untitledFallback = locale === 'en' ? 'Untitled' : 'Sin título';
-  const clearFilterLabel = locale === 'en' ? 'Clear search' : 'Limpiar búsqueda';
+  const clearFilterLabel = locale === 'en' ? 'Clear filters' : 'Limpiar filtros';
+  const clearSearchLabel = locale === 'en' ? 'Clear search' : 'Limpiar búsqueda';
+  const tagFilterGroupLabel = locale === 'en' ? 'Filter by tag' : 'Filtrar por etiqueta';
+  const allTagsLabel = locale === 'en' ? 'All' : 'Todas';
   const emptySnippetFallback = locale === 'en' ? 'No additional text' : 'Sin texto adicional';
   const activeScopeLabel = locale === 'en' ? 'Active' : 'Activas';
   const archivedScopeLabel = locale === 'en' ? 'Archived' : 'Archivadas';
@@ -188,29 +205,65 @@ export const NoteList = memo(function NoteList({
   const effectiveScope: 'active' | 'archived' = hasArchivedNotes ? listScope : 'active';
   const scopedNotes = effectiveScope === 'archived' ? archivedNotes : activeNotes;
 
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of scopedNotes) {
+      for (const slug of normalizeNoteTagSlugs(note.tagSlugs ?? [])) {
+        counts.set(slug, (counts.get(slug) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([slug, count]) => ({ slug, count }))
+      .sort((a, b) => b.count - a.count || a.slug.localeCompare(b.slug));
+  }, [scopedNotes]);
+
+  const effectiveSelectedTag =
+    rawSelectedTag !== null && availableTags.some((entry) => entry.slug === rawSelectedTag)
+      ? rawSelectedTag
+      : null;
+
   const trimmedQuery = filterQuery.trim();
   const normalizedQuery = normalizeNoteSearch(trimmedQuery);
-  const isFiltering = normalizedQuery.length > 0;
+  const isFiltering = normalizedQuery.length > 0 || effectiveSelectedTag !== null;
   const noMatchesTitle =
-    locale === 'en'
-      ? `No matches for “${trimmedQuery}”`
-      : `Sin coincidencias para «${trimmedQuery}»`;
+    trimmedQuery.length > 0 && effectiveSelectedTag !== null
+      ? locale === 'en'
+        ? `No matches for “${trimmedQuery}” in #${effectiveSelectedTag}`
+        : `Sin coincidencias para «${trimmedQuery}» en #${effectiveSelectedTag}`
+      : trimmedQuery.length > 0
+        ? locale === 'en'
+          ? `No matches for “${trimmedQuery}”`
+          : `Sin coincidencias para «${trimmedQuery}»`
+        : effectiveSelectedTag !== null
+          ? locale === 'en'
+            ? `No notes tagged #${effectiveSelectedTag}`
+            : `Sin notas con #${effectiveSelectedTag}`
+          : locale === 'en'
+            ? 'No matching notes'
+            : 'Sin coincidencias';
 
   const filteredNotes = useMemo(() => {
-    if (normalizedQuery.length === 0) {
+    if (normalizedQuery.length === 0 && effectiveSelectedTag === null) {
       return scopedNotes;
     }
     return scopedNotes.filter((note) => {
+      const normalizedTags = normalizeNoteTagSlugs(note.tagSlugs ?? []);
+      if (effectiveSelectedTag !== null && !normalizedTags.includes(effectiveSelectedTag)) {
+        return false;
+      }
+      if (normalizedQuery.length === 0) {
+        return true;
+      }
       const titleMatch = normalizeNoteSearch(note.title ?? '').includes(normalizedQuery);
       const bodyMatch = normalizeNoteSearch(note.body).includes(normalizedQuery);
       const summaryMatch = normalizeNoteSearch(note.summary ?? '').includes(normalizedQuery);
       const transcriptMatch = normalizeNoteSearch(note.transcript ?? '').includes(normalizedQuery);
-      const tagMatch = (note.tagSlugs ?? []).some((tag) =>
+      const tagMatch = normalizedTags.some((tag) =>
         normalizeNoteSearch(tag).includes(normalizedQuery),
       );
       return titleMatch || bodyMatch || summaryMatch || transcriptMatch || tagMatch;
     });
-  }, [normalizedQuery, scopedNotes]);
+  }, [effectiveSelectedTag, normalizedQuery, scopedNotes]);
 
   const handleFilterKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing) {
@@ -320,7 +373,7 @@ export const NoteList = memo(function NoteList({
           autoComplete="off"
           enterKeyHint="search"
           clearable
-          clearLabel={clearFilterLabel}
+          clearLabel={clearSearchLabel}
           aria-label={t('nav.search')}
           placeholder={t('nav.search')}
           leftElement={<Search size={16} strokeWidth={1.5} aria-hidden="true" />}
@@ -334,8 +387,48 @@ export const NoteList = memo(function NoteList({
           {filteredAnnouncement}
         </output>
 
+        {availableTags.length > 0 ? (
+          // biome-ignore lint/a11y/useSemanticElements: horizontal tag filter pills use role="group" instead of legendless <fieldset>
+          <div
+            role="group"
+            aria-label={tagFilterGroupLabel}
+            data-testid="notes-tag-filter-bar"
+            className="cedar-notes-list__tag-filters"
+          >
+            <button
+              type="button"
+              aria-pressed={effectiveSelectedTag === null}
+              data-active={effectiveSelectedTag === null ? 'true' : undefined}
+              data-testid="notes-tag-filter-all"
+              className="cedar-notes-list__tag-filter-btn cedar-pressable"
+              onClick={() => setSelectedTag(null)}
+            >
+              {allTagsLabel}
+            </button>
+            {availableTags.map((entry) => {
+              const isSelectedTag = effectiveSelectedTag === entry.slug;
+              return (
+                <button
+                  key={entry.slug}
+                  type="button"
+                  aria-pressed={isSelectedTag}
+                  data-active={isSelectedTag ? 'true' : undefined}
+                  data-testid={`notes-tag-filter-${entry.slug}`}
+                  className="cedar-notes-list__tag-filter-btn cedar-pressable"
+                  onClick={() => setSelectedTag(isSelectedTag ? null : entry.slug)}
+                >
+                  <span aria-hidden="true">#</span>
+                  <span>{entry.slug}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         {hasArchivedNotes ? (
-          <fieldset
+          // biome-ignore lint/a11y/useSemanticElements: segmented status toggle pills use role="group" instead of legendless <fieldset>
+          <div
+            role="group"
             className="cedar-notes-list__scope-tabs"
             aria-label={locale === 'en' ? 'Note status filter' : 'Filtro de estado de notas'}
           >
@@ -363,7 +456,7 @@ export const NoteList = memo(function NoteList({
                 {archivedNotes.length}
               </span>
             </button>
-          </fieldset>
+          </div>
         ) : null}
       </header>
 
@@ -413,8 +506,15 @@ export const NoteList = memo(function NoteList({
               <Search size={18} strokeWidth={1.5} />
             </span>
             <p className="cedar-notes-list__empty-title">{noMatchesTitle}</p>
-            <Button variant="ghost" size="sm" onClick={() => onFilterChange('')}>
-              {clearFilterLabel}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                onFilterChange('');
+                setSelectedTag(null);
+              }}
+            >
+              {effectiveSelectedTag !== null ? clearFilterLabel : clearSearchLabel}
             </Button>
           </div>
         ) : (
@@ -425,6 +525,9 @@ export const NoteList = memo(function NoteList({
                 const title = getDisplayTitle(note, untitledFallback);
                 const snippet = getDisplaySnippet(note, title);
                 const noteAttachments = attachmentsByNoteId[note.id] ?? [];
+                const noteTags = normalizeNoteTagSlugs(note.tagSlugs ?? []);
+                const visibleNoteTags = noteTags.slice(0, 3);
+                const hiddenTagCount = Math.max(0, noteTags.length - visibleNoteTags.length);
                 const aiPill = getAiStatusPill(note.aiStatus, locale);
                 const relativeDate = formatRelativeDate(note.updatedAt, locale);
 
@@ -480,6 +583,21 @@ export const NoteList = memo(function NoteList({
                       <span className="cedar-notes-list__item-snippet">
                         {snippet || emptySnippetFallback}
                       </span>
+
+                      {visibleNoteTags.length > 0 ? (
+                        <span className="cedar-notes-list__item-tags">
+                          {visibleNoteTags.map((slug) => (
+                            <span key={slug} className="cedar-notes-list__item-tag">
+                              #{slug}
+                            </span>
+                          ))}
+                          {hiddenTagCount > 0 ? (
+                            <span className="cedar-notes-list__item-tag cedar-tabular">
+                              +{hiddenTagCount}
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : null}
 
                       <span className="cedar-notes-list__item-meta">
                         <span className="cedar-notes-list__item-date cedar-tabular">

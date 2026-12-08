@@ -36,6 +36,12 @@ import {
 } from '../lib/clients';
 import { appEnv } from '../lib/env';
 import { useI18n } from '../lib/i18n';
+import {
+  type OfflineEntityDomain,
+  type OfflineEntityQueueSnapshot,
+  hasPendingOfflineEntityMutations,
+  useOfflineEntityQueueSnapshot,
+} from '../lib/offline-entity-queue-meta';
 import { type AppRoute, Link } from '../lib/router';
 import { useNavStyle } from '../lib/theme';
 import { CedarMark } from './CedarMark';
@@ -523,14 +529,18 @@ const SHELL_COPY: Readonly<Record<SupportedLocale, ShellCopy>> = {
   },
 };
 
+const OFFLINE_ENTITY_DOMAINS: readonly OfflineEntityDomain[] = ['task', 'event', 'in_mind'];
+
 function resolveSyncPresentation(
   snapshot: SyncSnapshot,
+  offlineQueue: OfflineEntityQueueSnapshot,
   copy: ShellCopy,
   savedLabel: string,
   offlineLabel: string,
 ): SyncPresentation {
-  const pendingCount = snapshot.pendingMutationsCount + snapshot.pendingAttachmentsCount;
-  const failedCount = snapshot.failedMutationsCount ?? 0;
+  const pendingCount =
+    snapshot.pendingMutationsCount + snapshot.pendingAttachmentsCount + offlineQueue.pendingCount;
+  const failedCount = (snapshot.failedMutationsCount ?? 0) + offlineQueue.failedCount;
 
   if (snapshot.state === 'syncing') {
     return { label: copy.syncing, tone: 'syncing', pendingCount, failedCount };
@@ -560,35 +570,72 @@ export interface AppShellProps {
 
 function SyncStatusControl(): ReactNode {
   const { locale, t } = useI18n();
+  const auth = useOptionalAuthState();
+  const clients = useOptionalClients();
   const syncEngine = useSyncEngine();
   const syncSnapshot = useSyncSnapshot();
+  const userId = auth?.user?.id ?? null;
+  const apiClient = clients?.apiClient ?? null;
+  const offlineQueue = useOfflineEntityQueueSnapshot(userId);
+
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [isDiscardingSync, setIsDiscardingSync] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
 
+  const recoveryDialogId = useId();
   const pillRef = useRef<HTMLButtonElement | null>(null);
   const recoveryRef = useRef<HTMLDialogElement | null>(null);
+  const retryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
+  const isBusyRef = useRef(false);
 
   const copy = SHELL_COPY[locale];
 
   const syncPresentation = useMemo(
-    () => resolveSyncPresentation(syncSnapshot, copy, t('notes.syncSaved'), t('notes.syncOffline')),
-    [syncSnapshot, copy, t],
+    () =>
+      resolveSyncPresentation(
+        syncSnapshot,
+        offlineQueue,
+        copy,
+        t('notes.syncSaved'),
+        t('notes.syncOffline'),
+      ),
+    [syncSnapshot, offlineQueue, copy, t],
   );
 
   const hasFailedMutations = syncPresentation.failedCount > 0;
   const isBusy = isRetryingSync || isDiscardingSync;
+  isBusyRef.current = isBusy;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!hasFailedMutations && recoveryOpen) {
+      const activeInsideRecovery =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Node &&
+        Boolean(recoveryRef.current?.contains(document.activeElement));
       setRecoveryOpen(false);
+      if (activeInsideRecovery) {
+        pillRef.current?.focus({ preventScroll: true });
+      }
     }
   }, [hasFailedMutations, recoveryOpen]);
 
   useEffect(() => {
-    if (!recoveryOpen || typeof document === 'undefined' || typeof window === 'undefined') {
+    if (!recoveryOpen || !hasFailedMutations || typeof document === 'undefined') {
       return undefined;
     }
+
+    retryBtnRef.current?.focus({ preventScroll: true });
+
+    const recoveryEl = recoveryRef.current;
+    const pillEl = pillRef.current;
 
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -606,17 +653,52 @@ function SyncStatusControl(): ReactNode {
         event.preventDefault();
         event.stopPropagation();
         setRecoveryOpen(false);
-        pillRef.current?.focus();
+        pillRef.current?.focus({ preventScroll: true });
       }
+    };
+
+    const handleFocusOut = (event: FocusEvent) => {
+      if (isBusyRef.current) {
+        return;
+      }
+      const nextTarget = event.relatedTarget;
+      if (
+        nextTarget instanceof Node &&
+        (recoveryRef.current?.contains(nextTarget) || pillRef.current?.contains(nextTarget))
+      ) {
+        return;
+      }
+      if (nextTarget instanceof Node) {
+        setRecoveryOpen(false);
+        return;
+      }
+      queueMicrotask(() => {
+        if (!mountedRef.current || isBusyRef.current) {
+          return;
+        }
+        const active = document.activeElement;
+        if (
+          active instanceof Node &&
+          (recoveryRef.current?.contains(active) || pillRef.current?.contains(active))
+        ) {
+          return;
+        }
+        setRecoveryOpen(false);
+      });
     };
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     document.addEventListener('keydown', handleKeyDown, true);
+    recoveryEl?.addEventListener('focusout', handleFocusOut);
+    pillEl?.addEventListener('focusout', handleFocusOut);
+
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown, true);
       document.removeEventListener('keydown', handleKeyDown, true);
+      recoveryEl?.removeEventListener('focusout', handleFocusOut);
+      pillEl?.removeEventListener('focusout', handleFocusOut);
     };
-  }, [recoveryOpen]);
+  }, [hasFailedMutations, recoveryOpen]);
 
   const handleSyncPillClick = useCallback(() => {
     if (hasFailedMutations) {
@@ -626,51 +708,135 @@ function SyncStatusControl(): ReactNode {
     if (isBusy) {
       return;
     }
+    isBusyRef.current = true;
     setIsRetryingSync(true);
-    const task =
-      syncSnapshot.state === 'quota_blocked'
+
+    const tasks: Promise<unknown>[] = [
+      (syncSnapshot.state === 'quota_blocked'
         ? syncEngine.retryQuotaBlocked()
-        : syncEngine.syncNow();
-    void task
-      .catch(() => undefined)
-      .finally(() => {
+        : syncEngine.syncNow()
+      ).catch(() => undefined),
+    ];
+
+    if (userId && apiClient && offlineQueue.pendingCount > 0) {
+      tasks.push(
+        import('../lib/offline-entity-queue')
+          .then(({ replayOfflineEntityQueue }) => {
+            const pendingDomains = OFFLINE_ENTITY_DOMAINS.filter((domain) =>
+              hasPendingOfflineEntityMutations(userId, domain),
+            );
+            return Promise.allSettled(
+              pendingDomains.map((domain) =>
+                replayOfflineEntityQueue({ userId, domain, apiClient }),
+              ),
+            );
+          })
+          .catch(() => undefined),
+      );
+    }
+
+    void Promise.all(tasks).finally(() => {
+      isBusyRef.current = false;
+      if (mountedRef.current) {
         setIsRetryingSync(false);
-      });
-  }, [hasFailedMutations, isBusy, syncEngine, syncSnapshot.state]);
+      }
+    });
+  }, [
+    apiClient,
+    hasFailedMutations,
+    isBusy,
+    offlineQueue.pendingCount,
+    syncEngine,
+    syncSnapshot.state,
+    userId,
+  ]);
 
   const handleRetryFailedMutations = useCallback(() => {
     if (isBusy) {
       return;
     }
+    isBusyRef.current = true;
     setIsRetryingSync(true);
-    void syncEngine
-      .retryFailedMutations()
-      .catch(() => undefined)
-      .finally(() => {
+
+    const tasks: Promise<unknown>[] = [];
+    const hasEngineFailures = (syncSnapshot.failedMutationsCount ?? 0) > 0;
+    const hasQueueFailures = Boolean(userId && offlineQueue.failedCount > 0);
+
+    if (hasEngineFailures || !hasQueueFailures) {
+      tasks.push(syncEngine.retryFailedMutations().catch(() => undefined));
+    }
+
+    if (hasQueueFailures && userId) {
+      tasks.push(
+        import('../lib/offline-entity-queue')
+          .then(({ retryFailedOfflineEntityMutations }) =>
+            retryFailedOfflineEntityMutations(userId, apiClient ?? undefined),
+          )
+          .catch(() => undefined),
+      );
+    }
+
+    void Promise.all(tasks).finally(() => {
+      isBusyRef.current = false;
+      if (mountedRef.current) {
         setIsRetryingSync(false);
         setRecoveryOpen(false);
-      });
-  }, [isBusy, syncEngine]);
+        pillRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }, [
+    apiClient,
+    isBusy,
+    offlineQueue.failedCount,
+    syncEngine,
+    syncSnapshot.failedMutationsCount,
+    userId,
+  ]);
 
   const handleDiscardFailedMutations = useCallback(() => {
     if (isBusy) {
       return;
     }
+    isBusyRef.current = true;
     setIsDiscardingSync(true);
-    void syncEngine
-      .discardFailedMutations()
-      .catch(() => undefined)
-      .finally(() => {
+
+    const tasks: Promise<unknown>[] = [];
+    const hasEngineFailures = (syncSnapshot.failedMutationsCount ?? 0) > 0;
+    const hasQueueFailures = Boolean(userId && offlineQueue.failedCount > 0);
+
+    if (hasEngineFailures || !hasQueueFailures) {
+      tasks.push(syncEngine.discardFailedMutations().catch(() => undefined));
+    }
+
+    if (hasQueueFailures && userId) {
+      tasks.push(
+        import('../lib/offline-entity-queue')
+          .then(({ discardFailedOfflineEntityMutations }) => {
+            discardFailedOfflineEntityMutations(userId);
+          })
+          .catch(() => undefined),
+      );
+    }
+
+    void Promise.all(tasks).finally(() => {
+      isBusyRef.current = false;
+      if (mountedRef.current) {
         setIsDiscardingSync(false);
         setRecoveryOpen(false);
-      });
-  }, [isBusy, syncEngine]);
+        pillRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }, [isBusy, offlineQueue.failedCount, syncEngine, syncSnapshot.failedMutationsCount, userId]);
 
   const syncActionHint = hasFailedMutations ? copy.syncRecoveryOpenLabel : copy.retrySyncAction;
   const syncAriaLabel =
     syncPresentation.pendingCount > 0
       ? `${syncPresentation.label} (${syncPresentation.pendingCount}) · ${syncActionHint}`
       : `${syncPresentation.label} · ${syncActionHint}`;
+  const recoveryErrorDetail =
+    syncSnapshot.lastErrorMessage?.trim() ||
+    offlineQueue.lastError?.trim() ||
+    copy.syncRecoveryFallback;
 
   return (
     <>
@@ -680,41 +846,6 @@ function SyncStatusControl(): ReactNode {
           : syncPresentation.label}
       </output>
 
-      {hasFailedMutations && recoveryOpen ? (
-        <dialog
-          ref={recoveryRef}
-          open
-          aria-modal="false"
-          aria-label={copy.syncRecoveryTitle(syncPresentation.failedCount)}
-          className="cedar-shell__sync-recovery"
-        >
-          <p className="cedar-shell__sync-recovery-title">
-            {copy.syncRecoveryTitle(syncPresentation.failedCount)}
-          </p>
-          <p className="cedar-shell__sync-recovery-detail">
-            {syncSnapshot.lastErrorMessage?.trim() || copy.syncRecoveryFallback}
-          </p>
-          <div className="cedar-shell__sync-recovery-actions">
-            <button
-              type="button"
-              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--primary cedar-pressable"
-              disabled={isBusy}
-              onClick={handleRetryFailedMutations}
-            >
-              {copy.syncRecoveryRetry}
-            </button>
-            <button
-              type="button"
-              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--danger cedar-pressable"
-              disabled={isBusy}
-              onClick={handleDiscardFailedMutations}
-            >
-              {copy.syncRecoveryDiscard}
-            </button>
-          </div>
-        </dialog>
-      ) : null}
-
       <button
         ref={pillRef}
         type="button"
@@ -722,6 +853,7 @@ function SyncStatusControl(): ReactNode {
         aria-label={syncAriaLabel}
         aria-haspopup={hasFailedMutations ? 'dialog' : undefined}
         aria-expanded={hasFailedMutations ? recoveryOpen : undefined}
+        aria-controls={hasFailedMutations && recoveryOpen ? recoveryDialogId : undefined}
         onClick={handleSyncPillClick}
         data-sync-state={syncSnapshot.state}
         data-sync-tone={syncPresentation.tone}
@@ -742,6 +874,41 @@ function SyncStatusControl(): ReactNode {
           <RefreshCw size={11} strokeWidth={1.5} aria-hidden="true" />
         ) : null}
       </button>
+
+      {hasFailedMutations && recoveryOpen ? (
+        <dialog
+          id={recoveryDialogId}
+          ref={recoveryRef}
+          open
+          aria-modal="false"
+          aria-label={copy.syncRecoveryTitle(syncPresentation.failedCount)}
+          className="cedar-shell__sync-recovery"
+        >
+          <p className="cedar-shell__sync-recovery-title">
+            {copy.syncRecoveryTitle(syncPresentation.failedCount)}
+          </p>
+          <p className="cedar-shell__sync-recovery-detail">{recoveryErrorDetail}</p>
+          <div className="cedar-shell__sync-recovery-actions">
+            <button
+              ref={retryBtnRef}
+              type="button"
+              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--primary cedar-pressable"
+              disabled={isBusy}
+              onClick={handleRetryFailedMutations}
+            >
+              {copy.syncRecoveryRetry}
+            </button>
+            <button
+              type="button"
+              className="cedar-shell__sync-recovery-btn cedar-shell__sync-recovery-btn--danger cedar-pressable"
+              disabled={isBusy}
+              onClick={handleDiscardFailedMutations}
+            >
+              {copy.syncRecoveryDiscard}
+            </button>
+          </div>
+        </dialog>
+      ) : null}
     </>
   );
 }

@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { isEscapeOwnedByLayerAbove } from '../lib/escape-layer';
+import { useInertBackground } from '../lib/modal-inert';
 import {
   HOVER_HIGHLIGHT_TRANSITION,
   MORPH_SURFACE_TRANSITION,
@@ -372,6 +373,7 @@ export function LiquidMorphOverlay({
     readonly key: string;
     readonly snap: LiquidTriggerSnapshot;
   } | null>(null);
+  const layerRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const lastSnapshotRef = useRef<LiquidTriggerSnapshot | null>(null);
   const hiddenTriggerRef = useRef<HTMLElement | null>(null);
@@ -379,6 +381,8 @@ export function LiquidMorphOverlay({
   const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useInertBackground(Boolean(open && morphKey), layerRef);
 
   const revealDelayTimerRef = useRef<number | null>(null);
   const transitionClearTimersRef = useRef<Set<number>>(new Set());
@@ -617,7 +621,7 @@ export function LiquidMorphOverlay({
       }}
     >
       {open && morphKey ? (
-        <div key="cedar-liquid-morph-layer" className="cedar-liquid-morph-layer">
+        <div ref={layerRef} key="cedar-liquid-morph-layer" className="cedar-liquid-morph-layer">
           <m.div
             key="dock-scrim"
             aria-hidden="true"

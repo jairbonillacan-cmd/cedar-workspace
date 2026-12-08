@@ -433,13 +433,42 @@ interface SingleCompletionResult {
   estimatedCostUsd: number | null;
 }
 
-function getDayOfWeekUtc(iso: string): string {
+function getDayOfWeekInTimezone(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) {
     return 'unknown';
   }
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  return days[parsed.getUTCDay()] ?? 'unknown';
+  const trimmedTz = timeZone?.trim();
+  if (trimmedTz && trimmedTz.length > 0) {
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        weekday: 'long',
+        timeZone: trimmedTz,
+      }).format(parsed);
+    } catch {
+      // Fallback to UTC when timezone is invalid or unsupported.
+    }
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    timeZone: 'UTC',
+  }).format(parsed);
+}
+
+function stripDataUriImagesForRepair(content: ChatMessageContent): ChatMessageContent {
+  if (typeof content === 'string') {
+    return content;
+  }
+  const keptParts = content.filter(
+    (part) => !(part.type === 'image_url' && part.image_url.url.startsWith('data:')),
+  );
+  if (keptParts.length === content.length) {
+    return content;
+  }
+  if (keptParts.every((part): part is { type: 'text'; text: string } => part.type === 'text')) {
+    return keptParts.map((part) => part.text).join('\n');
+  }
+  return keptParts;
 }
 
 function extractMessageText(content: unknown): string {
@@ -512,7 +541,7 @@ function buildModelsList(primaryModel: string, fallbackModel: string): string[] 
 function buildExtractionUserMessage(context: ExtractionRequestContext): ChatMessageContent {
   const structuredContext = {
     currentDateTimeIso: context.currentDateTimeIso,
-    dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+    dayOfWeek: getDayOfWeekInTimezone(context.currentDateTimeIso, context.timezone),
     timezone: context.timezone,
     locale: context.locale,
     note: {
@@ -562,7 +591,7 @@ function buildQuickActionUserMessage(context: QuickActionRequestContext): string
     text: context.text,
     locale: context.locale,
     currentDateTimeIso: context.currentDateTimeIso,
-    dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+    dayOfWeek: getDayOfWeekInTimezone(context.currentDateTimeIso, context.timezone),
     timezone: context.timezone,
   });
 }
@@ -708,7 +737,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         existingEvents: context.existingEvents,
         existingInMindItems: context.existingInMindItems,
         currentDateTimeIso: context.currentDateTimeIso,
-        dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+        dayOfWeek: getDayOfWeekInTimezone(context.currentDateTimeIso, context.timezone),
         timezone: context.timezone,
         locale: context.locale,
       },
@@ -734,7 +763,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
         events: context.events.slice(0, 25),
         inMindItems: context.inMindItems.slice(0, 25),
         currentDateTimeIso: context.currentDateTimeIso,
-        dayOfWeek: getDayOfWeekUtc(context.currentDateTimeIso),
+        dayOfWeek: getDayOfWeekInTimezone(context.currentDateTimeIso, context.timezone),
         timezone: context.timezone,
         locale: context.locale,
       },
@@ -764,12 +793,18 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     estimatedCostUsd: number | null;
     repaired: boolean;
   }> {
+    const deadlineMs = Date.now() + this.timeoutMs;
     const initialMessages: OpenRouterChatMessage[] = [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
     ];
 
-    const firstAttempt = await this.callOpenRouter(initialMessages, reasoning, signal);
+    const firstAttempt = await this.callOpenRouter(
+      initialMessages,
+      reasoning,
+      signal,
+      Math.max(1, deadlineMs - Date.now()),
+    );
     const firstCheck = tryParseAndValidate(firstAttempt.rawText, schema);
     if (firstCheck.ok) {
       return {
@@ -789,9 +824,19 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       );
     }
 
-    // 1 automatic JSON repair retry per ADR-005
+    const remainingTimeoutMs = deadlineMs - Date.now();
+    if (remainingTimeoutMs <= 0) {
+      throw new OpenRouterProviderError(
+        'UPSTREAM_NETWORK_ERROR',
+        `OpenRouter request timed out after ${this.timeoutMs}ms before repair retry`,
+      );
+    }
+
+    // 1 automatic JSON repair retry per ADR-005 (strip bulky base64 image data URIs to stay
+    // well below the Workers 128 MB isolate memory limit and share the total deadline budget).
     const repairMessages: OpenRouterChatMessage[] = [
-      ...initialMessages,
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: stripDataUriImagesForRepair(userContent) },
       {
         role: 'assistant',
         content: firstAttempt.rawText.slice(0, MAX_REPAIR_ASSISTANT_SNIPPET_CHARS),
@@ -806,7 +851,12 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       },
     ];
 
-    const repairAttempt = await this.callOpenRouter(repairMessages, { enabled: false }, signal);
+    const repairAttempt = await this.callOpenRouter(
+      repairMessages,
+      { enabled: false },
+      signal,
+      remainingTimeoutMs,
+    );
     const repairCheck = tryParseAndValidate(repairAttempt.rawText, schema);
     if (!repairCheck.ok) {
       throw new OpenRouterValidationError(
@@ -832,11 +882,20 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
     messages: OpenRouterChatMessage[],
     reasoning: OpenRouterReasoningConfig,
     externalSignal?: AbortSignal,
+    timeoutMsOverride?: number,
   ): Promise<SingleCompletionResult> {
     if (externalSignal?.aborted) {
       throw new OpenRouterProviderError(
         'UPSTREAM_NETWORK_ERROR',
         'OpenRouter request aborted by caller',
+      );
+    }
+
+    const effectiveTimeoutMs = timeoutMsOverride ?? this.timeoutMs;
+    if (effectiveTimeoutMs <= 0) {
+      throw new OpenRouterProviderError(
+        'UPSTREAM_NETWORK_ERROR',
+        `OpenRouter request timed out after ${this.timeoutMs}ms`,
       );
     }
 
@@ -864,7 +923,7 @@ export class OpenRouterExtractionProvider implements ExtractionProvider {
       headers['HTTP-Referer'] = this.referer;
     }
 
-    const { signal, cleanup } = createRequestAbortSignal(this.timeoutMs, externalSignal);
+    const { signal, cleanup } = createRequestAbortSignal(effectiveTimeoutMs, externalSignal);
 
     let response: Response;
     try {

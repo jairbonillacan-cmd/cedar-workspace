@@ -8,7 +8,7 @@ import type {
 } from '@cedar/api-client';
 import type { BadgeTone } from '@cedar/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useOptionalAuth } from '../../lib/auth-context';
+import { useOptionalAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 import {
   OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
@@ -29,8 +29,23 @@ import {
 export type WorkspaceTaskStatus = 'pending' | 'in_progress' | 'done';
 export type WorkspaceTaskPriority = 'high' | 'medium' | 'low';
 export type TasksFilterValue = 'all' | 'pending' | 'in_progress' | 'done';
+export type TasksDateScope = 'all' | 'overdue' | 'today' | 'upcoming';
 export type TasksGroupBy = 'none' | 'status' | 'priority' | 'tag';
 export type TasksSortBy = 'recent' | 'priority' | 'due' | 'title';
+export type QuickPostponePreset = 'this_afternoon' | 'tomorrow' | 'next_week';
+
+export interface TaskDateScopeCounts {
+  readonly all: number;
+  readonly overdue: number;
+  readonly today: number;
+  readonly upcoming: number;
+}
+
+export interface QuickPostponeResult {
+  readonly dueLabel: string;
+  readonly dueTime: string;
+  readonly dueAtIso: string;
+}
 
 export interface WorkspaceTaskSubtask {
   readonly id: string;
@@ -114,6 +129,7 @@ const SHORT_MONTH_MAP: Readonly<Record<string, number>> = {
   mar: 2,
   abr: 3,
   may: 4,
+  mayo: 4,
   jun: 5,
   jul: 6,
   ago: 7,
@@ -300,6 +316,123 @@ export function getTaskDueTimestamp(
   }
   const ts = Date.parse(iso);
   return Number.isNaN(ts) ? Number.POSITIVE_INFINITY : ts;
+}
+
+export function classifyTaskDateScope(
+  task: Pick<WorkspaceTaskItem, 'dueLabel' | 'dueTime' | 'status'>,
+  now = new Date(),
+): Exclude<TasksDateScope, 'all'> | null {
+  const cleanLabel = task.dueLabel?.trim() ?? '';
+  const cleanTime = task.dueTime?.trim() ?? '';
+  if (cleanLabel.length === 0 && cleanTime.length === 0) {
+    return null;
+  }
+
+  const resolvedDate =
+    cleanLabel.length > 0
+      ? parseDueLabelToLocalDate(cleanLabel, now)
+      : new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (resolvedDate === null) {
+    return null;
+  }
+
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dueDayStart = new Date(
+    resolvedDate.getFullYear(),
+    resolvedDate.getMonth(),
+    resolvedDate.getDate(),
+  ).getTime();
+
+  if (dueDayStart < todayStart) {
+    return task.status === 'done' ? null : 'overdue';
+  }
+  if (dueDayStart === todayStart) {
+    return 'today';
+  }
+  return 'upcoming';
+}
+
+export function matchesTaskDateScope(
+  task: Pick<WorkspaceTaskItem, 'dueLabel' | 'dueTime' | 'status'>,
+  scope: TasksDateScope,
+  now = new Date(),
+): boolean {
+  if (scope === 'all') {
+    return true;
+  }
+  return classifyTaskDateScope(task, now) === scope;
+}
+
+function formatWorkspaceDateLabel(date: Date, locale: 'es' | 'en', now: Date): string {
+  const dateIso = formatLocalDateIso(date);
+  const todayIso = formatLocalDateIso(now);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const tomorrowIso = formatLocalDateIso(tomorrow);
+
+  if (dateIso === todayIso) {
+    return locale === 'en' ? 'Today' : 'Hoy';
+  }
+  if (dateIso === tomorrowIso) {
+    return locale === 'en' ? 'Tomorrow' : 'Mañana';
+  }
+  if (date.getFullYear() !== now.getFullYear()) {
+    return dateIso;
+  }
+  return getShortDueDateFormatter(locale).format(date).replace(/\.$/, '');
+}
+
+/**
+ * Computes deterministic local-time targets for 1-click quick-postpone presets:
+ * - `this_afternoon`: today 17:00 local, or +2h if local hour is already >= 16:00
+ * - `tomorrow`: tomorrow 09:00 local
+ * - `next_week`: next Monday 09:00 local
+ */
+export function computeQuickPostponeTarget(
+  preset: QuickPostponePreset,
+  locale: 'es' | 'en',
+  now = new Date(),
+): QuickPostponeResult {
+  let target: Date;
+  if (preset === 'this_afternoon') {
+    if (now.getHours() >= 16) {
+      target = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        now.getHours() + 2,
+        now.getMinutes(),
+        0,
+        0,
+      );
+    } else {
+      target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17, 0, 0, 0);
+    }
+  } else if (preset === 'tomorrow') {
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
+  } else {
+    const dayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
+    const daysUntilNextMonday = (8 - dayOfWeek) % 7 || 7;
+    target = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + daysUntilNextMonday,
+      9,
+      0,
+      0,
+      0,
+    );
+  }
+
+  const dueLabel = formatWorkspaceDateLabel(target, locale, now);
+  const dueTime = `${String(target.getHours()).padStart(2, '0')}:${String(
+    target.getMinutes(),
+  ).padStart(2, '0')}`;
+
+  return {
+    dueLabel,
+    dueTime,
+    dueAtIso: target.toISOString(),
+  };
 }
 
 function parseWorkspaceDueToIso(
@@ -601,7 +734,7 @@ export function writeStoredWorkspaceTasks(
 }
 
 export function useWorkspaceTasks(userId: string): UseWorkspaceTasksResult {
-  const auth = useOptionalAuth();
+  const auth = useOptionalAuthState();
   const clients = useOptionalClients();
   const isRemoteEnabled = Boolean(
     auth?.status === 'authenticated' &&

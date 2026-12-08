@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './ToastStack.css';
 
 export type ToastTone = 'neutral' | 'success' | 'warning' | 'danger';
@@ -542,12 +543,16 @@ export function ToastStack({
   defaultDuration = DEFAULT_TOAST_DURATION_MS,
   position = 'bottom-right',
   variant = 'card',
-  label = 'Notificaciones',
-  dismissLabel = 'Cerrar notificación',
+  label,
+  dismissLabel,
   className,
   ref,
   ...rest
 }: ToastStackProps) {
+  const defaultLocale = resolveDefaultUiLocale();
+  const resolvedLabel = label ?? (defaultLocale === 'en' ? 'Notifications' : 'Notificaciones');
+  const resolvedDismissLabel =
+    dismissLabel ?? (defaultLocale === 'en' ? 'Dismiss notification' : 'Cerrar notificación');
   const [stackHovered, setStackHovered] = useState(false);
   const [stackFocused, setStackFocused] = useState(false);
   const [documentHidden, setDocumentHidden] = useState(
@@ -671,7 +676,7 @@ export function ToastStack({
   return (
     <section
       ref={ref}
-      aria-label={label}
+      aria-label={resolvedLabel}
       data-variant={variant}
       className={cn(
         'cedar-toast-region',
@@ -694,7 +699,7 @@ export function ToastStack({
             position={position}
             defaultDuration={defaultDuration}
             paused={stackPaused}
-            dismissLabel={dismissLabel}
+            dismissLabel={resolvedDismissLabel}
             onDismiss={handleDismiss}
             registerCloseButton={registerCloseButton}
           />

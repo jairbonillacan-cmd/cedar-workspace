@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { type ComponentPropsWithoutRef, useState } from 'react';
 import { cn } from '../../lib/cn';
+import { resolveDefaultUiLocale } from '../../utils/default-locale';
 import './AttachmentCard.css';
 
 export type AttachmentCardStatus =
@@ -123,7 +124,7 @@ export function AttachmentCard({
   previewUrl,
   pageCount,
   durationSeconds,
-  locale = DEFAULT_LOCALE,
+  locale,
   disabled = false,
   onOpen,
   onRemove,
@@ -132,9 +133,10 @@ export function AttachmentCard({
   ...rest
 }: AttachmentCardProps) {
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
+  const resolvedLocale = locale ?? resolveDefaultUiLocale();
 
   const defaultLabels =
-    DEFAULT_LABELS_BY_LOCALE[locale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
+    DEFAULT_LABELS_BY_LOCALE[resolvedLocale] ?? DEFAULT_LABELS_BY_LOCALE[DEFAULT_LOCALE];
 
   const labels: AttachmentCardLabels = {
     openLabel: labelOverrides?.openLabel ?? defaultLabels.openLabel,
@@ -152,7 +154,7 @@ export function AttachmentCard({
   };
 
   const showImageThumb = kind === 'image' && Boolean(previewUrl) && failedPreviewUrl !== previewUrl;
-  const formattedSize = formatStorageBytes(sizeBytes, locale);
+  const formattedSize = formatStorageBytes(sizeBytes, resolvedLocale);
 
   let primaryMeta: string | null = null;
   if (kind === 'pdf' && typeof pageCount === 'number' && pageCount > 0) {

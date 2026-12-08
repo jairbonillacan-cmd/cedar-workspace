@@ -1,6 +1,6 @@
 import type { CreateInMindInput, InMindItem, InMindStatus } from '@cedar/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useOptionalAuth } from '../../lib/auth-context';
+import { useOptionalAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 import {
   OFFLINE_ENTITY_QUEUE_STORAGE_PREFIX,
@@ -225,7 +225,7 @@ export function writeStoredInMindItems(
 }
 
 export function useInMindItems(userId: string): UseInMindItemsResult {
-  const auth = useOptionalAuth();
+  const auth = useOptionalAuthState();
   const clients = useOptionalClients();
   const isRemoteEnabled = Boolean(
     auth?.status === 'authenticated' &&

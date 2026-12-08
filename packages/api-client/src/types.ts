@@ -13,6 +13,7 @@ import type {
   CreditActionType,
   CreditLedgerEntry,
   CreditSummary,
+  ExternalCalendarListItem,
   FreeBusySlot,
   InMindItem,
   InMindStatus,
@@ -33,6 +34,7 @@ import type {
   SyncPushResponse,
   Task,
   TaskStatus,
+  UpdateCalendarConnectionInput,
   UpdateInMindInput,
   UpdateNoteInput,
   UpdateNotificationPreferencesInput,
@@ -202,6 +204,11 @@ export interface SearchQueryResponse {
 export interface CalendarConnectionListResponse {
   connections: CalendarConnectionSummary[];
   googleConfigured?: boolean;
+  [key: string]: unknown;
+}
+
+export interface CalendarConnectionCalendarsResponse {
+  calendars: ExternalCalendarListItem[];
   [key: string]: unknown;
 }
 
@@ -481,6 +488,15 @@ export interface CedarApiClient {
     deleteEvent(eventId: string, options?: CallOptions): Promise<DeleteResourceResponse>;
     getFreeBusy(params: GetFreeBusyParams, options?: CallOptions): Promise<FreeBusyResponse>;
     listConnections(options?: CallOptions): Promise<CalendarConnectionListResponse>;
+    listCalendars(
+      connectionId: string,
+      options?: CallOptions,
+    ): Promise<CalendarConnectionCalendarsResponse>;
+    updateConnection(
+      connectionId: string,
+      input: UpdateCalendarConnectionInput,
+      options?: CallOptions,
+    ): Promise<CalendarConnectionSummary>;
     startGoogleConnect(
       input?: StartGoogleCalendarConnectInput,
       options?: CallOptions,

@@ -1,9 +1,6 @@
-import type { CalendarConnectionSummary } from '@cedar/api-client';
+import type { CalendarConnectionSummary } from '@cedar/api-client/lite';
 import {
   Button,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
   type SegmentedTabOption,
   SegmentedTabs,
   ToastStack,
@@ -28,6 +25,7 @@ import * as m from 'motion/react-m';
 import {
   type CSSProperties,
   type ComponentType,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -43,12 +41,23 @@ import { isReduceMotionPreferred, sharedAxisSlideVariants } from '../../componen
 import { useAuthState } from '../../lib/auth-context';
 import { LIVE_HINT_EVENT_NAME, useOptionalClients } from '../../lib/clients';
 import { useI18n } from '../../lib/i18n';
-import { type RouterContextValue, useRouter } from '../../lib/router';
-import type { CalendarPickerSurfaceProps } from '../notes/DateTimePickers';
+import { useOptionalRouter } from '../../lib/router';
 import { useWorkspaceTasks } from '../notes/useWorkspaceTasks';
 import type { CalendarEventDockProps, TaskReschedulePatch } from './CalendarEventDock';
+import type { CalendarPeriodJumpPopoverProps } from './CalendarPeriodJumpPopover';
 import './CalendarWorkspace.css';
 import { CurrentTimeIndicator } from './CurrentTimeIndicator';
+import {
+  ALL_DAY_DURATION_THRESHOLD_MINUTES,
+  type CalendarEventMinute,
+  type WorkspaceCalendarEvent,
+  addDaysToDateIso,
+  clampHour,
+  formatEventTime24,
+  isAllDayEvent,
+  parseLocalDateIso,
+  toLocalDateIso,
+} from './calendar-date-utils';
 import {
   type CalendarTaskEntry,
   type CalendarViewMode,
@@ -71,17 +80,7 @@ import {
   resolveTaskDueDateIso,
 } from './calendar-format';
 import { type CalendarDragCommitPayload, useCalendarEventDrag } from './useCalendarEventDrag';
-import {
-  type CalendarEventMinute,
-  type WorkspaceCalendarEvent,
-  addDaysToDateIso,
-  clampHour,
-  formatEventTime24,
-  isAllDayEvent,
-  parseLocalDateIso,
-  toLocalDateIso,
-  useWorkspaceEvents,
-} from './useWorkspaceEvents';
+import { useWorkspaceEvents } from './useWorkspaceEvents';
 
 export { resolveTaskDueDateIso, type CalendarViewMode } from './calendar-format';
 
@@ -99,20 +98,20 @@ const loadCalendarEventDock = () => {
 
 const LazyCalendarEventDock = lazy(loadCalendarEventDock);
 
-let calendarPickerSurfacePromise: Promise<{
-  default: ComponentType<CalendarPickerSurfaceProps>;
+let calendarPeriodJumpPopoverPromise: Promise<{
+  default: ComponentType<CalendarPeriodJumpPopoverProps>;
 }> | null = null;
 
-const loadCalendarPickerSurface = () => {
-  if (!calendarPickerSurfacePromise) {
-    calendarPickerSurfacePromise = import('../notes/DateTimePickers').then((module) => ({
-      default: module.CalendarPickerSurface,
+const loadCalendarPeriodJumpPopover = () => {
+  if (!calendarPeriodJumpPopoverPromise) {
+    calendarPeriodJumpPopoverPromise = import('./CalendarPeriodJumpPopover').then((module) => ({
+      default: module.CalendarPeriodJumpPopover,
     }));
   }
-  return calendarPickerSurfacePromise;
+  return calendarPeriodJumpPopoverPromise;
 };
 
-const LazyCalendarPickerSurface = lazy(loadCalendarPickerSurface);
+const LazyCalendarPeriodJumpPopover = lazy(loadCalendarPeriodJumpPopover);
 
 export interface CalendarWorkspaceProps {
   /** Optional reference clock for deterministic testing; defaults to live local clock. */
@@ -127,6 +126,11 @@ interface StaggerStyle extends CSSProperties {
 
 const NARROW_DOCK_MEDIA_QUERY = '(max-width: 59.99rem)';
 const UNDO_TOAST_DURATION_MS = 8000;
+const KEYBOARD_SNAP_MINUTES = 15;
+const KEYBOARD_MIN_DURATION_MINUTES = 15;
+const DAY_TOTAL_MINUTES = 24 * 60;
+const KEYBOARD_MAX_TIMED_DURATION_MINUTES =
+  ALL_DAY_DURATION_THRESHOLD_MINUTES - KEYBOARD_SNAP_MINUTES;
 const OPEN_OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], dialog[open], [data-radix-popper-content-wrapper]';
 
@@ -219,14 +223,6 @@ function useIsNarrowViewport(): boolean {
   return isNarrow;
 }
 
-function useOptionalRouter(): RouterContextValue | null {
-  try {
-    return useRouter();
-  } catch {
-    return null;
-  }
-}
-
 function buildTimedBlockPositionStyle(
   startMinutes: number,
   durationMinutes: number,
@@ -296,6 +292,7 @@ export function CalendarWorkspace({
   const [isSyncingGoogle, setIsSyncingGoogle] = useState(false);
   const [overdueExpanded, setOverdueExpanded] = useState(true);
   const overdueListId = useId();
+  const eventShortcutsHintId = useId();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -413,6 +410,7 @@ export function CalendarWorkspace({
   const [periodDirection, setPeriodDirection] = useState<-1 | 1>(1);
   const [transitionKind, setTransitionKind] = useState<'period' | 'view'>('period');
   const [periodJumpOpen, setPeriodJumpOpen] = useState(false);
+  const [periodJumpMounted, setPeriodJumpMounted] = useState(false);
   const [dock, setDock] = useState<DockState>(null);
   const [dockMounted, setDockMounted] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
@@ -470,6 +468,8 @@ export function CalendarWorkspace({
             undoAction: 'Undo',
             notificationsLabel: 'Notifications',
             dismissNotification: 'Dismiss notification',
+            eventKeyboardHint:
+              'Alt plus arrow keys to move, Shift plus up or down arrows to resize',
           }
         : {
             viewSwitchLabel: 'Vista de calendario',
@@ -505,6 +505,8 @@ export function CalendarWorkspace({
             undoAction: 'Deshacer',
             notificationsLabel: 'Notificaciones',
             dismissNotification: 'Cerrar notificación',
+            eventKeyboardHint:
+              'Alt más flechas para mover, Shift más flechas arriba o abajo para cambiar duración',
           },
     [locale, t, viewMode],
   );
@@ -1081,6 +1083,109 @@ export function CalendarWorkspace({
       onCommit: handleDragCommit,
     });
 
+  const handleEventBlockKeyDown = useCallback(
+    (keyEvent: ReactKeyboardEvent<HTMLButtonElement>, event: WorkspaceCalendarEvent) => {
+      if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
+        clearClickSuppression();
+        return;
+      }
+
+      if (keyEvent.metaKey || keyEvent.ctrlKey || isAllDayEvent(event)) {
+        return;
+      }
+
+      const origStartMinutes = event.startHour * 60 + event.startMinute;
+      const origDuration = event.durationMinutes;
+
+      if (keyEvent.altKey && !keyEvent.shiftKey) {
+        if (keyEvent.key === 'ArrowUp' || keyEvent.key === 'ArrowDown') {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          const delta = keyEvent.key === 'ArrowUp' ? -KEYBOARD_SNAP_MINUTES : KEYBOARD_SNAP_MINUTES;
+          const maxStart =
+            Math.floor(Math.max(0, DAY_TOTAL_MINUTES - origDuration) / KEYBOARD_SNAP_MINUTES) *
+            KEYBOARD_SNAP_MINUTES;
+          const nextStartMinutes = Math.max(0, Math.min(maxStart, origStartMinutes + delta));
+          if (nextStartMinutes === origStartMinutes) {
+            return;
+          }
+          handleDragCommit({
+            event,
+            mode: 'move',
+            nextDateIso: event.dateIso,
+            nextStartHour: Math.floor(nextStartMinutes / 60),
+            nextStartMinute: (nextStartMinutes % 60) as CalendarEventMinute,
+            nextDurationMinutes: origDuration,
+          });
+          return;
+        }
+
+        if (keyEvent.key === 'ArrowLeft' || keyEvent.key === 'ArrowRight') {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          const deltaDays: -1 | 1 = keyEvent.key === 'ArrowLeft' ? -1 : 1;
+          const nextDateIso = addDaysToDateIso(event.dateIso, deltaDays);
+          if (!visibleDays.some((day) => day.dateIso === nextDateIso)) {
+            setTransitionKind('period');
+            setPeriodDirection(deltaDays);
+            setAnchorDateIso(nextDateIso);
+          }
+          handleDragCommit({
+            event,
+            mode: 'move',
+            nextDateIso,
+            nextStartHour: event.startHour,
+            nextStartMinute: event.startMinute,
+            nextDurationMinutes: origDuration,
+          });
+          if (typeof window !== 'undefined') {
+            window.requestAnimationFrame(() => {
+              const surface = surfaceRef.current;
+              if (!surface) {
+                return;
+              }
+              const movedBlock = Array.from(
+                surface.querySelectorAll<HTMLElement>('[data-event-id]'),
+              ).find((node) => node.dataset.eventId === event.id);
+              movedBlock?.focus();
+            });
+          }
+          return;
+        }
+      }
+
+      if (keyEvent.shiftKey && !keyEvent.altKey) {
+        if (keyEvent.key === 'ArrowUp' || keyEvent.key === 'ArrowDown') {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          const delta = keyEvent.key === 'ArrowUp' ? -KEYBOARD_SNAP_MINUTES : KEYBOARD_SNAP_MINUTES;
+          const maxDuration = Math.max(
+            KEYBOARD_MIN_DURATION_MINUTES,
+            Math.min(DAY_TOTAL_MINUTES - origStartMinutes, KEYBOARD_MAX_TIMED_DURATION_MINUTES),
+          );
+          const snappedMaxDuration =
+            Math.floor(maxDuration / KEYBOARD_SNAP_MINUTES) * KEYBOARD_SNAP_MINUTES;
+          const nextDurationMinutes = Math.max(
+            KEYBOARD_MIN_DURATION_MINUTES,
+            Math.min(snappedMaxDuration, origDuration + delta),
+          );
+          if (nextDurationMinutes === origDuration) {
+            return;
+          }
+          handleDragCommit({
+            event,
+            mode: 'resize',
+            nextDateIso: event.dateIso,
+            nextStartHour: event.startHour,
+            nextStartMinute: event.startMinute,
+            nextDurationMinutes,
+          });
+        }
+      }
+    },
+    [clearClickSuppression, handleDragCommit, visibleDays],
+  );
+
   // Workspace keyboard shortcuts: T (Today), D (Day), W (Week), A (Agenda), C (Create), [ / ] (Prev / Next)
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1232,41 +1337,46 @@ export function CalendarWorkspace({
         <header className="cedar-cal-topbar">
           <div className="cedar-cal-topbar__heading">
             <h1 className="cedar-cal-topbar__title">{t('nav.calendar')}</h1>
-            <Popover open={periodJumpOpen} onOpenChange={setPeriodJumpOpen}>
-              <PopoverTrigger asChild>
+            {(() => {
+              const periodTriggerButton = (
                 <button
                   type="button"
                   className="cedar-cal-topbar__period cedar-tabular cedar-pressable"
                   data-testid="calendar-period-label"
                   aria-label={monthHeading}
-                  onPointerEnter={() => void loadCalendarPickerSurface()}
-                  onFocus={() => void loadCalendarPickerSurface()}
+                  aria-haspopup="dialog"
+                  aria-expanded={periodJumpOpen}
+                  data-state={periodJumpOpen ? 'open' : 'closed'}
+                  onPointerEnter={() => void loadCalendarPeriodJumpPopover()}
+                  onFocus={() => void loadCalendarPeriodJumpPopover()}
+                  onClick={() => {
+                    setPeriodJumpMounted(true);
+                    setPeriodJumpOpen(true);
+                  }}
                 >
                   <span>{monthHeading}</span>
                   <ChevronDown size={12} strokeWidth={1.7} aria-hidden="true" />
                 </button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="start"
-                sideOffset={8}
-                width="auto"
-                compact
-                aria-label={monthHeading}
-                className="cedar-date-popover"
-              >
-                {periodJumpOpen ? (
-                  <Suspense fallback={null}>
-                    <LazyCalendarPickerSurface
-                      key={`${anchorDateIso}-jump`}
-                      selectedDate={parseLocalDateIso(anchorDateIso)}
-                      today={referenceNow}
-                      locale={locale}
-                      onSelectDate={handleJumpToDate}
-                    />
-                  </Suspense>
-                ) : null}
-              </PopoverContent>
-            </Popover>
+              );
+
+              if (!periodJumpMounted) {
+                return periodTriggerButton;
+              }
+
+              return (
+                <Suspense fallback={periodTriggerButton}>
+                  <LazyCalendarPeriodJumpPopover
+                    open={periodJumpOpen}
+                    onOpenChange={setPeriodJumpOpen}
+                    monthHeading={monthHeading}
+                    anchorDateIso={anchorDateIso}
+                    referenceNow={referenceNow}
+                    locale={locale}
+                    onSelectDate={handleJumpToDate}
+                  />
+                </Suspense>
+              );
+            })()}
           </div>
 
           <div className="cedar-cal-topbar__controls">
@@ -1569,7 +1679,7 @@ export function CalendarWorkspace({
                 animate="center"
                 exit="exit"
               >
-                {/* Sticky Top Stack: Day Headers + Overdue Tasks (Day view) + Calm All-Day & Undated Tasks Strip */}
+                {/* Sticky Top Stack: Day Headers + Overdue Tasks (Day & Week views) + Calm All-Day & Undated Tasks Strip */}
                 <div className="cedar-cal-sticky-top">
                   <div className="cedar-cal-days-header" data-view={viewMode}>
                     <div className="cedar-cal-days-header__gutter" aria-hidden="true" />
@@ -1599,7 +1709,7 @@ export function CalendarWorkspace({
                     ))}
                   </div>
 
-                  {viewMode === 'day' ? renderOverdueStrip() : null}
+                  {renderOverdueStrip()}
 
                   {hasVisibleAllDayItems ? (
                     <div
@@ -1765,6 +1875,7 @@ export function CalendarWorkspace({
                                   key={item.key}
                                   type="button"
                                   style={positionStyle}
+                                  aria-describedby={eventShortcutsHintId}
                                   data-item-kind="event"
                                   data-event-id={event.id}
                                   data-tone={event.colorTone ?? 'accent'}
@@ -1775,11 +1886,7 @@ export function CalendarWorkspace({
                                   onPointerDown={(pointerEvent) =>
                                     handleEventPointerDown(pointerEvent, event, 'move')
                                   }
-                                  onKeyDown={(keyEvent) => {
-                                    if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
-                                      clearClickSuppression();
-                                    }
-                                  }}
+                                  onKeyDown={(keyEvent) => handleEventBlockKeyDown(keyEvent, event)}
                                   onClick={() => {
                                     if (consumeClickSuppression()) {
                                       return;
@@ -1813,49 +1920,68 @@ export function CalendarWorkspace({
                               const isSelected =
                                 dock?.mode === 'task' && dock.taskId === taskEntry.id;
                               return (
-                                <button
+                                <div
                                   key={item.key}
-                                  type="button"
                                   style={positionStyle}
-                                  data-item-kind="task"
-                                  data-task-id={taskEntry.id}
                                   data-done={isDone ? 'true' : undefined}
                                   data-selected={isSelected ? 'true' : undefined}
-                                  className="cedar-cal-block cedar-cal-block--task cedar-pressable"
-                                  onClick={() => openTaskDock(taskEntry.id)}
+                                  className="cedar-cal-block cedar-cal-block--task"
                                 >
-                                  <span className="cedar-cal-block__task-head">
+                                  <label className="cedar-cal-block__task-toggle cedar-pressable">
+                                    <input
+                                      type="checkbox"
+                                      checked={isDone}
+                                      aria-label={
+                                        isDone
+                                          ? `${copy.markPending}: ${taskEntry.task.title}`
+                                          : `${copy.markDone}: ${taskEntry.task.title}`
+                                      }
+                                      data-testid={`calendar-task-toggle-${taskEntry.id}`}
+                                      className="cedar-cal-block__task-check-input"
+                                      onClick={(clickEvent) => clickEvent.stopPropagation()}
+                                      onChange={() => toggleTaskDone(taskEntry.id)}
+                                    />
                                     {isDone ? (
                                       <CheckCircle2
-                                        size={11}
+                                        size={12}
                                         strokeWidth={1.75}
                                         className="cedar-cal-block__task-icon"
                                         aria-hidden="true"
                                       />
                                     ) : (
                                       <Circle
-                                        size={11}
+                                        size={12}
                                         strokeWidth={1.75}
                                         className="cedar-cal-block__task-icon"
                                         aria-hidden="true"
                                       />
                                     )}
+                                  </label>
+                                  <button
+                                    type="button"
+                                    data-item-kind="task"
+                                    data-task-id={taskEntry.id}
+                                    data-done={isDone ? 'true' : undefined}
+                                    data-selected={isSelected ? 'true' : undefined}
+                                    className="cedar-cal-block__task-open"
+                                    onClick={() => openTaskDock(taskEntry.id)}
+                                  >
                                     <span className="cedar-cal-block__time cedar-tabular">
                                       {formatEventTime24(
                                         taskEntry.startHour,
                                         taskEntry.startMinute,
                                       )}
                                     </span>
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      'cedar-cal-block__title',
-                                      isDone && 'cedar-cal-block__title--done',
-                                    )}
-                                  >
-                                    {taskEntry.task.title}
-                                  </span>
-                                </button>
+                                    <span
+                                      className={cn(
+                                        'cedar-cal-block__title',
+                                        isDone && 'cedar-cal-block__title--done',
+                                      )}
+                                    >
+                                      {taskEntry.task.title}
+                                    </span>
+                                  </button>
+                                </div>
                               );
                             }
 
@@ -1946,6 +2072,10 @@ export function CalendarWorkspace({
           />
         </Suspense>
       ) : null}
+
+      <span id={eventShortcutsHintId} className="sr-only">
+        {copy.eventKeyboardHint}
+      </span>
 
       <output
         aria-live="polite"

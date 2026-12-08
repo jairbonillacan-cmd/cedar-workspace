@@ -167,6 +167,7 @@ export interface RefundCreditsInput {
   ledgerId: string;
   reason?: string;
   now?: Date;
+  onlyIfReserved?: boolean;
 }
 
 export type RefundCreditsResult =
@@ -888,6 +889,12 @@ export function createCreditsService(d1: D1Database): CreditsService {
     const periodYm = balance.periodYm;
     const refundLedgerId = crypto.randomUUID();
     const refundIdempotencyKey = `refund:${input.ledgerId}`;
+    const statusPredicate = input.onlyIfReserved
+      ? "status = 'reserved'"
+      : "status IN ('reserved', 'settled')";
+    const ledgerStatusPredicate = input.onlyIfReserved
+      ? "l.status = 'reserved'"
+      : "l.status IN ('reserved', 'settled')";
 
     const selectBeforeStmt = d1
       .prepare(
@@ -897,6 +904,10 @@ export function createCreditsService(d1: D1Database): CreditsService {
       )
       .bind(input.userId, periodYm);
 
+    // Derive the original reservation's billing period from `l.created_at` (`YYYY-MM`).
+    // Only restore `monthly_used` when the current active period matches the reservation's period,
+    // and restore `topup_balance` strictly by `-l.topup_delta` so expired monthly allowance is
+    // never converted into permanent topup credits across month boundaries.
     const insertRefundLedgerStmt = d1
       .prepare(
         `INSERT INTO credit_ledger (
@@ -916,21 +927,25 @@ export function createCreditsService(d1: D1Database): CreditsService {
            ?,
            l.user_id,
            'refund',
-           -l.credits_delta,
-           MIN(
-             b.monthly_used,
-             CASE
-               WHEN l.monthly_delta < 0 OR l.topup_delta < 0 THEN -l.monthly_delta
-               ELSE -l.credits_delta
-             END
-           ),
-           (-l.credits_delta) - MIN(
-             b.monthly_used,
-             CASE
-               WHEN l.monthly_delta < 0 OR l.topup_delta < 0 THEN -l.monthly_delta
-               ELSE -l.credits_delta
-             END
-           ),
+           CASE
+             WHEN l.monthly_delta < 0 OR l.topup_delta < 0 THEN
+               (CASE
+                 WHEN substr(l.created_at, 1, 7) = b.period_ym THEN MIN(b.monthly_used, -l.monthly_delta)
+                 ELSE 0
+               END) + (-l.topup_delta)
+             WHEN substr(l.created_at, 1, 7) = b.period_ym THEN -l.credits_delta
+             ELSE 0
+           END,
+           CASE
+             WHEN substr(l.created_at, 1, 7) != b.period_ym THEN 0
+             WHEN l.monthly_delta < 0 OR l.topup_delta < 0 THEN MIN(b.monthly_used, -l.monthly_delta)
+             ELSE MIN(b.monthly_used, -l.credits_delta)
+           END,
+           CASE
+             WHEN l.monthly_delta < 0 OR l.topup_delta < 0 THEN -l.topup_delta
+             WHEN substr(l.created_at, 1, 7) = b.period_ym THEN (-l.credits_delta) - MIN(b.monthly_used, -l.credits_delta)
+             ELSE 0
+           END,
            l.note_id,
            l.model_id,
            'settled',
@@ -941,7 +956,7 @@ export function createCreditsService(d1: D1Database): CreditsService {
            ON b.user_id = l.user_id AND b.period_ym = ?
          WHERE l.id = ?
            AND l.user_id = ?
-           AND l.status IN ('reserved', 'settled')
+           AND ${ledgerStatusPredicate}
            AND l.credits_delta < 0`,
       )
       .bind(refundLedgerId, refundIdempotencyKey, nowIso, periodYm, input.ledgerId, input.userId);
@@ -950,33 +965,23 @@ export function createCreditsService(d1: D1Database): CreditsService {
       .prepare(
         `UPDATE credit_balances
          SET
-           monthly_used = monthly_used - MIN(
-             monthly_used,
-             (
-               SELECT CASE
-                 WHEN monthly_delta < 0 OR topup_delta < 0 THEN -monthly_delta
-                 ELSE -credits_delta
-               END
-               FROM credit_ledger
-               WHERE id = ? AND user_id = ? AND status IN ('reserved', 'settled') AND credits_delta < 0
-             )
+           monthly_used = monthly_used - (
+             SELECT CASE
+               WHEN substr(created_at, 1, 7) != ? THEN 0
+               WHEN monthly_delta < 0 OR topup_delta < 0 THEN MIN(credit_balances.monthly_used, -monthly_delta)
+               ELSE MIN(credit_balances.monthly_used, -credits_delta)
+             END
+             FROM credit_ledger
+             WHERE id = ? AND user_id = ? AND ${statusPredicate} AND credits_delta < 0
            ),
            topup_balance = topup_balance + (
-             (
-               SELECT -credits_delta
-               FROM credit_ledger
-               WHERE id = ? AND user_id = ? AND status IN ('reserved', 'settled') AND credits_delta < 0
-             ) - MIN(
-               monthly_used,
-               (
-                 SELECT CASE
-                   WHEN monthly_delta < 0 OR topup_delta < 0 THEN -monthly_delta
-                   ELSE -credits_delta
-                 END
-                 FROM credit_ledger
-                 WHERE id = ? AND user_id = ? AND status IN ('reserved', 'settled') AND credits_delta < 0
-               )
-             )
+             SELECT CASE
+               WHEN monthly_delta < 0 OR topup_delta < 0 THEN -topup_delta
+               WHEN substr(created_at, 1, 7) = ? THEN (-credits_delta) - MIN(credit_balances.monthly_used, -credits_delta)
+               ELSE 0
+             END
+             FROM credit_ledger
+             WHERE id = ? AND user_id = ? AND ${statusPredicate} AND credits_delta < 0
            ),
            updated_at = ?
          WHERE user_id = ?
@@ -984,15 +989,15 @@ export function createCreditsService(d1: D1Database): CreditsService {
            AND EXISTS (
              SELECT 1
              FROM credit_ledger
-             WHERE id = ? AND user_id = ? AND status IN ('reserved', 'settled') AND credits_delta < 0
+             WHERE id = ? AND user_id = ? AND ${statusPredicate} AND credits_delta < 0
            )
          RETURNING monthly_allowance, monthly_used, topup_balance`,
       )
       .bind(
+        periodYm,
         input.ledgerId,
         input.userId,
-        input.ledgerId,
-        input.userId,
+        periodYm,
         input.ledgerId,
         input.userId,
         nowIso,
@@ -1008,7 +1013,7 @@ export function createCreditsService(d1: D1Database): CreditsService {
          SET status = 'refunded'
          WHERE id = ?
            AND user_id = ?
-           AND status IN ('reserved', 'settled')
+           AND ${statusPredicate}
            AND credits_delta < 0
          RETURNING id, credits_delta`,
       )
@@ -1027,9 +1032,9 @@ export function createCreditsService(d1: D1Database): CreditsService {
     const markedRow = markResult?.results[0] as RefundMarkedRow | undefined;
 
     if (markResult && markResult.meta.changes === 1 && markedRow && restoredRow) {
-      const refundedCredits = -markedRow.credits_delta;
       const restoredToMonthly = (beforeRow?.monthly_used ?? 0) - restoredRow.monthly_used;
       const restoredToTopup = restoredRow.topup_balance - (beforeRow?.topup_balance ?? 0);
+      const refundedCredits = restoredToMonthly + restoredToTopup;
       const remaining = toRemainingFromRow(restoredRow);
 
       return {
@@ -1211,5 +1216,200 @@ export function createCreditsService(d1: D1Database): CreditsService {
     refundCredits,
     checkStorageQuota,
     adjustStorageBytes,
+  };
+}
+
+export const STALE_CREDIT_RESERVATION_MS = 5 * 60 * 1000;
+const DEFAULT_STALE_RESERVATION_SWEEP_LIMIT = 50;
+
+export interface SweepStaleCreditReservationsOptions {
+  d1: D1Database;
+  now?: Date;
+  staleMs?: number;
+  limit?: number;
+}
+
+export interface SweepStaleCreditReservationsResult {
+  checked: number;
+  refunded: number;
+  notesReset: number;
+  failed: number;
+}
+
+/**
+ * Refunds abandoned `reserved` credit ledger entries older than `staleMs` (default 5 minutes),
+ * marks their linked `ai_extractions` rows `'refunded'`, and resets any stuck
+ * `notes.ai_status = 'processing'` rows to `'failed'` with a monotonic `sync_seq` bump.
+ */
+export async function sweepStaleCreditReservations(
+  options: SweepStaleCreditReservationsOptions,
+): Promise<SweepStaleCreditReservationsResult> {
+  const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
+  const staleMs = options.staleMs ?? STALE_CREDIT_RESERVATION_MS;
+  const limit = Math.max(
+    1,
+    Math.min(200, Math.trunc(options.limit ?? DEFAULT_STALE_RESERVATION_SWEEP_LIMIT)),
+  );
+  const cutoffIso = new Date(now.getTime() - staleMs).toISOString();
+
+  const staleReservations = await options.d1
+    .prepare(
+      `SELECT id, user_id, note_id
+       FROM credit_ledger
+       WHERE status = 'reserved'
+         AND credits_delta < 0
+         AND created_at <= ?
+       ORDER BY created_at ASC
+       LIMIT ?`,
+    )
+    .bind(cutoffIso, limit)
+    .all<{ id: string; user_id: string; note_id: string | null }>();
+
+  const creditsService = createCreditsService(options.d1);
+  let refunded = 0;
+  let notesReset = 0;
+  let failed = 0;
+
+  for (const row of staleReservations.results) {
+    try {
+      const refundResult = await creditsService.refundCredits({
+        userId: row.user_id,
+        ledgerId: row.id,
+        reason: 'stale_reservation_timeout',
+        now,
+        onlyIfReserved: true,
+      });
+
+      if (!refundResult.ok) {
+        continue;
+      }
+      refunded += 1;
+
+      const cleanupStatements: D1PreparedStatement[] = [
+        options.d1
+          .prepare(
+            `UPDATE ai_extractions
+             SET status = 'refunded',
+                 credits_charged = 0,
+                 error_code = 'INTERNAL_ERROR',
+                 completed_at = ?
+             WHERE ledger_id = ?
+               AND user_id = ?
+               AND status IN ('queued', 'processing')`,
+          )
+          .bind(nowIso, row.id, row.user_id),
+      ];
+
+      let noteUpdateIdx = -1;
+      if (row.note_id !== null) {
+        cleanupStatements.push(
+          options.d1
+            .prepare(
+              `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+               SELECT ?, 1, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM notes
+                 WHERE id = ? AND user_id = ? AND ai_status = 'processing' AND deleted_at IS NULL
+               )
+               ON CONFLICT(user_id) DO UPDATE SET
+                 current_seq = user_sync_cursors.current_seq + 1,
+                 updated_at = excluded.updated_at`,
+            )
+            .bind(row.user_id, nowIso, row.note_id, row.user_id),
+        );
+        noteUpdateIdx = cleanupStatements.length;
+        cleanupStatements.push(
+          options.d1
+            .prepare(
+              `UPDATE notes
+               SET ai_status = 'failed',
+                   ai_error_code = 'INTERNAL_ERROR',
+                   sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                   updated_at = ?
+               WHERE id = ?
+                 AND user_id = ?
+                 AND ai_status = 'processing'
+                 AND deleted_at IS NULL`,
+            )
+            .bind(row.user_id, nowIso, row.note_id, row.user_id),
+        );
+      }
+
+      const cleanupResults = await options.d1.batch(cleanupStatements);
+      if (noteUpdateIdx >= 0 && (cleanupResults[noteUpdateIdx]?.meta.changes ?? 0) > 0) {
+        notesReset += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  // Also reset any orphaned notes stuck in `ai_status = 'processing'` past the stale window
+  // that have no fresh active credit reservation (e.g., isolate exited between refund and rollback).
+  const stuckNotes = await options.d1
+    .prepare(
+      `SELECT id, user_id
+       FROM notes
+       WHERE ai_status = 'processing'
+         AND deleted_at IS NULL
+         AND updated_at <= ?
+         AND NOT EXISTS (
+           SELECT 1
+           FROM credit_ledger
+           WHERE note_id = notes.id
+             AND user_id = notes.user_id
+             AND status = 'reserved'
+             AND created_at > ?
+         )
+       ORDER BY updated_at ASC
+       LIMIT ?`,
+    )
+    .bind(cutoffIso, cutoffIso, limit)
+    .all<{ id: string; user_id: string }>();
+
+  for (const note of stuckNotes.results) {
+    try {
+      const resetResults = await options.d1.batch([
+        options.d1
+          .prepare(
+            `INSERT INTO user_sync_cursors (user_id, current_seq, updated_at)
+             SELECT ?, 1, ?
+             WHERE EXISTS (
+               SELECT 1 FROM notes
+               WHERE id = ? AND user_id = ? AND ai_status = 'processing' AND deleted_at IS NULL
+             )
+             ON CONFLICT(user_id) DO UPDATE SET
+               current_seq = user_sync_cursors.current_seq + 1,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(note.user_id, nowIso, note.id, note.user_id),
+        options.d1
+          .prepare(
+            `UPDATE notes
+             SET ai_status = 'failed',
+                 ai_error_code = 'INTERNAL_ERROR',
+                 sync_seq = (SELECT current_seq FROM user_sync_cursors WHERE user_id = ?),
+                 updated_at = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND ai_status = 'processing'
+               AND deleted_at IS NULL`,
+          )
+          .bind(note.user_id, nowIso, note.id, note.user_id),
+      ]);
+      if ((resetResults[1]?.meta.changes ?? 0) > 0) {
+        notesReset += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return {
+    checked: staleReservations.results.length,
+    refunded,
+    notesReset,
+    failed,
   };
 }
